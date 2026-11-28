@@ -29,6 +29,10 @@ tools/vid2img/sessions/
 *.txt
 !MultiImageClient/prompts.txt
 !MultiImageClient/Ui/wwwroot/mcphee/vendor/wordfreq/en-30k.txt
+!MultiImageClient/Ui/wwwroot/mcphee/vendor/wordfreq/en-bigrams.txt
+!MultiImageClient/Ui/wwwroot/mcphee/vendor/wordfreq/README_bigrams.txt
+!MultiImageClient/Ui/wwwroot/mcphee/vendor/etymology/en-origins.txt
+!MultiImageClient/Ui/wwwroot/mcphee/vendor/etymology/README_origins.txt
 !MultiImageClient/Ui/wwwroot/mcphee/vendor/typo/README_en_US_2026.txt
 !djangoManager/imageMaker/requirements.txt
 !tools/ideogram-export/requirements.txt

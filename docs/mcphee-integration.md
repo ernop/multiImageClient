@@ -8,10 +8,14 @@ Load the current McPhee library from the owner's checkout into every MultiImageC
 This release includes the local UI, the original production environment, and Vibecoders AI Generation.
 All three use the same committed application assets.
 
-The vendored copy is upstream McPhee 3.13.0 (commit `74f678d`), unchanged (2026-11-28).
-The library reports `McPhee.version === "3.13.0"`.
+The vendored copy is upstream McPhee 3.14.0 (commit `29a206d`), unchanged (2026-11-28).
+The library reports `McPhee.version === "3.14.0"`.
 `mcphee.js` and `mcphee.css` are the upstream files; `README.md` is upstream `docs/integration.md`.
 Distribution remains a complete folder copy, with no runtime dependency on the source checkout.
+
+3.14.0 adds a client-side bigram Viterbi phrase decoder (`en-bigrams.txt`), a toggleable word-origin overlay with living Germanic equivalents (`en-origins.txt`), a panel category filter bar, morphological stem frequency backoff, and the `traditional (2 sp)` caps style (2026-11-28).
+Control-tap remains strictly spelling-only by default.
+Missing `en-bigrams.txt` or `en-origins.txt` rejects initialization loudly.
 
 3.13.0 adds missing-, extra-, and shifted-space suggestions, complete edit-distance-1 discovery, hardened Control-tap chord and hold cancellation, jumpless formality and panel actions, origin-parity overlay checks, and fail-loud frequency-list loading (2026-11-28).
 Formality switches in the panel now update the overlay immediately without shifting layout.

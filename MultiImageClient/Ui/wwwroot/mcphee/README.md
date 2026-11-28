@@ -7,11 +7,16 @@ there.
 ## Files
 
 - `src/` — modular authoring sources (`01-constants.js` through
-  `08-dock-guard.js`); run `npm run build` (`scripts/build.js`) to assemble
-  `mcphee.js`
+  `09-origins.js`, including `03b-viterbi.js`); run `npm run build`
+  (`scripts/build.js`) to assemble `mcphee.js`
 - `mcphee.js` — the assembled module (global `McPhee`, plain script, drop-in
   ready)
 - `mcphee.css` — overlay + mark + panel styles
+- `scripts/build-bigrams.py` — offline compiler regenerating
+  `vendor/wordfreq/en-bigrams.txt` from Norvig's `count_2w.txt`
+- `scripts/build-etymology.py` — offline compiler regenerating
+  `vendor/etymology/en-origins.txt` from English Wiktionary Wiktextract and
+  Open English WordNet 2025
 - `scripts/sync-hosts.sh` — copies `mcphee.js`, `mcphee.css`, and `vendor/`
   verbatim into host folders (supports `--check`)
 - `vendor/typo/typo.min.js` — [typo-js 1.2.1](https://github.com/cfinke/Typo.js) (Hunspell reader, Modified BSD)
@@ -23,6 +28,12 @@ there.
 - `vendor/wordfreq/en-30k.txt` — top 30,000 English words by frequency (one
   per line, most common first), from [Peter Norvig's Google Web Trillion Word
   Corpus counts](https://norvig.com/ngrams/); powers the repetition detectors
+- `vendor/wordfreq/en-bigrams.txt` — 100,000 case-folded English bigrams with
+  half-bit quantized conditional costs (`bigramUrl`); powers the phrase-level
+  Viterbi beam decoder and contextual single-word disambiguation
+- `vendor/etymology/en-origins.txt` — 60,100 English word origins across 13
+  language codes plus 1,017 living Germanic equivalents (`originsUrl`); powers
+  the optional word-origin overlay and Anglo-Saxon panel section
 - `demo.html` — feature exercise page (open via any static server)
 - `personalize-spelling-mcphee/` — unified Firefox add-on: McPhee on form
   inputs you allow (highlights, suggestions panel, and optional per-form hard
@@ -43,6 +54,7 @@ there.
 | `mcphee-mark-obscure` | a rare word (outside the top 10,000 by frequency) used 2+ times in the text | light green block |
 | `mcphee-mark-culture` | a proper name written lowercase ("japanese", "usa", "jupiter") | gentle teal block |
 | `mcphee-mark-caps` | a sentence start or one/two-space sentence gap that departs from the text's majority caps style | khaki block |
+| `mcphee-mark-origin` + `mcphee-mark-origin-<group>` | optional word-origin overlay (`oe`, `on`, `gm`, `fr`, `la`, `gr`, `other`); off by default, never overwrites issue marks | subtle color tint per language family |
 
 ## Setup
 
@@ -59,6 +71,8 @@ const sw = await McPhee.create({
   affUrl2026: "mcphee/vendor/typo/en_US_2026.aff", // optional second dictionary
   dicUrl2026: "mcphee/vendor/typo/en_US_2026.dic",
   freqUrl: "mcphee/vendor/wordfreq/en-30k.txt", // optional; word-frequency rules
+  bigramUrl: "mcphee/vendor/wordfreq/en-bigrams.txt", // optional; phrase Viterbi + contextual ranking
+  originsUrl: "mcphee/vendor/etymology/en-origins.txt", // optional; word-origin view + Anglo-Saxon swaps
   extraWords: ["recraft", "grok"],          // project jargon, never flagged
   customDictStorageKey: "myapp_mcphee",     // per-user dictionary (localStorage)
   profile: "standard",                      // default rule profile
@@ -201,7 +215,7 @@ sw.analyze("It matters at all here, if it matters at all anywhere.");
 // -> two {kind:"echo", norm:"at all", phraseWords:2, ...} issues
 sw.ignoreRepeat("at all");     // session-scoped "this repetition is deliberate"
 
-// Caps style (McPhee.capsStyles: "traditional", "lcstyle"):
+// Caps style (McPhee.capsStyles: "traditional", "traditional2", "lcstyle"):
 sw.capsReport(text);
 // -> { starts: {upper, lower, neutral}, gaps: {one, two, more},
 //      startCase: "upper"|"lower"|"mixed"|null, gapWidth: "one"|"two"|"more"|"mixed"|null,
@@ -214,6 +228,18 @@ sw.convertCaps(text, "traditional");            // -> { text, changes }
 // The panel shows a caps block: verdict, counts, one line per style with
 // match percent, change count, preview (apply / skip per change, apply all
 // remaining) and apply all, plus undo / redo for caps edits.
+
+// Phrase-level bigram Viterbi decoder (when bigramUrl is loaded):
+sw.lmCost("going", "to");                       // conditional -log2 P(to | going)
+sw.decodePhraseWindow("thequick brownfox", { leftContext: "saw", rightContext: "jump" });
+
+// Word origins and living Germanic equivalents (when originsUrl is loaded):
+sw.wordOrigin("commence");                      // -> { code: "fr", label: "French", group: "fr", germanic: false }
+sw.angloSuggestions("commence");                // -> ["begin", ...]
+sw.originReport(text);                          // -> { totalWords, knownWords, germanicWords, germanicPercent, groups, suggestions }
+sw.applyOriginReplacement(textarea, "commence", "begin"); // undo-preserving replace-all
+sw.ignoreOriginSuggestion("commence");          // session dismissal
+// McPhee.originFamilies, McPhee.originGroups describe the 13 codes and 7 overlay groups.
 
 // Concordance primitives for deep-look UIs:
 sw.concordance(text, "but");   // every occurrence + word-gaps between them
@@ -278,8 +304,15 @@ treats it as not being there:
     `ignoreRepeat(phrase)` dismisses that exact normalized phrase for the
     session.
 - **obscureRepeat** (green) — a word rarer than `obscureRank` (default
-  10000) or absent from the frequency list, used 2+ times anywhere. Same
-  exemptions; inert without `freqUrl`.
+  10000) or absent from the frequency list, used 2+ times anywhere. Everyday
+  inflections inherit stem frequency (`originStemCandidates`, scaled ×2.5) so
+  derived forms of common words (`softened`, `brightly`) are not misread as
+  obscure. Same exemptions; inert without `freqUrl`.
+- **origin** (optional, off by default in all profiles; inert without
+  `originsUrl`) — tints clean prose tokens by language-origin family (`oe`,
+  `on`, `gm`, `fr`, `la`, `gr`, `other`), optionally filtered by
+  `opts.originGroups`. Never overwrites higher-priority issue marks and never
+  counts toward panel issues or form guards.
 - **caps** (khaki) — a sentence start whose case, or a one/two-space
   sentence gap whose width, is the minority in this text (issue
   `capsKind: "start"|"gap"`, `expected` = the majority form). Sentence
@@ -378,10 +411,11 @@ follows cSpell's model (word lists union; settings override).
   shares a vertical line (a fixed first column in the row's main slot).
   A region rewrite, when there is one, is offered first and applies to the
   local pair rather than replace-all of the fragment.
-- en_US.dic is ~680 KB, en_US_2026.dic ~497 KB, and en-30k.txt ~250 KB;
-  `McPhee.create` fetches and parses them once per page. Load lazily if
-  startup matters. If `freqUrl` is provided and fails to load, `McPhee.create`
-  rejects loudly rather than silently disabling frequency rules.
+- en_US.dic is ~680 KB, en_US_2026.dic ~497 KB, en-30k.txt ~250 KB,
+  en-bigrams.txt ~535 KB, and en-origins.txt ~558 KB; `McPhee.create` fetches
+  and parses configured assets once per page. Load lazily if startup matters.
+  If `freqUrl`, `bigramUrl`, or `originsUrl` is provided and fails to load,
+  `McPhee.create` rejects loudly rather than silently degrading.
 
 ## Distribution
 

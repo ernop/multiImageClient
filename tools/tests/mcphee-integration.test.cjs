@@ -38,14 +38,20 @@ async function create(ctx) {
   return vm.runInContext(`McPhee.create(${options})`, ctx);
 }
 
-test('composer loads version 3.13.0 and selects the 2026 dictionary', async () => {
+test('composer loads version 3.14.0 and selects the 2026 dictionary, bigrams, and word origins', async () => {
   const ctx = context();
-  assert.equal(ctx.McPhee.version, '3.13.0');
+  assert.equal(ctx.McPhee.version, '3.14.0');
   const checker = await create(ctx);
   const active = checker.resolveCheckers();
   assert.equal(active.find(c => c.id === 'spell2026').enabled, true);
   assert.equal(active.find(c => c.id === 'spell').enabled, false);
+  assert.equal(active.find(c => c.id === 'origin').enabled, false);
   assert.ok(checker.freqRank.size > 10000);
+  assert.ok(checker.bigrams && checker.bigrams.size > 50000);
+  assert.ok(checker.origins && checker.origins.wordToOrigin.size > 50000);
+  assert.equal(checker.localFix('I am going ot sleep.').text, 'I am going to sleep.');
+  assert.equal(checker.wordOrigin('commence').code, 'fr');
+  assert.ok(checker.angloSuggestions('commence').includes('begin'));
   assert.ok(!checker.analyze('online now.').some(i => i.classification === 'misspelled'));
   assert.ok(checker.analyze('teh cat.').some(i => i.value === 'teh' && i.classification === 'misspelled'));
   assert.ok(!checker.analyze('online amongst friends.', {
@@ -53,8 +59,10 @@ test('composer loads version 3.13.0 and selects the 2026 dictionary', async () =
   }).some(i => i.classification === 'misspelled'));
 });
 
-test('missing 2026 dictionary rejects initialization', async () => {
+test('missing 2026 dictionary, bigram table, or origin table rejects initialization', async () => {
   await assert.rejects(create(context('mcphee/vendor/typo/en_US_2026.dic')), /HTTP 404/);
+  await assert.rejects(create(context('mcphee/vendor/wordfreq/en-bigrams.txt')), /HTTP 404/);
+  await assert.rejects(create(context('mcphee/vendor/etymology/en-origins.txt')), /HTTP 404/);
 });
 
 test('legacy and per-checker settings survive canonical configuration round trips', () => {
@@ -64,7 +72,8 @@ test('legacy and per-checker settings survive canonical configuration round trip
     checkers: { spell2026: { enabled: false }, spell: { enabled: true, order: 0 },
       echo: { order: 9, params: { echoWindowWords: 7, echoCommonRank: 4000 } },
       obscureRepeat: { enabled: true, params: { obscureRank: 15000 } },
-      caps: { enabled: false, order: 2 } },
+      caps: { enabled: false, order: 2 },
+      origin: { enabled: true, order: 10 } },
   }]) {
     const value = spelling(overrides);
     const fields = [{ name: 'spelling', scope: 'browser', read: () => value,

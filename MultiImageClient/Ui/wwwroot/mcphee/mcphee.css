@@ -97,6 +97,15 @@
    majority caps style — khaki. */
 .mcphee-mark-caps { background: #e3e8b8; }
 
+/* Word-origin overlay marks (toggleable; never clobber error marks). */
+.mcphee-mark-origin-oe { background: #fef3c7; border-radius: 2px; }
+.mcphee-mark-origin-on { background: #fde68a; border-radius: 2px; }
+.mcphee-mark-origin-gm { background: #fed7aa; border-radius: 2px; }
+.mcphee-mark-origin-fr { background: #dbeafe; border-radius: 2px; }
+.mcphee-mark-origin-la { background: #e0e7ff; border-radius: 2px; }
+.mcphee-mark-origin-gr { background: #d1fae5; border-radius: 2px; }
+.mcphee-mark-origin-ot { background: #f3e8ff; border-radius: 2px; }
+
 /* Hover highlight: while the pointer is on a panel row, every occurrence of
    that row's issue gets this solid saturated background — a plain full-word
    color change. NO animation and NO transition, ever: the class is added on
@@ -321,7 +330,7 @@
 .mcphee-caps-label { font-weight: 600; }
 .mcphee-caps-num { font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .mcphee-caps-percent { min-width: 3.2em; text-align: right; }
-.mcphee-caps-stylename { font-weight: 700; min-width: 6.5em; }
+.mcphee-caps-stylename { font-weight: 700; min-width: 8.8em; }
 
 .mcphee-caps-style { padding: 2px 0; }
 .mcphee-caps-style .mcphee-panel-btn:first-of-type { margin-left: auto; }
@@ -359,6 +368,76 @@
 .mcphee-caps-change .mcphee-panel-btn { flex-shrink: 0; }
 
 .mcphee-caps .mcphee-panel-btn:disabled { opacity: 1; color: #000; border-style: dotted; cursor: default; background: #fff; }
+
+/* ---------- word-origin block and issue filter bar ---------- */
+.mcphee-origins {
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  color: #000;
+}
+
+.mcphee-origins-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mcphee-origins-title { font-size: 14px; font-weight: 800; }
+.mcphee-origins-summary { font-size: 12px; font-weight: 600; color: #1f2937; }
+.mcphee-origins-head .mcphee-origins-toggle { margin-left: auto; }
+
+.mcphee-origin-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.mcphee-origin-chip {
+  font-size: 11px;
+  padding: 2px 6px;
+}
+.mcphee-origin-chip-oe { background: #fef3c7; }
+.mcphee-origin-chip-on { background: #fde68a; }
+.mcphee-origin-chip-gm { background: #fed7aa; }
+.mcphee-origin-chip-fr { background: #dbeafe; }
+.mcphee-origin-chip-la { background: #e0e7ff; }
+.mcphee-origin-chip-gr { background: #d1fae5; }
+.mcphee-origin-chip-ot { background: #f3e8ff; }
+
+.mcphee-origin-list {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 1px solid #cbd5e1;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.mcphee-origin-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 2px;
+  border-bottom: 1px solid #edf0f3;
+  cursor: pointer;
+}
+.mcphee-origin-row:hover { background: #f3f7fc; }
+.mcphee-origin-row .mcphee-panel-word { padding: 0 4px; border-radius: 3px; }
+.mcphee-origin-tag { font-size: 11px; color: #374151; }
+.mcphee-origin-row .mcphee-panel-fixes { margin-left: auto; }
+
+.mcphee-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.mcphee-filter-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+}
 
 .mcphee-panel-note { color: #92400e; }
 

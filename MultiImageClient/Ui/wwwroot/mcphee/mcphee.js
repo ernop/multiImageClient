@@ -9,7 +9,7 @@ var McPhee = (function () {
   "use strict";
   // ===== 01-constants.js =====
 
-  var VERSION = "3.13.0";
+  var VERSION = "3.14.0";
 
   // Keep accented words, contractions, and identifiers intact while preserving
   // UTF-16 offsets for textarea selections.
@@ -28,17 +28,17 @@ var McPhee = (function () {
     standard: {
       misspelled: true, unknown: true, doublespace: true,
       sentenceCapitalization: false, terminalPunctuation: false,
-      echo: true, obscureRepeat: true, culture: true, caps: true,
+      echo: true, obscureRepeat: true, culture: true, caps: true, origin: false,
     },
     strict: {
       misspelled: true, unknown: true, doublespace: true,
       sentenceCapitalization: true, terminalPunctuation: true,
-      echo: true, obscureRepeat: true, culture: true, caps: true,
+      echo: true, obscureRepeat: true, culture: true, caps: true, origin: false,
     },
     casual: {
       misspelled: true, unknown: false, doublespace: true,
       sentenceCapitalization: false, terminalPunctuation: false,
-      echo: false, obscureRepeat: false, culture: false, caps: true,
+      echo: false, obscureRepeat: false, culture: false, caps: true, origin: false,
     },
   };
 
@@ -96,6 +96,10 @@ var McPhee = (function () {
       label: "extra spaces (yellow)",
       profiles: { standard: true, strict: true, casual: true },
       defaultOrder: 9 },
+    { id: "origin", kind: "flag", rule: "origin",
+      label: "word origins overlay",
+      profiles: { standard: false, strict: false, casual: false },
+      defaultOrder: 10, optional: true },
   ];
 
   // Formality ladder shown by the panel chooser; maps display names to
@@ -146,7 +150,35 @@ var McPhee = (function () {
   // ---------- caps style catalog ----------
   var CAPS_STYLES = [
     { id: "traditional", label: "traditional", startCase: "upper", sentenceGap: " " },
+    { id: "traditional2", label: "traditional (2 sp)", startCase: "upper", sentenceGap: "  " },
     { id: "lcstyle", label: "lcstyle", startCase: "lower", sentenceGap: null },
+  ];
+
+  // ---------- word-origin families ----------
+  var ORIGIN_META = {
+    oe: { code: "oe", label: "Old English", group: "oe", germanic: true },
+    on: { code: "on", label: "Old Norse", group: "on", germanic: true },
+    gm: { code: "gm", label: "Dutch / German", group: "gm", germanic: true },
+    fr: { code: "fr", label: "French", group: "fr", germanic: false },
+    la: { code: "la", label: "Latin", group: "la", germanic: false },
+    gr: { code: "gr", label: "Greek", group: "gr", germanic: false },
+    it: { code: "it", label: "Italian", group: "ot", germanic: false },
+    es: { code: "es", label: "Spanish", group: "ot", germanic: false },
+    ar: { code: "ar", label: "Arabic", group: "ot", germanic: false },
+    ja: { code: "ja", label: "Japanese", group: "ot", germanic: false },
+    ce: { code: "ce", label: "Celtic", group: "ot", germanic: false },
+    sa: { code: "sa", label: "Sanskrit / Indian", group: "ot", germanic: false },
+    ot: { code: "ot", label: "Other", group: "ot", germanic: false },
+  };
+
+  var ORIGIN_GROUPS = [
+    { id: "oe", label: "Old English", germanic: true },
+    { id: "on", label: "Old Norse", germanic: true },
+    { id: "gm", label: "Germanic", germanic: true },
+    { id: "fr", label: "French", germanic: false },
+    { id: "la", label: "Latin", germanic: false },
+    { id: "gr", label: "Greek", germanic: false },
+    { id: "ot", label: "Other", germanic: false },
   ];
 
   var NON_TERMINAL_ABBREVIATIONS = new Set("mr mrs ms dr st vs etc e.g i.e cf jr sr prof approx".split(" "));
@@ -568,6 +600,9 @@ var McPhee = (function () {
     this.ignoredWords = new Set();
     this.loadIgnoredWords();
     this.freqRank = freqRank || null;
+    this.bigrams = options.bigrams || null;
+    this.origins = options.origins || null;
+    this.ignoredOriginSuggestions = new Set();
     this.echoWindowWords = options.echoWindowWords || 50;
     this.echoCommonRank = options.echoCommonRank || 2000;
     this.obscureRank = options.obscureRank || 10000;
@@ -766,6 +801,18 @@ var McPhee = (function () {
     if (r === undefined && norm.indexOf("'") !== -1) {
       r = this.freqRank.get(norm.replace(/'/g, ""));
     }
+    if (r === undefined || r > this.obscureRank) {
+      // Check common English inflectional stems so everyday derived forms of
+      // frequent words ("softened", "brightly") are not misread as obscure.
+      var stems = originStemCandidates(norm);
+      for (var i = 0; i < stems.length; i++) {
+        var sr = this.freqRank.get(stems[i]);
+        if (typeof sr === "number" && sr > 0) {
+          var scaled = Math.round(sr * 2.5);
+          if (r === undefined || scaled < r) r = scaled;
+        }
+      }
+    }
     return r === undefined ? Infinity : r;
   };
 
@@ -917,7 +964,10 @@ var McPhee = (function () {
   Checker.prototype.availableCheckers = function () {
     var self = this;
     return CHECKER_CATALOG.filter(function (c) {
-      if (c.optional && !self.dicts[c.dictId]) return false;
+      if (c.optional) {
+        if (c.dictId) return !!self.dicts[c.dictId];
+        if (c.id === "origin") return !!self.origins;
+      }
       return true;
     });
   };
@@ -1236,7 +1286,13 @@ var McPhee = (function () {
         if (da !== db) return da - db;
         var fa = self._candidateFreqCost(aa);
         var fb = self._candidateFreqCost(bb);
-        if (Math.abs(fa - fb) > 1e-9) return fa - fb;
+        if (aa.indexOf(" ") === -1 && bb.indexOf(" ") === -1 && da === 1) {
+          var qa = fa + (channelCost(lower, aa) - 4.5) * 0.5;
+          var qb = fb + (channelCost(lower, bb) - 4.5) * 0.5;
+          if (Math.abs(qa - qb) > 1e-9) return qa - qb;
+        } else if (Math.abs(fa - fb) > 1e-9) {
+          return fa - fb;
+        }
         return sharedPrefixSuffixLength(lower, bb) - sharedPrefixSuffixLength(lower, aa)
           || a.localeCompare(b);
       });
@@ -1512,7 +1568,10 @@ var McPhee = (function () {
       }
     }
 
-    if (rules.misspelled) this.attachRegionFixes(text, words, issues, dicts);
+    if (rules.misspelled) {
+      this.attachRegionFixes(text, words, issues, dicts);
+      this.attachViterbiFixes(text, words, issues, dicts);
+    }
     var phraseCovered = rules.echo
       ? this.addPhraseRepetitionIssues(text, words, excludedList, issues, params.echoWindowWords)
       : new Set();
@@ -1534,6 +1593,9 @@ var McPhee = (function () {
       this._capsDeparturesFrom(text, capsObs).forEach(function (c) {
         if (!flaggedCursor(c.start, c.end)) issues.push(c);
       });
+    }
+    if (rules.origin && this.origins) {
+      this.addOriginIssues(words, issues, opts);
     }
     if (opts && typeof opts.caret === "number") {
       issues = hideTypingWord(issues, text, opts.caret);
@@ -1571,6 +1633,8 @@ var McPhee = (function () {
     var span = null;
     if (issue.regionFix) {
       if (issue.regionFix.automatic) span = issue.regionFix;
+    } else if (issue.contextFix && issue.contextFix.automatic) {
+      span = issue.contextFix;
     } else {
       var correction = this._pickCorrection(issue.value, dicts);
       if (correction) span = { start: issue.start, end: issue.end, to: correction };
@@ -1602,6 +1666,8 @@ var McPhee = (function () {
       if (issue.kind === "word" && issue.classification === "misspelled") {
         if (issue.regionFix) {
           if (issue.regionFix.automatic) edit = issue.regionFix;
+        } else if (issue.contextFix && issue.contextFix.automatic) {
+          edit = issue.contextFix;
         } else {
           var correction = this._pickCorrection(issue.value, dicts);
           if (correction) edit = { start: issue.start, end: issue.end, to: correction };
@@ -1641,6 +1707,556 @@ var McPhee = (function () {
       return { start: issue.start, end: issue.end, to: replacement };
     });
     return applyEdits(textarea, edits);
+  };
+
+  // ===== 03b-viterbi.js =====
+
+  // ---------- bigram LM, QWERTY channel model, and Viterbi phrase decoder ----------
+
+  // Parses vendor/wordfreq/en-bigrams.txt into a flat SMI-keyed Map:
+  //   key = (id1 << 15) | id2   (0 <= id1, id2 < 30000)
+  //   val = conditional -log2 P(w2 | w1) in bits (half-bit steps, 0.5..15.5)
+  function parseBigrams(text) {
+    var map = new Map();
+    if (!text) return map;
+    var lines = text.split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line || line.charCodeAt(0) === 35) continue; // '#'
+      var parts = line.split(" ");
+      if (parts.length < 2) continue;
+      var id1 = parseInt(parts[0], 36);
+      if (!(id1 >= 0 && id1 < 32768)) continue;
+      var hi = id1 << 15;
+      for (var j = 1; j < parts.length; j++) {
+        var pair = parts[j];
+        var sep = pair.indexOf(":");
+        if (sep <= 0) continue;
+        var id2 = parseInt(pair.slice(0, sep), 36);
+        var q = parseInt(pair.slice(sep + 1), 36);
+        if (id2 >= 0 && id2 < 32768 && q > 0) {
+          map.set(hi | id2, q * 0.5);
+        }
+      }
+    }
+    return map;
+  }
+
+  // QWERTY key coordinates (row, staggered column) for Euclidean key proximity.
+  var QWERTY_POS = (function () {
+    var rows = [
+      { keys: "qwertyuiop", offset: 0.0 },
+      { keys: "asdfghjkl", offset: 0.25 },
+      { keys: "zxcvbnm", offset: 0.75 },
+    ];
+    var pos = {};
+    for (var r = 0; r < rows.length; r++) {
+      var s = rows[r].keys;
+      for (var c = 0; c < s.length; c++) {
+        pos[s.charAt(c)] = [r, c + rows[r].offset];
+      }
+    }
+    return pos;
+  })();
+
+  function qwertyDist(a, b) {
+    if (a === b) return 0;
+    var pa = QWERTY_POS[a], pb = QWERTY_POS[b];
+    if (!pa || !pb) return 3.0;
+    var dr = pa[0] - pb[0];
+    var dc = pa[1] - pb[1];
+    return Math.sqrt(dr * dr + dc * dc);
+  }
+
+  function isVowel(ch) {
+    return ch === "a" || ch === "e" || ch === "i" || ch === "o" || ch === "u";
+  }
+
+  // Noisy-channel edit cost in bits for observed -> candidate (lower = more likely typo).
+  function channelCost(observed, candidate) {
+    if (observed === candidate) return 0;
+    var a = observed, b = candidate;
+    var la = a.length, lb = b.length;
+    if (Math.abs(la - lb) > 2) return 14.0;
+
+    // Missing or extra apostrophe in contractions ("dont" -> "don't", "im" -> "i'm").
+    if (a.replace(/'/g, "") === b.replace(/'/g, "")) return 3.5;
+
+    var d = editDistance(a, b);
+    if (d === 1) {
+      var p = 0;
+      while (p < la && p < lb && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+      if (la === lb) {
+        // Adjacent transposition ("teh" -> "the").
+        if (p + 1 < la && a.charCodeAt(p) === b.charCodeAt(p + 1)
+          && a.charCodeAt(p + 1) === b.charCodeAt(p)) {
+          return 4.1;
+        }
+        // Substitution weighted by QWERTY proximity and vowel confusion.
+        var ca = a.charAt(p), cb = b.charAt(p);
+        var kd = qwertyDist(ca, cb);
+        if (kd <= 1.25) return 4.5;
+        if (isVowel(ca) && isVowel(cb)) return 5.0;
+        if (kd <= 2.1) return 5.6;
+        return 6.6;
+      }
+      // Insertion or deletion: doubled/dropped repeated letters and fat-finger neighbors are cheaper.
+      var longer = la > lb ? a : b;
+      var extraCh = longer.charAt(p);
+      var prevCh = p > 0 ? longer.charAt(p - 1) : "";
+      var nextCh = p + 1 < longer.length ? longer.charAt(p + 1) : "";
+      if (extraCh === prevCh || extraCh === nextCh) return 4.2;
+      if (extraCh === "'") return 3.5;
+      if ((prevCh && qwertyDist(extraCh, prevCh) <= 1.25)
+        || (nextCh && qwertyDist(extraCh, nextCh) <= 1.25)) {
+        return 4.8;
+      }
+      return 5.5;
+    }
+    if (d === 2) return 9.6;
+    return 14.0;
+  }
+
+  Checker.prototype._freqId = function (lower) {
+    if (!this.freqRank) return -1;
+    var r = this.freqRank.get(lower);
+    if (r === undefined && lower.indexOf("'") !== -1) {
+      r = this.freqRank.get(lower.replace(/'/g, ""));
+    }
+    return (typeof r === "number" && r >= 1 && r <= 30000) ? r - 1 : -1;
+  };
+
+  // Unigram surprisal in bits (higher = rarer).
+  Checker.prototype._unigramBits = function (lower) {
+    if (lower === "a" || lower === "i") return 5.4;
+    if (this.freqRank) {
+      var r = this.freqRank.get(lower);
+      if (r === undefined && lower.indexOf("'") !== -1) {
+        r = this.freqRank.get(lower.replace(/'/g, ""));
+      }
+      if (typeof r === "number" && r > 0) return Math.log2(r + 12) + 2.4;
+    }
+    if (STOPWORDS.has(lower)) return 9.5;
+    return 19.5;
+  };
+
+  // Bigram conditional cost -log2 P(word | prevWord) with Stupid Backoff.
+  Checker.prototype.lmCost = function (prevLower, lower) {
+    if (prevLower && this.bigrams && this.bigrams.size) {
+      var id1 = this._freqId(prevLower);
+      var id2 = this._freqId(lower);
+      if (id1 >= 0 && id2 >= 0) {
+        var bg = this.bigrams.get((id1 << 15) | id2);
+        if (bg !== undefined) return bg;
+      }
+    }
+    return (prevLower ? 3.5 : 0) + this._unigramBits(lower);
+  };
+
+  Checker.prototype._hasBigram = function (prevLower, lower) {
+    if (!prevLower || !this.bigrams || !this.bigrams.size) return false;
+    var id1 = this._freqId(prevLower);
+    var id2 = this._freqId(lower);
+    return id1 >= 0 && id2 >= 0 && this.bigrams.has((id1 << 15) | id2);
+  };
+
+  // Context-aware single-word ranking when bigrams are loaded: scores
+  // distance-1 candidates by channelCost + P(w | prev) + P(next | w).
+  Checker.prototype._contextualRank = function (word, prevLower, nextLower, dicts) {
+    if (!this.bigrams || !this.bigrams.size) return null;
+    if (!prevLower && !nextLower) return null;
+    var lower = spellingKey(word);
+    if (Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) return null;
+    var raw = this._suggest(word, 24, dicts);
+    if (raw.length < 2) return null;
+
+    var cands = [];
+    var anyBigramHit = false;
+    for (var i = 0; i < raw.length; i++) {
+      var cand = raw[i];
+      if (cand.indexOf(" ") !== -1) continue;
+      var norm = spellingKey(cand);
+      var d = editDistance(lower, norm);
+      if (d > 2) continue;
+      if (!this._tokenOk(norm, dicts)) continue;
+      var hitL = prevLower ? this._hasBigram(prevLower, norm) : false;
+      var hitR = nextLower ? this._hasBigram(norm, nextLower) : false;
+      if (hitL || hitR) anyBigramHit = true;
+      var ch = channelCost(lower, norm);
+      var lm = this.lmCost(prevLower, norm) + (nextLower ? this.lmCost(norm, nextLower) : 0);
+      cands.push({ text: cand, norm: norm, dist: d, score: ch + lm, hitL: hitL, hitR: hitR, hit: hitL || hitR });
+    }
+    if (!anyBigramHit || cands.length < 2) return null;
+    cands.sort(function (a, b) { return a.score - b.score || a.dist - b.dist; });
+    var best = cands[0];
+    var second = cands[1];
+    var margin = second.score - best.score;
+    return {
+      suggestions: cands.slice(0, 3).map(function (c) { return c.text; }),
+      best: best.text,
+      margin: margin,
+      confident: best.dist === 1 && ((best.hitL && best.hitR && margin >= 3.2) || (best.hit && margin >= 4.5)),
+    };
+  };
+
+  // Character-lattice Viterbi beam decoder for a short phrase window (1..4 tokens,
+  // <= 44 letters). Jointly solves missing spaces, extra spaces, shifted spaces,
+  // missing apostrophes, and QWERTY character slips using bigram probabilities.
+  Checker.prototype.decodePhraseWindow = function (rawPhrase, opts) {
+    opts = opts || {};
+    var dicts = opts.dicts || this._dictsFor(opts);
+    var leftCtx = opts.leftContext ? spellingKey(opts.leftContext) : null;
+    var rightCtx = opts.rightContext ? spellingKey(opts.rightContext) : null;
+    var maxCharEdits = typeof opts.maxCharEdits === "number" ? opts.maxCharEdits : 1;
+    var beamWidth = opts.beamWidth || 12;
+
+    var trimmed = rawPhrase.trim();
+    if (!trimmed) return [];
+    var tokens = trimmed.split(" ");
+    var chars = "";
+    var spaceBefore = []; // boolean per char index: original had a space right before this char
+    for (var t = 0; t < tokens.length; t++) {
+      var tok = spellingKey(tokens[t]);
+      if (!tok || !/^[a-z']+$/.test(tok)) return [];
+      for (var c = 0; c < tok.length; c++) {
+        spaceBefore.push(t > 0 && c === 0);
+        chars += tok.charAt(c);
+      }
+    }
+    var L = chars.length;
+    if (L < 2 || L > 44) return [];
+
+    // Precompute how many original spaces sit strictly inside [pos, end).
+    var spacePrefix = new Array(L + 1);
+    spacePrefix[0] = 0;
+    for (var k = 0; k < L; k++) {
+      spacePrefix[k + 1] = spacePrefix[k] + (spaceBefore[k] ? 1 : 0);
+    }
+
+    var self = this;
+    var SPACE_INS = 4.0;
+    var SPACE_DEL = 4.1;
+    var SPACE_SHIFT = 4.3;
+
+    // Cache chunk -> [{ word, editCost, charEdits }] so beam states reuse lookups.
+    var chunkCache = new Map();
+    function candidatesForChunk(chunk, allowCharEdit) {
+      var key = chunk + (allowCharEdit ? "\u0001" : "\u0000");
+      var cached = chunkCache.get(key);
+      if (cached) return cached;
+      var out = [];
+      var seen = new Set();
+      function add(w, cost, ce) {
+        if (!w || seen.has(w)) return;
+        seen.add(w);
+        out.push({ word: w, editCost: cost, charEdits: ce });
+      }
+      if (self._tokenOk(chunk, dicts)) {
+        add(chunk, 0, 0);
+      }
+      if (Object.prototype.hasOwnProperty.call(self.autofixMap, chunk)) {
+        var mapped = spellingKey(self.autofixMap[chunk]);
+        if (mapped && mapped.indexOf(" ") === -1 && self._tokenOk(mapped, dicts)) {
+          add(mapped, 3.6, 1);
+        }
+      }
+      // Contraction apostrophe recovery ("dont" -> "don't", "cant" -> "can't", "im" -> "i'm").
+      if (chunk.length >= 2 && chunk.length <= 10 && chunk.indexOf("'") === -1) {
+        for (var ap = 1; ap < chunk.length; ap++) {
+          var withAp = chunk.slice(0, ap) + "'" + chunk.slice(ap);
+          if (self._tokenOk(withAp, dicts)) add(withAp, 3.5, 1);
+        }
+      }
+      if (allowCharEdit && chunk.length >= 2 && chunk.length <= 12 && !self._tokenOk(chunk, dicts)) {
+        var sug = self._suggest(chunk, 8, dicts);
+        for (var si = 0; si < sug.length; si++) {
+          var s = spellingKey(sug[si]);
+          if (s.indexOf(" ") !== -1 || !self._tokenOk(s, dicts)) continue;
+          var d = editDistance(chunk, s);
+          if (d <= 1) add(s, channelCost(chunk, s), 1);
+        }
+      }
+      chunkCache.set(key, out);
+      return out;
+    }
+
+    // Beam table: beams[pos] = array of hypotheses ending at char index pos.
+    var beams = new Array(L + 1);
+    for (var b = 0; b <= L; b++) beams[b] = [];
+    beams[0].push({
+      score: 0,
+      lastWord: leftCtx,
+      words: [],
+      charEdits: 0,
+      spaceEdits: 0,
+    });
+
+    for (var pos = 0; pos < L; pos++) {
+      var states = beams[pos];
+      if (!states.length) continue;
+
+      // Viterbi recombination: keep best hypothesis per (lastWord, charEdits).
+      if (states.length > 1) {
+        var bestByKey = new Map();
+        for (var si = 0; si < states.length; si++) {
+          var st = states[si];
+          var rkey = (st.lastWord || "") + "\u0000" + st.charEdits;
+          var prevBest = bestByKey.get(rkey);
+          if (!prevBest || st.score < prevBest.score) bestByKey.set(rkey, st);
+        }
+        states = Array.from(bestByKey.values());
+        states.sort(function (x, y) { return x.score - y.score; });
+        if (states.length > beamWidth) states.length = beamWidth;
+        beams[pos] = states;
+      }
+
+      var maxEnd = Math.min(L, pos + 18);
+      for (var end = pos + 1; end <= maxEnd; end++) {
+        var chunk = chars.slice(pos, end);
+        var internalSpaces = spacePrefix[end] - spacePrefix[pos + 1];
+        var missingBoundary = pos > 0 && !spaceBefore[pos];
+        // A boundary inserted right next to an original space that was just
+        // absorbed counts as a single 1-char space shift rather than insert + delete.
+        var shiftedAtStart = missingBoundary && (
+          (pos > 1 && spaceBefore[pos - 1]) || (pos + 1 < L && spaceBefore[pos + 1])
+        );
+        var boundaryCost = !missingBoundary ? 0 : (shiftedAtStart ? (SPACE_SHIFT - SPACE_DEL) : SPACE_INS);
+        var stepSpaceCost = boundaryCost + internalSpaces * SPACE_DEL;
+        var stepSpaceEdits = (missingBoundary ? 1 : 0) + internalSpaces;
+
+        var candsNoEdit = candidatesForChunk(chunk, false);
+        var candsWithEdit = null;
+
+        for (var sIdx = 0; sIdx < states.length; sIdx++) {
+          var cur = states[sIdx];
+          var allowCE = cur.charEdits < maxCharEdits && stepSpaceEdits <= 2;
+          var list = allowCE
+            ? (candsWithEdit || (candsWithEdit = candidatesForChunk(chunk, true)))
+            : candsNoEdit;
+          if (!list.length) continue;
+
+          for (var ci = 0; ci < list.length; ci++) {
+            var cand = list[ci];
+            if (cur.charEdits + cand.charEdits > maxCharEdits) continue;
+            var lm = self.lmCost(cur.lastWord, cand.word);
+            var nextScore = cur.score + lm + cand.editCost + stepSpaceCost;
+            var nextWords = cur.words.concat([cand.word]);
+            beams[end].push({
+              score: nextScore,
+              lastWord: cand.word,
+              words: nextWords,
+              charEdits: cur.charEdits + cand.charEdits,
+              spaceEdits: cur.spaceEdits + stepSpaceEdits,
+            });
+          }
+        }
+      }
+    }
+
+    var finals = beams[L];
+    if (!finals.length) return [];
+
+    // Score right-context transition and deduplicate identical word sequences.
+    var byText = new Map();
+    for (var fi = 0; fi < finals.length; fi++) {
+      var f = finals[fi];
+      var total = f.score + (rightCtx ? this.lmCost(f.lastWord, rightCtx) : 0);
+      var phrase = f.words.join(" ");
+      var existing = byText.get(phrase);
+      if (!existing || total < existing.score) {
+        byText.set(phrase, {
+          text: phrase,
+          words: f.words,
+          score: total,
+          charEdits: f.charEdits,
+          spaceEdits: f.spaceEdits,
+        });
+      }
+    }
+
+    var ranked = Array.from(byText.values());
+    ranked.sort(function (a, b) { return a.score - b.score || a.text.localeCompare(b.text); });
+    return ranked.slice(0, 5);
+  };
+
+  function stylePhraseRewrite(originalText, phraseLower) {
+    var out = phraseLower;
+    if (/^[A-Z][a-z'\u2019]*/.test(originalText)) {
+      out = out.charAt(0).toUpperCase() + out.slice(1);
+    }
+    if (originalText.indexOf("\u2019") !== -1) {
+      out = out.replace(/'/g, "\u2019");
+    }
+    return polishPronounI(out);
+  }
+
+  // Runs phrase-level Viterbi decoding over multi-token misspelling clusters
+  // and context-disambiguated single misspellings after pair region fixes.
+  Checker.prototype.attachViterbiFixes = function (text, words, issues, dicts) {
+    var byStart = new Map();
+    for (var i = 0; i < issues.length; i++) {
+      if (issues[i].kind === "word" && issues[i].classification === "misspelled") {
+        byStart.set(issues[i].start, issues[i]);
+      }
+    }
+    if (!byStart.size) return;
+
+    // 1. Multi-token contiguous misspelling clusters (length 2..4, single spaces)
+    //    plus single long run-on tokens (e.g. "thequick", "inthemiddle", "aswellas")
+    //    and 3-token split contractions ("i do nt know" -> "do nt" -> "don't").
+    var visited = new Set();
+    for (i = 0; i < words.length; i++) {
+      if (visited.has(i) || words[i].cls !== "misspelled") continue;
+      if (this.ignoredWords.has(spellingKey(words[i].value))) continue;
+
+      // Expand contiguous single-space cluster of misspellings (up to 4 tokens).
+      var cStart = i;
+      var cEnd = i;
+      while (cEnd + 1 < words.length
+        && cEnd - cStart < 3
+        && words[cEnd + 1].start === words[cEnd].end + 1
+        && text.charAt(words[cEnd].end) === " "
+        && words[cEnd + 1].cls === "misspelled"
+        && !this.ignoredWords.has(spellingKey(words[cEnd + 1].value))) {
+        cEnd++;
+      }
+      for (var v = cStart; v <= cEnd; v++) visited.add(v);
+
+      // Skip clusters that are a single curated COMMON_TYPOS word (e.g. "teh").
+      if (cStart === cEnd && Object.prototype.hasOwnProperty.call(this.autofixMap, spellingKey(words[cStart].value))) {
+        continue;
+      }
+
+      var leftCtx = (cStart > 0 && words[cStart - 1].cls === "ok"
+        && words[cStart].start === words[cStart - 1].end + 1
+        && text.charAt(words[cStart - 1].end) === " ")
+        ? words[cStart - 1].value : null;
+      var rightCtx = (cEnd + 1 < words.length && words[cEnd + 1].cls === "ok"
+        && words[cEnd + 1].start === words[cEnd].end + 1
+        && text.charAt(words[cEnd].end) === " ")
+        ? words[cEnd + 1].value : null;
+
+      var spanStart = words[cStart].start;
+      var spanEnd = words[cEnd].end;
+      var rawSpan = text.slice(spanStart, spanEnd);
+      var rawLower = spellingKey(rawSpan);
+
+      // Multi-token misspelling cluster (e.g. "thequick brownfox", "in th ehouse" -> "th ehouse",
+      // "goin gto", "beauti ful"): decode with 0 char edits first (pure space segmentation),
+      // then allow 1 char edit if needed.
+      if (cEnd > cStart) {
+        var anyAutofix = false;
+        for (var a = cStart; a <= cEnd; a++) {
+          if (Object.prototype.hasOwnProperty.call(this.autofixMap, spellingKey(words[a].value))) {
+            anyAutofix = true;
+            break;
+          }
+        }
+        if (anyAutofix) continue;
+
+        var hyps = this.decodePhraseWindow(rawSpan, {
+          dicts: dicts,
+          leftContext: leftCtx,
+          rightContext: rightCtx,
+          maxCharEdits: 0,
+        });
+        if (!hyps.length) {
+          hyps = this.decodePhraseWindow(rawSpan, {
+            dicts: dicts,
+            leftContext: leftCtx,
+            rightContext: rightCtx,
+            maxCharEdits: 1,
+          });
+        }
+        if (hyps.length && hyps[0].text !== rawLower) {
+          var best = hyps[0];
+          var margin = hyps.length > 1 ? (hyps[1].score - best.score) : 10.0;
+          var autoOk = best.charEdits === 0 && margin >= 3.0;
+          var styled = stylePhraseRewrite(rawSpan, best.text);
+          var clusterFix = { start: spanStart, end: spanEnd, to: styled, automatic: autoOk, viterbi: true };
+          for (var ci = cStart; ci <= cEnd; ci++) {
+            var iss = byStart.get(words[ci].start);
+            if (!iss) continue;
+            if (!iss.regionFix || (cEnd - cStart >= 1 && (iss.regionFix.end - iss.regionFix.start) < (spanEnd - spanStart))) {
+              iss.regionFix = clusterFix;
+            }
+          }
+        }
+        continue;
+      }
+
+      // Single misspelled token: check 2-token contraction split with an adjacent
+      // valid word (e.g. "do nt" -> "don't", "ca nt" -> "can't", "wo nt" -> "won't")
+      // or multi-word pure missing-space split ("thequick" -> "the quick",
+      // "inthemiddle" -> "in the middle", "alotof" -> "a lot of") when no regionFix exists.
+      var singleIssue = byStart.get(spanStart);
+      if (!singleIssue) continue;
+
+      if (!singleIssue.regionFix && leftCtx && words[cStart - 1].value.length >= 2) {
+        var pairSpan = words[cStart - 1].value + " " + words[cStart].value;
+        var pairConcat = spellingKey(words[cStart - 1].value + words[cStart].value);
+        // Check split contraction ("do nt" -> "don't", "did nt" -> "didn't", "is nt" -> "isn't").
+        if (/^[a-z]+nt$/.test(pairConcat) && pairConcat.length <= 10) {
+          var contracted = pairConcat.slice(0, -2) + "n't";
+          if (this._tokenOk(contracted, dicts) && !this.ignoredWords.has(spellingKey(words[cStart - 1].value))) {
+            singleIssue.regionFix = {
+              start: words[cStart - 1].start,
+              end: spanEnd,
+              to: stylePhraseRewrite(pairSpan, contracted),
+              automatic: true,
+              viterbi: true,
+            };
+            continue;
+          }
+        }
+      }
+
+      // Single long run-on token ("inthemiddle" -> "in the middle", "alotof" -> "a lot of",
+      // "thequick" -> "the quick") decoded jointly against 1-char-edit single words so
+      // normal misspellings like "happines" -> "happiness" still win decisively.
+      if (!singleIssue.regionFix && rawLower.length >= 6 && /^[a-z']+$/.test(rawLower)) {
+        var singleHyps = this.decodePhraseWindow(rawSpan, {
+          dicts: dicts,
+          leftContext: leftCtx,
+          rightContext: rightCtx,
+          maxCharEdits: 1,
+        });
+        if (singleHyps.length && singleHyps[0].words.length >= 2 && singleHyps[0].charEdits === 0) {
+          var sBest = singleHyps[0];
+          var sMargin = singleHyps.length > 1 ? (singleHyps[1].score - sBest.score) : 10.0;
+          var allCommon = sBest.words.every(function (w) {
+            return w === "a" || w === "i" || (w.length >= 2 && (!this.freqRank || this.rankOf(w) <= 20000));
+          }, this);
+          if (allCommon && sMargin >= 3.5) {
+            singleIssue.regionFix = {
+              start: spanStart,
+              end: spanEnd,
+              to: stylePhraseRewrite(rawSpan, sBest.text),
+              automatic: true,
+              viterbi: true,
+            };
+            continue;
+          }
+        }
+      }
+
+      // Context-aware disambiguation for single misspellings when bigrams are loaded
+      // (e.g. "going ot sleep" -> "to", "out ot town" -> "of", "lives ni London" -> "in").
+      if (!singleIssue.regionFix && this.bigrams && this.bigrams.size) {
+        var ctxRank = this._contextualRank(singleIssue.value, leftCtx, rightCtx, dicts);
+        if (ctxRank) {
+          singleIssue.contextSuggestions = ctxRank.suggestions;
+          if (ctxRank.confident) {
+            singleIssue.contextFix = {
+              start: spanStart,
+              end: spanEnd,
+              to: ctxRank.best,
+              automatic: true,
+            };
+          }
+        }
+      }
+    }
   };
 
   // ===== 04-repetition.js =====
@@ -2209,6 +2825,10 @@ var McPhee = (function () {
       if (issue.kind === "doublespace") {
         out.push('<mark class="mcphee-mark-doublespace" data-start="' + issue.start + '">'
           + text.slice(issue.start, issue.end) + "</mark>");
+      } else if (issue.kind === "origin") {
+        out.push('<mark class="mcphee-mark-origin mcphee-mark-origin-' + issue.originGroup
+          + '" data-start="' + issue.start + '" data-origin="' + issue.originCode + '">'
+          + escapeHtml(text.slice(issue.start, issue.end)) + "</mark>");
       } else {
         var cls = issue.kind === "word" ? issue.classification : issue.kind;
         out.push('<mark class="mcphee-mark-' + cls + '" data-start="' + issue.start + '">'
@@ -2492,6 +3112,7 @@ var McPhee = (function () {
         if (o.profile !== undefined) renderOpts.profile = o.profile;
         if (o.rules !== undefined) renderOpts.rules = o.rules;
         if (o.checkers !== undefined) renderOpts.checkers = o.checkers;
+        if (o.originGroups !== undefined) renderOpts.originGroups = o.originGroups;
         refresh(true);
       },
       setEnabled: function (on) {
@@ -2564,6 +3185,9 @@ var McPhee = (function () {
 
     var showConfig = false;
     var showIgnored = false;
+    var showOriginDetails = false;
+    var activeCategory = "all";
+    var selectedOriginGroups = new Set();
     var confirmUnignoreAll = false;
     var detached = false;
     var confirmTimer = null;
@@ -2608,11 +3232,13 @@ var McPhee = (function () {
       analyzeOpts.profile = currentProfile;
       analyzeOpts.rules = Object.assign({}, config.rules, ruleOverrides.rules);
       analyzeOpts.checkers = effectiveCheckerOverrides();
+      analyzeOpts.originGroups = selectedOriginGroups.size ? Array.from(selectedOriginGroups) : null;
       if (config.controller && config.controller.setRules) {
         config.controller.setRules({
           profile: analyzeOpts.profile,
           rules: analyzeOpts.rules,
           checkers: analyzeOpts.checkers,
+          originGroups: analyzeOpts.originGroups,
         });
       }
     }
@@ -2731,7 +3357,7 @@ var McPhee = (function () {
       afterAction();
     }
 
-    function wordRow(value, classification, count, regionTo) {
+    function wordRow(value, classification, count, regionTo, contextSuggestions) {
       var label = document.createElement("span");
       label.className = "mcphee-panel-word mcphee-panel-word-" + classification;
       label.textContent = count > 1 ? value + " \u00d7" + count : value;
@@ -2746,7 +3372,9 @@ var McPhee = (function () {
           }));
         }
         var preferred = self.pickCorrection(value, analyzeOpts);
-        var suggestions = (preferred ? [preferred] : []).concat(self.suggest(value, 3, analyzeOpts) || []);
+        var suggestions = (contextSuggestions || [])
+          .concat(preferred ? [preferred] : [])
+          .concat(self.suggest(value, 3, analyzeOpts) || []);
         suggestions.forEach(function (s) {
           var key = spellingKey(s);
           if (seen.has(key) || seen.size >= 3) return;
@@ -3151,12 +3779,144 @@ var McPhee = (function () {
       return box;
     }
 
+    function setOriginOverlay(enabled) {
+      ruleOverrides.checkers = ruleOverrides.checkers || {};
+      ruleOverrides.checkers.origin = Object.assign({}, ruleOverrides.checkers.origin, { enabled: !!enabled });
+      persistOverrides();
+      applyRuleState();
+      render({ fromAction: true });
+    }
+
+    function originsSection() {
+      var value = textarea.value;
+      var report = self.originReport(value, analyzeOpts);
+      var overlayOn = !!rulesFromCheckers(activeCheckers()).origin;
+      var box = document.createElement("div");
+      box.className = "mcphee-origins";
+
+      var head = document.createElement("div");
+      head.className = "mcphee-origins-head";
+      head.appendChild(textSpan("origins", "mcphee-origins-title"));
+      var summary = report.germanicPercent === null
+        ? "no words"
+        : report.germanicPercent + "% Germanic (" + report.knownWords + " words)";
+      head.appendChild(textSpan(summary, "mcphee-origins-summary"));
+
+      var overlayBtn = button(overlayOn ? "overlay on" : "show overlay", "mcphee-origins-toggle", function () {
+        setOriginOverlay(!overlayOn);
+      });
+      if (overlayOn) overlayBtn.classList.add("mcphee-formality-selected");
+      head.appendChild(overlayBtn);
+
+      if (report.suggestions.length) {
+        var detBtn = button("Anglo-Saxon (" + report.suggestions.length + ")", "mcphee-origins-details", function () {
+          showOriginDetails = !showOriginDetails;
+          render({ fromAction: true });
+        });
+        if (showOriginDetails) detBtn.classList.add("mcphee-formality-selected");
+        head.appendChild(detBtn);
+      }
+      box.appendChild(head);
+
+      if (report.knownWords) {
+        var chips = document.createElement("div");
+        chips.className = "mcphee-origin-chips";
+        var allChip = button("all", "mcphee-origin-chip", function () {
+          selectedOriginGroups.clear();
+          applyRuleState();
+          render({ fromAction: true });
+        });
+        if (selectedOriginGroups.size === 0) allChip.classList.add("mcphee-formality-selected");
+        chips.appendChild(allChip);
+
+        report.groups.forEach(function (g) {
+          if (!g.count) return;
+          var chip = button(g.label + " " + g.percent + "%", "mcphee-origin-chip mcphee-origin-chip-" + g.id, function () {
+            if (selectedOriginGroups.has(g.id)) selectedOriginGroups.delete(g.id);
+            else selectedOriginGroups.add(g.id);
+            if (!overlayOn && selectedOriginGroups.size) {
+              ruleOverrides.checkers = ruleOverrides.checkers || {};
+              ruleOverrides.checkers.origin = Object.assign({}, ruleOverrides.checkers.origin, { enabled: true });
+              persistOverrides();
+            }
+            applyRuleState();
+            render({ fromAction: true });
+          });
+          chip.title = g.count + " word" + (g.count === 1 ? "" : "s") + " — click to filter overlay";
+          if (selectedOriginGroups.has(g.id)) chip.classList.add("mcphee-formality-selected");
+          chips.appendChild(chip);
+        });
+        box.appendChild(chips);
+      }
+
+      if ((showOriginDetails || overlayOn) && report.suggestions.length) {
+        var list = document.createElement("div");
+        list.className = "mcphee-origin-list";
+        report.suggestions.slice(0, 30).forEach(function (item) {
+          var row = document.createElement("div");
+          row.className = "mcphee-origin-row";
+          var wordEl = textSpan(
+            item.count > 1 ? item.word + " \u00d7" + item.count : item.word,
+            "mcphee-panel-word mcphee-mark-origin-" + item.origin.group
+          );
+          var tagEl = textSpan(item.origin.label, "mcphee-origin-tag");
+          var fixes = document.createElement("span");
+          fixes.className = "mcphee-panel-fixes";
+          item.alternatives.forEach(function (alt) {
+            fixes.appendChild(button(alt, "mcphee-panel-suggestion", function () {
+              self.applyOriginReplacement(textarea, item.key, alt, analyzeOpts);
+              afterAction();
+            }));
+          });
+          var dismiss = button("keep", "mcphee-panel-ignore", function () {
+            self.ignoreOriginSuggestion(item.key);
+            render({ fromAction: true });
+          });
+          var sel = button("select", "mcphee-panel-select", function () {
+            var span = item.spans[0];
+            if (!span) return;
+            textarea.focus({ preventScroll: true });
+            textarea.setSelectionRange(span[0], span[1]);
+            if (config.controller && config.controller.scrollToOffset) {
+              config.controller.scrollToOffset(span[0]);
+            }
+          });
+          row.append(wordEl, tagEl, fixes, dismiss, sel);
+          row.addEventListener("mouseenter", function () {
+            if (config.controller && config.controller.hoverStart) {
+              config.controller.hoverStart(item.spans.map(function (s) { return s[0]; }));
+            }
+          });
+          row.addEventListener("mouseleave", function () {
+            if (config.controller && config.controller.hoverStop) config.controller.hoverStop();
+          });
+          row.addEventListener("click", function (e) {
+            if (e.target.closest("button")) return;
+            sel.click();
+          });
+          list.appendChild(row);
+        });
+        box.appendChild(list);
+      }
+
+      return box;
+    }
+
+    var CATEGORY_ORDER = [
+      { id: "spelling", label: "spelling" },
+      { id: "names", label: "names" },
+      { id: "repetition", label: "repetition" },
+      { id: "caps", label: "caps" },
+      { id: "spaces", label: "spaces" },
+    ];
+
     function render(renderMeta) {
       if (detached) return;
       renderMeta = renderMeta || {};
-      var issues = self.analyze(textarea.value, Object.assign({}, analyzeOpts, {
+      var allIssues = self.analyze(textarea.value, Object.assign({}, analyzeOpts, {
         caret: typingCaret(textarea),
       }));
+      var issues = allIssues.filter(function (i) { return i.kind !== "origin"; });
       var scroller = panelScroller();
       var savedScroll = scroller ? scroller.scrollTop : 0;
       container.innerHTML = "";
@@ -3193,6 +3953,7 @@ var McPhee = (function () {
       if (showConfig) container.appendChild(configSection());
       if (showIgnored) container.appendChild(ignoredSection());
       if (rulesFromCheckers(activeCheckers()).caps) container.appendChild(capsSection());
+      if (self.origins) container.appendChild(originsSection());
 
       var wordGroups = new Map();
       var cultureGroups = new Map();
@@ -3208,10 +3969,12 @@ var McPhee = (function () {
             group.count++;
             group.spans.push([issue.start, issue.end]);
             if (!group.regionTo && issue.regionFix) group.regionTo = issue.regionFix.to;
+            if (!group.contextSuggestions && issue.contextSuggestions) group.contextSuggestions = issue.contextSuggestions;
           } else {
             wordGroups.set(key, {
               count: 1, start: issue.start, spans: [[issue.start, issue.end]],
               regionTo: issue.regionFix ? issue.regionFix.to : null,
+              contextSuggestions: issue.contextSuggestions || null,
             });
           }
         } else if (issue.kind === "culture") {
@@ -3252,15 +4015,17 @@ var McPhee = (function () {
         var parts = key.split("\u0000");
         rows.push({
           rank: SECTION_RANK[parts[1]],
+          category: parts[1] === "misspelled" ? "spelling" : "names",
           start: group.start,
           spans: group.spans,
-          el: wordRow(parts[0], parts[1], group.count, group.regionTo),
+          el: wordRow(parts[0], parts[1], group.count, group.regionTo, group.contextSuggestions),
         });
       });
 
       cultureGroups.forEach(function (group, value) {
         rows.push({
           rank: SECTION_RANK.culture,
+          category: "names",
           start: group.start,
           spans: group.spans,
           el: cultureRow(value, group.expected, group.count),
@@ -3288,6 +4053,7 @@ var McPhee = (function () {
         });
         rows.push({
           rank: SECTION_RANK[group.kind],
+          category: "repetition",
           start: group.start,
           spans: group.spans,
           el: panelRow([label], notRare, dismiss, sel),
@@ -3318,6 +4084,7 @@ var McPhee = (function () {
           capFixes.appendChild(capBtn);
           rows.push({
             rank: SECTION_RANK.capitalization,
+            category: "caps",
             start: issue.start,
             spans: [[issue.start, issue.end]],
             el: panelRow([label, capFixes], ignoreButton(issue.value), null, selectButton(sameCap)),
@@ -3332,6 +4099,7 @@ var McPhee = (function () {
           prow.classList.add("mcphee-panel-note");
           rows.push({
             rank: SECTION_RANK.punctuation,
+            category: "caps",
             start: issue.start,
             spans: [[issue.start, issue.end]],
             el: prow,
@@ -3354,6 +4122,7 @@ var McPhee = (function () {
           cFixes.appendChild(cFix);
           rows.push({
             rank: SECTION_RANK.caps,
+            category: "caps",
             start: issue.start,
             spans: [[issue.start, issue.end]],
             el: panelRow([cLabel, cFixes], null, null, selectButton(sameCaps)),
@@ -3379,6 +4148,7 @@ var McPhee = (function () {
         });
         rows.push({
           rank: SECTION_RANK.doublespace,
+          category: "spaces",
           start: firstDoubleSpaceStart,
           spans: doubleSpaceSpans,
           el: panelRow([slabel, collapseBtn], null, null, sSel),
@@ -3386,11 +4156,41 @@ var McPhee = (function () {
       }
 
       rows.sort(function (a, b) { return a.rank - b.rank || a.start - b.start; });
+
+      var catCounts = {};
       rows.forEach(function (r) {
+        if (r.category) catCounts[r.category] = (catCounts[r.category] || 0) + 1;
+      });
+      var presentCats = CATEGORY_ORDER.filter(function (c) { return catCounts[c.id]; });
+      if (activeCategory !== "all" && !catCounts[activeCategory]) activeCategory = "all";
+      if (presentCats.length >= 2) {
+        var filterBar = document.createElement("div");
+        filterBar.className = "mcphee-filter-bar";
+        var allBtn = button("all (" + rows.length + ")", "mcphee-filter-pill", function () {
+          activeCategory = "all";
+          render({ fromAction: true });
+        });
+        if (activeCategory === "all") allBtn.classList.add("mcphee-formality-selected");
+        filterBar.appendChild(allBtn);
+        presentCats.forEach(function (c) {
+          var btn = button(c.label + " (" + catCounts[c.id] + ")", "mcphee-filter-pill", function () {
+            activeCategory = activeCategory === c.id ? "all" : c.id;
+            render({ fromAction: true });
+          });
+          if (activeCategory === c.id) btn.classList.add("mcphee-formality-selected");
+          filterBar.appendChild(btn);
+        });
+        container.appendChild(filterBar);
+      }
+
+      var visibleRows = activeCategory === "all"
+        ? rows
+        : rows.filter(function (r) { return r.category === activeCategory; });
+      visibleRows.forEach(function (r) {
         wireRow(r);
         container.appendChild(r.el);
       });
-      rowMeta = rows;
+      rowMeta = visibleRows;
       lastPanelCaretWord = panelCaretWordKey();
 
       var dictLine = document.createElement("div");
@@ -3739,6 +4539,8 @@ var McPhee = (function () {
     var loads = [loadText(options.affUrl), loadText(options.dicUrl)];
     var idx2026 = -1;
     var idxFreq = -1;
+    var idxBigrams = -1;
+    var idxOrigins = -1;
     if (options.affUrl2026 && options.dicUrl2026) {
       idx2026 = loads.length;
       loads.push(loadText(options.affUrl2026), loadText(options.dicUrl2026));
@@ -3746,6 +4548,14 @@ var McPhee = (function () {
     if (options.freqUrl) {
       idxFreq = loads.length;
       loads.push(loadText(options.freqUrl));
+    }
+    if (options.bigramUrl) {
+      idxBigrams = loads.length;
+      loads.push(loadText(options.bigramUrl));
+    }
+    if (options.originsUrl) {
+      idxOrigins = loads.length;
+      loads.push(loadText(options.originsUrl));
     }
     return Promise.all(loads).then(function (parts) {
       var dict = new Typo("en_US", parts[0], parts[1]);
@@ -3762,6 +4572,12 @@ var McPhee = (function () {
           if (word && !freqRank.has(word)) freqRank.set(word, i + 1);
         }
       }
+      if (idxBigrams >= 0 && parts[idxBigrams]) {
+        createOpts.bigrams = parseBigrams(parts[idxBigrams]);
+      }
+      if (idxOrigins >= 0 && parts[idxOrigins]) {
+        createOpts.origins = parseOrigins(parts[idxOrigins]);
+      }
       var checker = new Checker(dict, createOpts, freqRank);
       if (checker.remote && options.autoSync !== false) {
         checker.syncRemote();
@@ -3770,12 +4586,240 @@ var McPhee = (function () {
     });
   }
 
+  // ===== 09-origins.js =====
+
+  // ---------- word-origin dataset, lookup, report, and Anglo-Saxon equivalents ----------
+
+  function parseOrigins(text) {
+    var wordToOrigin = new Map();
+    var anglo = new Map();
+    if (!text) return { wordToOrigin: wordToOrigin, anglo: anglo };
+    var section = "";
+    var lines = text.split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line || line.charCodeAt(0) === 35) continue;
+      if (line === "[origins]") { section = "origins"; continue; }
+      if (line === "[anglo]") { section = "anglo"; continue; }
+      if (section === "origins") {
+        var sp = line.indexOf(" ");
+        if (sp <= 0) continue;
+        var code = line.slice(0, sp);
+        if (!ORIGIN_META[code]) continue;
+        var words = line.slice(sp + 1).split(" ");
+        for (var j = 0; j < words.length; j++) {
+          if (words[j]) wordToOrigin.set(words[j], code);
+        }
+      } else if (section === "anglo") {
+        var eq = line.indexOf("=");
+        if (eq <= 0) continue;
+        var w = line.slice(0, eq);
+        var alts = line.slice(eq + 1).split(",").filter(Boolean);
+        if (w && alts.length) anglo.set(w, alts);
+      }
+    }
+    return { wordToOrigin: wordToOrigin, anglo: anglo };
+  }
+
+  // Lightweight English inflection/derivation stemmer used only when a surface
+  // word is not directly in en-origins.txt.
+  function originStemCandidates(lower) {
+    var out = [];
+    if (lower.endsWith("'s")) out.push(lower.slice(0, -2));
+    var base = lower.indexOf("'") !== -1 ? lower.split("'")[0] : lower;
+    if (base !== lower) out.push(base);
+    var suffixes = [
+      ["ies", "y"], ["ied", "y"], ["ier", "y"], ["iest", "y"], ["ily", "y"],
+      ["iness", "y"], ["ened", ""], ["ened", "e"], ["ening", ""], ["ening", "e"],
+      ["ing", ""], ["ing", "e"], ["ed", ""], ["ed", "e"], ["en", ""], ["en", "e"],
+      ["es", ""], ["s", ""], ["ly", ""], ["ness", ""], ["ment", ""],
+      ["ful", ""], ["less", ""], ["er", ""], ["er", "e"], ["est", ""],
+      ["est", "e"], ["able", ""], ["able", "e"], ["ible", ""],
+    ];
+    for (var i = 0; i < suffixes.length; i++) {
+      var suf = suffixes[i][0], rep = suffixes[i][1];
+      if (base.length > suf.length + 2 && base.endsWith(suf)) {
+        var stem = base.slice(0, base.length - suf.length) + rep;
+        out.push(stem);
+        // Doubled final consonant ("running" -> "run", "stopped" -> "stop").
+        if (rep === "" && stem.length >= 3 && stem.charAt(stem.length - 1) === stem.charAt(stem.length - 2)) {
+          out.push(stem.slice(0, -1));
+        }
+      }
+    }
+    return out;
+  }
+
+  Checker.prototype.wordOrigin = function (word) {
+    if (!this.origins || !word) return null;
+    var lower = spellingKey(word);
+    if (!lower) return null;
+    var map = this.origins.wordToOrigin;
+    var code = map.get(lower);
+    if (!code) {
+      var stems = originStemCandidates(lower);
+      for (var i = 0; i < stems.length; i++) {
+        code = map.get(stems[i]);
+        if (code) break;
+      }
+    }
+    return code ? ORIGIN_META[code] : null;
+  };
+
+  Checker.prototype.angloSuggestions = function (word) {
+    if (!this.origins || !word) return [];
+    var lower = spellingKey(word);
+    var alts = this.origins.anglo.get(lower);
+    if (!alts) return [];
+    return alts.map(function (alt) {
+      return correctionStyle(word, alt);
+    });
+  };
+
+  Checker.prototype.ignoreOriginSuggestion = function (word) {
+    var lower = spellingKey(word);
+    if (lower) this.ignoredOriginSuggestions.add(lower);
+  };
+
+  // Summarizes the word-origin composition of a text and collects non-Germanic
+  // words with living Germanic equivalents.
+  Checker.prototype.originReport = function (text, opts) {
+    var groups = {};
+    ORIGIN_GROUPS.forEach(function (g) {
+      groups[g.id] = { id: g.id, label: g.label, germanic: g.germanic, count: 0, percent: 0 };
+    });
+    if (!this.origins) {
+      return {
+        totalWords: 0, knownWords: 0, unknownWords: 0,
+        germanicCount: 0, germanicPercent: null,
+        groups: ORIGIN_GROUPS.map(function (g) { return groups[g.id]; }),
+        suggestions: [],
+      };
+    }
+
+    var excluded = rangeCursor(this.excludedRanges(text, opts));
+    var totalWords = 0;
+    var knownWords = 0;
+    var germanicCount = 0;
+    var suggMap = new Map();
+
+    WORD_RE.lastIndex = 0;
+    var m;
+    while ((m = WORD_RE.exec(text)) !== null) {
+      var start = m.index;
+      var end = start + m[0].length;
+      if (excluded(start, end)) continue;
+      if (!/^[A-Za-z]+(?:['\u2019][A-Za-z]+)*$/.test(m[0])) continue;
+      totalWords++;
+      var info = this.wordOrigin(m[0]);
+      if (!info) continue;
+      knownWords++;
+      groups[info.group].count++;
+      if (info.germanic) germanicCount++;
+
+      var lower = spellingKey(m[0]);
+      if (!info.germanic && !this.ignoredOriginSuggestions.has(lower)
+        && !this.customWords.has(lower) && !this.extraWords.has(lower)) {
+        var alts = this.origins.anglo.get(lower);
+        if (alts && alts.length) {
+          var existing = suggMap.get(lower);
+          if (existing) {
+            existing.count++;
+            existing.spans.push([start, end]);
+          } else {
+            suggMap.set(lower, {
+              word: m[0],
+              key: lower,
+              origin: info,
+              alternatives: alts.slice(),
+              count: 1,
+              start: start,
+              spans: [[start, end]],
+            });
+          }
+        }
+      }
+    }
+
+    var groupList = ORIGIN_GROUPS.map(function (g) {
+      var entry = groups[g.id];
+      entry.percent = knownWords ? Math.round((entry.count / knownWords) * 100) : 0;
+      return entry;
+    });
+
+    var suggestions = Array.from(suggMap.values()).sort(function (a, b) {
+      return a.start - b.start;
+    });
+
+    return {
+      totalWords: totalWords,
+      knownWords: knownWords,
+      unknownWords: totalWords - knownWords,
+      germanicCount: germanicCount,
+      germanicPercent: knownWords ? Math.round((germanicCount / knownWords) * 100) : null,
+      groups: groupList,
+      suggestions: suggestions,
+    };
+  };
+
+  // Appends non-overlapping origin issues for overlay display when the origin
+  // checker is enabled. Never covers a span already flagged by another checker.
+  Checker.prototype.addOriginIssues = function (words, issues, opts) {
+    if (!this.origins) return;
+    var filterGroups = opts && opts.originGroups ? opts.originGroups : null;
+    var occupied = issues
+      .map(function (it) { return [it.start, it.end]; })
+      .sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    var cursor = rangeCursor(occupied);
+
+    for (var i = 0; i < words.length; i++) {
+      var w = words[i];
+      if (w.cls !== "ok") continue;
+      if (cursor(w.start, w.end)) continue;
+      var info = this.wordOrigin(w.value);
+      if (!info) continue;
+      if (filterGroups && filterGroups.length && filterGroups.indexOf(info.group) === -1) continue;
+      issues.push({
+        kind: "origin",
+        value: w.value,
+        start: w.start,
+        end: w.end,
+        classification: "origin-" + info.group,
+        originCode: info.code,
+        originLabel: info.label,
+        originGroup: info.group,
+        germanic: info.germanic,
+      });
+    }
+  };
+
+  // Replaces every non-excluded prose occurrence of `wordKey` with a living
+  // Germanic equivalent, preserving each occurrence's case and apostrophe style.
+  Checker.prototype.applyOriginReplacement = function (textarea, wordKey, replacement, opts) {
+    var text = textarea.value;
+    var targetKey = spellingKey(wordKey);
+    var excluded = rangeCursor(this.excludedRanges(text, opts));
+    var edits = [];
+    WORD_RE.lastIndex = 0;
+    var m;
+    while ((m = WORD_RE.exec(text)) !== null) {
+      var start = m.index;
+      var end = start + m[0].length;
+      if (excluded(start, end)) continue;
+      if (spellingKey(m[0]) !== targetKey) continue;
+      edits.push({ start: start, end: end, to: correctionStyle(m[0], replacement) });
+    }
+    return applyEdits(textarea, edits);
+  };
+
   return {
     create: create,
     version: VERSION,
     profiles: PROFILES,
     checkers: CHECKER_CATALOG,
     capsStyles: CAPS_STYLES,
+    originFamilies: ORIGIN_META,
+    originGroups: ORIGIN_GROUPS,
     Checker: Checker,
     bindControlTap: bindControlTap,
     applyEdits: applyEdits,

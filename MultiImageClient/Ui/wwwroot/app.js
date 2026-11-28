@@ -5732,6 +5732,8 @@ async function initMcphee() {
       affUrl2026: "mcphee/vendor/typo/en_US_2026.aff",
       dicUrl2026: "mcphee/vendor/typo/en_US_2026.dic",
       freqUrl: "mcphee/vendor/wordfreq/en-30k.txt",
+      bigramUrl: "mcphee/vendor/wordfreq/en-bigrams.txt",
+      originsUrl: "mcphee/vendor/etymology/en-origins.txt",
       extraWords: mcpheeJargon,
       // Keep the established key so existing personal dictionaries carry
       // forward exactly through the SpellWell -> McPhee rename.
