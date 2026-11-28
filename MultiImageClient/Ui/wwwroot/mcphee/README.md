@@ -6,8 +6,14 @@ there.
 
 ## Files
 
-- `mcphee.js` — the module (global `McPhee`, plain script, no build)
+- `src/` — modular authoring sources (`01-constants.js` through
+  `08-dock-guard.js`); run `npm run build` (`scripts/build.js`) to assemble
+  `mcphee.js`
+- `mcphee.js` — the assembled module (global `McPhee`, plain script, drop-in
+  ready)
 - `mcphee.css` — overlay + mark + panel styles
+- `scripts/sync-hosts.sh` — copies `mcphee.js`, `mcphee.css`, and `vendor/`
+  verbatim into host folders (supports `--check`)
 - `vendor/typo/typo.min.js` — [typo-js 1.2.1](https://github.com/cfinke/Typo.js) (Hunspell reader, Modified BSD)
 - `vendor/typo/en_US.aff`, `vendor/typo/en_US.dic` — Hunspell en_US dictionary
   (the original vendored file)
@@ -18,11 +24,11 @@ there.
   per line, most common first), from [Peter Norvig's Google Web Trillion Word
   Corpus counts](https://norvig.com/ngrams/); powers the repetition detectors
 - `demo.html` — feature exercise page (open via any static server)
-- `extension/` — the McPhee Guard Firefox extension (see its README)
-- `personalize-spelling-mcphee/` — Firefox add-on: McPhee on form inputs
-  you allow (highlights + suggestions sidebar; does not block submit)
+- `personalize-spelling-mcphee/` — unified Firefox add-on: McPhee on form
+  inputs you allow (highlights, suggestions panel, and optional per-form hard
+  submit blocking)
 - `test/node/` — analysis-layer suites (`npm test`)
-- `test/browser/suite.py` — Playwright overlay suite (`python test/browser/suite.py`)
+- `test/browser/suite.py` — Playwright overlay and extension suite (`python test/browser/suite.py`)
 
 ## Mark classes
 
@@ -62,6 +68,14 @@ const sw = await McPhee.create({
   exclude: [/\{\{[\s\S]*?\}\}/g],           // e.g. double-brace template blocks
   // Repetition-detector tuning (defaults shown):
   // echoWindowWords: 50, echoCommonRank: 2000, obscureRank: 10000,
+  // Optional dictionary hub sync (syncs words, ignored, and notRare via union):
+  // remote: {
+  //   url: "/api/mcphee/dict/",
+  //   headers: () => ({ "X-CSRFToken": csrfToken }),
+  //   credentials: "same-origin",
+  //   onSync: (state) => { ... },
+  //   onError: (err) => { ... },
+  // },
 });
 ```
 
@@ -76,6 +90,8 @@ const d = sw.dock(document.querySelector("textarea"), {
   // mode: "inline" | "drawer"   (default: stored preference, else inline)
   // panelFraction: 0.3,          inline width share
   // modeStorageKey: "mcphee_panel_mode",
+  // formalityStorageKey: "mcphee_formality",
+  // ruleOverridesStorageKey: "mcphee_rule_overrides",
   // handle: true,                drawer-mode floating opener
 });
 d.controller;      // overlay controller (below)
@@ -170,7 +186,13 @@ sw.analyze("teh cat", { caret: 3 }); // display path: teh is in-progress, omitte
 sw.addCustomWord("anaphora");
 sw.removeCustomWord("anaphora");
 sw.listCustomWords();
-sw.importWords(oldWordArray);  // union-merge (migration / future remote sync)
+sw.importWords(oldWordArray);  // union-merge (migration / remote sync)
+await sw.syncRemote();         // pull & flush queued mutations with options.remote
+
+// Shared low-level helpers (also used by host editors and the add-on):
+// sw.applyWordReplacement(textarea, value, replacement, opts)
+// McPhee.applyEdits(textarea, before, after)
+// McPhee.bindControlTap(field, onTap, opts)
 
 // Repetition detectors (issue kinds "echo" and "obscure"):
 sw.analyze("The leopard slept. Later the leopard woke.");
@@ -339,24 +361,27 @@ follows cSpell's model (word lists union; settings override).
   fixes collapse a sentence separator that grew to 3+ spaces back to two,
   and any other run to one.
 - All programmatic edits (`applyFixes`, panel buttons, Control-tap
-  `applyNearestBackwardFix`) go through `execCommand("insertText")` with a
-  `setRangeText` fallback, so the textarea's native undo stack survives.
-  Direct `.value` assignment wipes it. A Control tap with no other key
-  (wired in `attach()`) replaces the nearest misspelling at or behind the
-  caret: if that misspelling is a unique distance-1 slip with the previous
-  word across one space (`i fi` → `if I`), the pair is rewritten; otherwise
-  `guessCorrection` (`pickCorrection` when confident, else the top Hunspell
-  suggestion). One occurrence; Ctrl+Z reverts it; the next tap walks further
-  back. Other Control chords cancel the tap.
+  `applyNearestBackwardFix`, `applyWordReplacement`) go through minimal-span
+  `execCommand("insertText")` transactions (`McPhee.applyEdits`) so the
+  textarea's native undo stack survives. There is no silent `setRangeText`
+  fallback. A Control tap with no other key (`McPhee.bindControlTap`, wired in
+  `attach()`) replaces the nearest misspelling at or behind the caret: if that
+  misspelling forms a unique space-boundary fix with a neighboring word
+  (`i fi` → `if I`, `beauti ful` → `beautiful`, `thec at` → `the cat`), the
+  pair is rewritten; otherwise `guessCorrection` (`pickCorrection` when
+  confident, else the top suggestion including missing-space splits like
+  `ofthe` → `of the`). One occurrence; Ctrl+Z reverts it; the next tap walks
+  further back. Chords, long holds (>450 ms), pointer/wheel/clipboard/blur
+  events, and uncertain IME `Process` events without a physical Control code
+  cancel the tap.
 - The panel's first suggestion (or cased-fix) button on spelling rows
   shares a vertical line (a fixed first column in the row's main slot).
   A region rewrite, when there is one, is offered first and applies to the
   local pair rather than replace-all of the fragment.
 - en_US.dic is ~680 KB, en_US_2026.dic ~497 KB, and en-30k.txt ~250 KB;
   `McPhee.create` fetches and parses them once per page. Load lazily if
-  startup matters. A failed frequency-list fetch degrades gracefully (echo
-  falls back to the stopword list alone, obscureRepeat goes inert) instead
-  of killing the checker.
+  startup matters. If `freqUrl` is provided and fails to load, `McPhee.create`
+  rejects loudly rather than silently disabling frequency rules.
 
 ## Distribution
 

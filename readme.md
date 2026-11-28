@@ -88,7 +88,7 @@ Under the prompt box you also get:
 
 - **Direct field buttons**: one-tap **copy**, **paste**, **select all**, **clear**, and contextual **undo clear** / **undo paste** (sized for touchscreens as well as desktop).
 - **Prompt history & undo**: browse past AI rewrites and advice, restore earlier versions, or **undo edit** in one click.
-- **Spelling**: built-in **McPhee 3.12.2** spellchecker with customizable levels (including capitalization checks) and a personal dictionary.
+- **Spelling**: built-in **McPhee 3.13.0** spellchecker with customizable levels (including capitalization checks) and a personal dictionary.
 - **Inspiration library & drafts**: store reusable prompt directions under **+ inspiration**; composer and goal-loop text auto-save per tab across reloads.
 
 ### Supported Text LLMs (19 Models)

@@ -1,105 +1,20 @@
-// McPhee — drop-in, dictionary-based spell highlighting + one-click local
-// fixes for any <textarea>, no build step, no server, no framework.
+// personalized-spelling (internal: McPhee) — drop-in, dictionary-based spell
+// highlighting, repetition detection, caps consistency, and undo-preserving
+// local fixes for any <textarea>, no bundler, no framework.
 //
-// Named for John McPhee, who ran Kedit's All command over every piece to see
-// each use of a chosen word and the distance between occurrences: a
-// distinctive word got one appearance per piece, and bunched ordinary words
-// got respaced ("Draft No. 4", essay "Structure"). The repetition detectors
-// below automate that check.
-//
-// Distribution is copy-the-folder: host projects receive verbatim copies of
-// this folder (mcphee.js + mcphee.css + vendor/); check McPhee.version
-// against CHANGELOG.md to see how far behind a copy is.
-//
-// Usage:
-//   <link rel="stylesheet" href="mcphee/mcphee.css">
-//   <script src="mcphee/vendor/typo/typo.min.js"></script>
-//   <script src="mcphee/mcphee.js"></script>
-//   const sw = await McPhee.create({
-//     affUrl: "mcphee/vendor/typo/en_US.aff",
-//     dicUrl: "mcphee/vendor/typo/en_US.dic",
-//     affUrl2026: "mcphee/vendor/typo/en_US_2026.aff", // optional second dict
-//     dicUrl2026: "mcphee/vendor/typo/en_US_2026.dic",
-//     freqUrl: "mcphee/vendor/wordfreq/en-30k.txt", // optional; powers
-//                                                     // word-frequency rules
-//     extraWords: ["recraft", "grok"],            // project jargon, always ok
-//     customDictStorageKey: "myapp_mcphee",     // localStorage, user-grown
-//     profile: "standard",                         // default rule profile
-//   });
-  //   const ctl = sw.attach(document.querySelector("textarea"));
-  //   const panel = sw.attachPanel({ textarea, container, controller: ctl });
-  //   const guard = sw.guardForm(form, { blockOn: ["misspelled"], watch: true });
-  //   sw.applyFixes(textarea);   // undo-preserving one-click fix
-  //   sw.applyNearestBackwardFix(textarea);  // Control-tap: nearest behind caret
-//
-// Rule profiles (see McPhee.profiles):
-//   standard  misspelled + unknown + doublespace + echo + obscureRepeat
-//   strict    standard + sentenceCapitalization + terminalPunctuation
-//   casual    misspelled + doublespace only — no unknown-word nagging, no
-//             capitalization/punctuation rules, no repetition detectors (for
-//             contexts where lowercase proper nouns and unpunctuated prose
-//             are intentional)
-// Any create/attach/analyze call takes { profile } or { rules: {...} }
-// overrides; word lists (extraWords, custom dictionary) always apply.
-//
-// Repetition detectors (the McPhee rules — a distinctive word ordinarily
-// earns one appearance per piece, and bunched ordinary words betray the ear):
-//   echo           the same content word or exact multi-word phrase
-//                  reappears within echoWindowWords words (default 50).
-//                  Single-word echoes exempt function words and words ranked
-//                  more common than echoCommonRank (default 2000); phrase
-//                  echoes inspect every dictionary-known word, including
-//                  function words, without a curated phrase list.
-//   obscureRepeat  a dictionary word ranked rarer than obscureRank (default
-//                  10000) — or absent from the frequency list entirely —
-//                  used 2+ times anywhere in the text. Requires freqUrl.
-// Personal-dictionary and extraWords entries are exempt from both (they are
-// the text's topic vocabulary), as are words on the persistent not-rare
-// list (checker.markNotRare(word) — the correction for frequency-list gaps
-// such as contractions). There is no autofix — word choice is the author's
-// call; panel hover highlights the occurrences, click navigates, and a
-// session-scoped dismiss is available per word or phrase
-// (checker.ignoreRepeat(value)).
-//
-// Highlighting model (deliberately NOT the browser's red squiggles):
-//   .mcphee-mark-misspelled      lowercase word not in any dictionary -> pink
-//   .mcphee-mark-unknown         not in dictionary but plausibly meant -> blue
-//                                   (Capitalized, ALLCAPS, camelCase)
-//   .mcphee-mark-doublespace     an ILLEGITIMATE extra-space run, marked as
-//                                   ONE joined yellow rectangle (no internal
-//                                   divisions). Two legitimate space patterns
-//                                   are never flagged: exactly two spaces
-//                                   after sentence-ending punctuation (the
-//                                   author double-spaces sentences on
-//                                   purpose) and line-leading indentation
-//                                   (Markdown code blocks / list continuations)
-//   .mcphee-mark-capitalization  lowercase sentence-start word -> orange
-//   .mcphee-mark-punctuation     text ends without terminal punctuation
-//                                   (last character boxed) -> orange outline
-//   .mcphee-mark-echo            same word or phrase reused nearby -> lavender
-//   .mcphee-mark-obscure         rare word reused in the text -> green
-//   .mcphee-mark-culture         proper name written lowercase (jupiter,
-//                                   japanese, usa) -> teal, with the cased fix
-//   .mcphee-mark-caps            a sentence start or sentence gap that
-//                                   departs from the text's majority caps
-//                                   style -> khaki
-//
-// Caps style (McPhee.capsStyles: traditional, lcstyle):
-//   sw.capsReport(text)                 style characterization + percentages
-//   sw.capsChanges(text, "lcstyle")     every edit converting to that style
-//   sw.applyCapsChanges(text, changes)  apply any subset of those edits
-//   sw.convertCaps(text, "traditional") all edits at once -> { text, changes }
-// The overlay renders BEHIND the textarea (transparent text, colored
-// backgrounds only), so typing latency and native selection are untouched.
+// Built from src/*.js via `npm run build` (node scripts/build.js).
+// Do not edit this file directly; edit src/ and rebuild.
 
 var McPhee = (function () {
   "use strict";
+  // ===== 01-constants.js =====
 
-  var VERSION = "3.12.2";
+  var VERSION = "3.13.0";
 
-  var WORD_RE = /[A-Za-z]+(?:['\u2019][A-Za-z]+)*/g;
-  var TOKEN_RE = /([A-Za-z]+(?:['\u2019][A-Za-z]+)*)|( {2,})/g;
-  var SENTENCE_START_RE = /(?:^|[.!?\u2026]["')\]]?\s+)([a-z])/g;
+  // Keep accented words, contractions, and identifiers intact while preserving
+  // UTF-16 offsets for textarea selections.
+  var WORD_RE = /[\p{L}\p{M}\p{N}_]+(?:['\u2019][\p{L}\p{M}\p{N}_]+)*/gu;
+  var TOKEN_RE = /([\p{L}\p{M}\p{N}_]+(?:['\u2019][\p{L}\p{M}\p{N}_]+)*)|( {2,})/gu;
   var TERMINAL_PUNCT_RE = /[.!?\u2026:;"'\u2019\u201d)\]]$/;
   var SENTENCE_ENDS = ".!?\u2026";
   var TRAILING_CLOSERS = "\"'\u2019\u201d)]";
@@ -108,9 +23,7 @@ var McPhee = (function () {
   // casual < standard ("normal") < strict ("formal"). "casual" is the
   // no-nagging mode for contexts where lowercase proper nouns ("japanese"),
   // lowercase i, and unpunctuated prose are the author's intent; "strict"
-  // demands the full rigamarole: sentences start capitalized, text ends
-  // punctuated. Exact parameters for every rule are documented in
-  // docs/integration.md ("Rule catalog").
+  // demands full sentences, capitalized sentence starts, and end punctuation.
   var PROFILES = {
     standard: {
       misspelled: true, unknown: true, doublespace: true,
@@ -194,63 +107,83 @@ var McPhee = (function () {
   ];
 
   // ---------- culture rule: nation/group/language names ----------
-  // Proper nouns of nationality, place, language, religion, and ethnicity
-  // written in lowercase ("japanese", "usa", "english") get their own
-  // gentle category instead of drowning among unknown-word flags. The list
-  // is deliberately conservative: entries whose lowercase form is a common
-  // English word (turkey, china, polish, us...) are excluded because
-  // flagging them would produce constant false positives — "Black" as an
-  // ethnonym is the clearest example: lowercase "black" is a color far more
-  // often, so it is NOT in the default list. Add such words per project via
-  // options.cultureWords when the writing context justifies it.
   var CULTURE_ALLCAPS = {
     usa: "USA", uk: "UK", uae: "UAE", ussr: "USSR", eu: "EU", nato: "NATO",
     nyc: "NYC", la: "LA", sf: "SF", ddr: "DDR",
   };
   var CULTURE_WORDS = new Set(("american america americans english england britain british french france german germany germans spanish spain italian italy italians portuguese portugal dutch netherlands belgian belgium swiss switzerland austrian austria greek greece greeks russian russia russians ukrainian ukraine poland czech slovak slovakia hungarian hungary romanian romania bulgarian bulgaria serbian serbia croatian croatia danish denmark swedish sweden swedes norwegian norway finnish finland icelandic iceland irish ireland scottish scotland welsh wales japanese japan chinese korean korea koreans vietnamese vietnam thai thailand indian india indians pakistani pakistan bangladeshi bangladesh nepali nepal indonesian indonesia malaysian malaysia filipino filipinos philippines singaporean singapore mongolian mongolia taiwanese taiwan tibetan tibet african africa africans egyptian egypt moroccan morocco algerian algeria tunisian tunisia libyan libya nigerian nigeria kenyan kenya ethiopian ethiopia ghanaian ghana somali somalia sudanese sudan ugandan uganda tanzanian tanzania zimbabwean zimbabwe rwandan rwanda senegalese senegal cameroonian cameroon congolese congo mexican mexico mexicans canadian canada canadians brazilian brazil brazilians argentine argentina chilean peruvian peru colombian colombia venezuelan venezuela bolivian bolivia ecuadorian ecuador uruguayan uruguay paraguayan paraguay cuban cubans haitian haiti jamaican jamaica australian australia australians iranian iran iranians iraqi iraq israeli israel israelis palestinian palestine palestinians syrian syria lebanese lebanon saudi arabia arabian arabic turkish armenian armenia azerbaijani azerbaijan georgian kazakh kazakhstan uzbek uzbekistan afghan afghanistan afghans european europe europeans asian asia asians latino latina latinos hispanic hispanics arab arabs jewish jew jews christian christians muslim muslims islamic islam buddhist buddhists hindu hindus catholic catholics protestant protestants mormon mormons sikh sikhs london paris tokyo moscow beijing berlin madrid rome vienna amsterdam dublin edinburgh stockholm oslo copenhagen helsinki warsaw prague budapest athens istanbul cairo delhi mumbai seoul bangkok hanoi manila jakarta sydney melbourne toronto vancouver chicago boston seattle texas california florida hawaii alaska").split(" "));
 
-  // Expected capitalized form for a lowercase culture word.
   function cultureExpected(lower) {
     if (CULTURE_ALLCAPS[lower]) return CULTURE_ALLCAPS[lower];
     if (CULTURE_WORDS.has(lower)) return lower.charAt(0).toUpperCase() + lower.slice(1);
     return null;
   }
 
-  // Function words that repeat constantly in healthy prose; never echo
-  // candidates even without a frequency list. Content words only get past
-  // this AND the echoCommonRank frequency gate. Contractions are included
-  // as their own closed class: the vendored frequency list's web corpus
-  // lost apostrophes, so without these entries "won't" would count as an
-  // unranked (hence "rare") word.
+  // Function words and contractions exempt from single-word repetition.
   var STOPWORDS = new Set(("a about above after again against all also although always am an and any are around as at be because been before being below between both but by came can cannot come could day did do does doing down during each even every few first for from get give go good got had has have having he her here hers herself him himself his how however i if in into is it its itself just know like little long made make many may me might more most much must my myself never new no nor not now of off on once one only onto or other our ours ourselves out over own said same see she should since so some still such take than that the their theirs them themselves then there these they this those through time to too two under until up upon us used very was way we well went were what when where which while who whom why will with without would year you your yours yourself yourselves"
     + " ain't aren't can't couldn't didn't doesn't don't hadn't hasn't haven't he'd he'll i'd i'll i'm i've isn't it'll mightn't mustn't needn't shan't she'd she'll shouldn't that'll there'd there'll they'd they'll they're they've wasn't we'd we'll we're we've weren't won't wouldn't you'd you'll you're you've could've might've must've should've would've y'all o'clock").split(" "));
 
-  // Lowercases and strips a possessive; the shared normal form for the
-  // repetition detectors.
+  // Classic finger-slips whose right answer typo-js ranks poorly or misses.
+  var COMMON_TYPOS = {
+    teh: "the", hte: "the", taht: "that", thsi: "this", tihs: "this",
+    adn: "and", jsut: "just", waht: "what", wiht: "with", thier: "their",
+    woudl: "would", coudl: "could", beleive: "believe", untill: "until",
+    wierd: "weird", becuase: "because", tommorow: "tomorrow", tommorrow: "tomorrow",
+    dont: "don't", doesnt: "doesn't", isnt: "isn't", didnt: "didn't",
+    wasnt: "wasn't", couldnt: "couldn't", wouldnt: "wouldn't", shouldnt: "shouldn't",
+    recieve: "receive", recieved: "received", recieving: "receiving",
+    speling: "spelling", writting: "writing", canot: "cannot",
+    definately: "definitely", goverment: "government", mispelled: "misspelled",
+    somthing: "something", pleae: "please", yuor: "your", hteir: "their",
+    seperate: "separate", occured: "occurred", accomodate: "accommodate",
+    alot: "a lot",
+  };
+
+  // Hunspell suggestion cost grows explosively with word length; 24 chars
+  // covers real English words without stalling on pasted tokens.
+  var MAX_SUGGEST_LENGTH = 24;
+
+  // ---------- caps style catalog ----------
+  var CAPS_STYLES = [
+    { id: "traditional", label: "traditional", startCase: "upper", sentenceGap: " " },
+    { id: "lcstyle", label: "lcstyle", startCase: "lower", sentenceGap: null },
+  ];
+
+  var NON_TERMINAL_ABBREVIATIONS = new Set("mr mrs ms dr st vs etc e.g i.e cf jr sr prof approx".split(" "));
+  var CAPS_LINE_PREFIX_RE = /^ *(?:(?:[-*+>]|\d+[.)]) +)*/;
+  var CAPS_GAP_RE = /([.!?]+)(["'\u2019\u201d)\]]*)( +)/g;
+  var CAPS_WORD_RE = /^[\p{L}\p{M}\p{N}_]+(?:['\u2019][\p{L}\p{M}\p{N}_]+)*/u;
+  var CAPS_OPENERS = "\"'\u201c\u2018([";
+
+  // ---------- string, key, and distance helpers ----------
+
+  function spellingKey(word) {
+    return String(word).normalize("NFC").toLowerCase().replace(/\u2019/g, "'");
+  }
+
+  function correctionStyle(word, correction) {
+    if (/^[A-Z][a-z'\u2019]+$/.test(word)) {
+      correction = correction.charAt(0).toUpperCase() + correction.slice(1);
+    }
+    if (word.indexOf("\u2019") !== -1) correction = correction.replace(/'/g, "\u2019");
+    return correction;
+  }
+
   function normWord(word) {
-    var n = word.toLowerCase().replace(/\u2019/g, "'");
+    var n = spellingKey(word);
     if (n.slice(-2) === "'s") n = n.slice(0, -2);
     return n;
   }
 
-  // Naive plural fold: "leopards" counts as another "leopard". Only strips a
-  // bare trailing s from longer words, so short words and double-s words are
-  // left alone; good enough for repetition detection, not for grammar.
   function pluralKey(norm) {
     return norm.length > 4 && norm.slice(-1) === "s" && norm.slice(-2) !== "ss"
       ? norm.slice(0, -1) : norm;
   }
 
-  // Exact phrase matching is case/apostrophe-insensitive but deliberately
-  // does not stem: "at all" matches "At all", while two phrases with
-  // different nouns or inflections remain different phrases.
   function phraseTokenNorm(word) {
-    return word.toLowerCase().replace(/\u2019/g, "'");
+    return spellingKey(word);
   }
 
-  // Session-dismissal key for either a word or a phrase. Words retain the
-  // historical possessive/plural folding; phrases use their exact normalized
-  // token sequence.
   function repeatKey(value) {
     var tokens = [];
     WORD_RE.lastIndex = 0;
@@ -261,21 +194,8 @@ var McPhee = (function () {
     return tokens.length > 1 ? tokens.join(" ") : pluralKey(normWord(String(value)));
   }
 
-  // Classic finger-slips whose right answer typo-js ranks poorly or misses
-  // entirely (its suggest() for "teh" doesn't even include "the"). Checked
-  // before the suggestion machinery; extensible per-project via
-  // options.autofixMap.
-  var COMMON_TYPOS = {
-    teh: "the", hte: "the", taht: "that", thsi: "this", tihs: "this",
-    adn: "and", jsut: "just", waht: "what", wiht: "with", thier: "their",
-    woudl: "would", coudl: "could", beleive: "believe", untill: "until",
-    wierd: "weird", becuase: "because", tommorow: "tomorrow", tommorrow: "tomorrow",
-    dont: "don't", doesnt: "doesn't", isnt: "isn't", didnt: "didn't",
-    wasnt: "wasn't", couldnt: "couldn't", wouldnt: "wouldn't", shouldnt: "shouldn't",
-  };
-
   // Optimal-string-alignment distance (Levenshtein + adjacent transposition
-  // counted as 1), which is what typing errors actually look like.
+  // counted as 1).
   function editDistance(a, b) {
     var la = a.length, lb = b.length;
     if (Math.abs(la - lb) > 2) return 3;
@@ -294,8 +214,6 @@ var McPhee = (function () {
     return d[la][lb];
   }
 
-  // True when b is a by exactly one adjacent-character swap (teh/the,
-  // recieve/receive, wierd/weird) — the single most characteristic typo.
   function isAdjacentTransposition(a, b) {
     if (a.length !== b.length || a === b) return false;
     for (var i = 0; i < a.length - 1; i++) {
@@ -320,12 +238,21 @@ var McPhee = (function () {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
-  function escapeRegExp(s) {
-    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  function polishPronounI(phrase) {
+    return phrase.replace(/(^|\s)i(?=\s|$)/g, function (_, p) { return p + "I"; });
   }
 
-  // The word the caret is inside or at the edge of — the token still being
-  // typed. A caret in the space after a word is not in that word.
+  // Membership test over sorted [start, end) ranges for monotonically
+  // non-decreasing query positions: O(n + m) overall.
+  function rangeCursor(ranges) {
+    var i = 0;
+    return function (pos, end) {
+      while (i < ranges.length && ranges[i][1] <= pos) i++;
+      return i < ranges.length && ranges[i][0] < (end === undefined ? pos + 1 : end);
+    };
+  }
+
+  // The word the caret is inside or at the edge of.
   function wordAtCaret(text, caret) {
     if (typeof caret !== "number" || caret < 0) return null;
     WORD_RE.lastIndex = 0;
@@ -340,17 +267,12 @@ var McPhee = (function () {
     return null;
   }
 
-  // The caret position that marks a word as being typed. Only a collapsed
-  // selection is typing: a selected word (a panel navigation, a double-click)
-  // keeps its mark and its panel row.
+  // Only a collapsed selection is typing: a selected word keeps its mark and row.
   function typingCaret(textarea) {
     return textarea.selectionStart === textarea.selectionEnd ? textarea.selectionStart : null;
   }
 
-  // Display-only: drop spelling nags on the in-progress word. analyze()
-  // still finds that word (form guards and the Control-tap fixer use the
-  // unfiltered result); overlay and panel pass opts.caret so the author
-  // is not told the word they are currently typing is misspelled.
+  // Display-only: omit spelling nags on the in-progress word.
   function hideTypingWord(issues, text, caret) {
     var span = wordAtCaret(text, caret);
     if (!span) return issues;
@@ -361,15 +283,12 @@ var McPhee = (function () {
     });
   }
 
-  // Classifies a run of 2+ spaces. Returns null when the run is legitimate:
-  // line-leading indentation (start of text or right after a newline), or a
-  // deliberate two-space sentence separator — exactly two spaces following
-  // sentence-ending punctuation, closing quotes/brackets allowed in between.
-  // Violations return the string the run should collapse to: a sentence
-  // separator that grew to 3+ spaces collapses back to two, everything else
-  // to one.
+  // Classifies a run of 2+ spaces. Legitimate runs return null: line-leading
+  // indentation, Markdown trailing hard line breaks, and deliberate two-space
+  // sentence separators.
   function classifySpaceRun(text, start, length) {
     if (start === 0 || text.charAt(start - 1) === "\n") return null;
+    if (/^(?:\r?\n|$)/.test(text.slice(start + length))) return null;
     var i = start - 1;
     while (i >= 0 && TRAILING_CLOSERS.indexOf(text.charAt(i)) !== -1) i--;
     var afterSentence = i >= 0 && SENTENCE_ENDS.indexOf(text.charAt(i)) !== -1;
@@ -377,40 +296,78 @@ var McPhee = (function () {
     return { collapseTo: afterSentence ? "  " : " " };
   }
 
-  // Character offsets of every lowercase letter that begins a sentence.
-  function sentenceStartOffsets(text) {
-    var offsets = new Set();
-    SENTENCE_START_RE.lastIndex = 0;
-    var m;
-    while ((m = SENTENCE_START_RE.exec(text)) !== null) {
-      offsets.add(m.index + m[0].length - 1);
+  // ===== 02-edits.js =====
+
+  // ---------- undo-preserving edits and Control-tap gesture ----------
+
+  function focusNoScroll(el) {
+    try {
+      el.focus({ preventScroll: true });
+    } catch (e) {
+      el.focus();
     }
-    return offsets;
   }
 
   // Replaces textarea[start..end) with `replacement` through the browser's
-  // editing pipeline so the native undo stack survives (direct .value writes
-  // detach it — a bug an earlier prototype shipped with).
-  // execCommand("insertText") is deprecated but remains the only
-  // undo-integrated programmatic edit; setRangeText is the fallback.
+  // native editing pipeline so Ctrl+Z survives. If the browser refuses the
+  // native edit, leave the text unchanged rather than falling back to
+  // setRangeText or .value, which would silently destroy native undo.
   function replaceRange(textarea, start, end, replacement) {
-    textarea.focus();
+    var hasWindow = typeof window !== "undefined" && typeof window.scrollTo === "function";
+    var winX = hasWindow ? window.scrollX : 0;
+    var winY = hasWindow ? window.scrollY : 0;
+    focusNoScroll(textarea);
     textarea.setSelectionRange(start, end);
-    var ok = false;
+    var expected = textarea.value.slice(0, start) + replacement + textarea.value.slice(end);
+    var inputSeen = false;
+    function onInput() { inputSeen = true; }
+    if (textarea.addEventListener) textarea.addEventListener("input", onInput);
     try {
-      ok = document.execCommand("insertText", false, replacement);
-    } catch (e) { ok = false; }
-    if (!ok) {
-      textarea.setRangeText(replacement, start, end, "end");
+      document.execCommand("insertText", false, replacement);
+    } catch (e) { /* A refused native edit must not become a non-undoable edit. */ }
+    finally {
+      if (textarea.removeEventListener) textarea.removeEventListener("input", onInput);
+    }
+    var applied = textarea.value === expected;
+    if (applied && !inputSeen && textarea.dispatchEvent) {
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
     }
+    if (hasWindow && (window.scrollX !== winX || window.scrollY !== winY)) {
+      window.scrollTo(winX, winY);
+    }
+    return applied;
   }
 
-  // Maps a caret position through a whole-text rewrite using the common
-  // prefix/suffix of the two versions: a caret in unchanged leading or
-  // trailing text keeps its exact spot; a caret inside the changed region
-  // lands at that region's end. Whole-text replaceRange otherwise leaves
-  // the caret at the end of the document.
+  // Plans non-overlapping edits against one immutable snapshot so earlier
+  // length changes cannot shift later offsets.
+  function planEdits(text, edits) {
+    var ordered = edits.slice().sort(function (a, b) { return a.start - b.start || b.end - a.end; });
+    var accepted = [];
+    var end = 0;
+    var parts = [];
+    ordered.forEach(function (edit) {
+      if (edit.start < end || edit.end <= edit.start || edit.end > text.length) return;
+      if (edit.to === text.slice(edit.start, edit.end)) return;
+      parts.push(text.slice(end, edit.start), edit.to);
+      accepted.push(edit);
+      end = edit.end;
+    });
+    parts.push(text.slice(end));
+    return { text: parts.join(""), edits: accepted };
+  }
+
+  function positionAfterEdits(position, edits) {
+    var delta = 0;
+    for (var i = 0; i < edits.length; i++) {
+      var edit = edits[i];
+      if (position <= edit.start) break;
+      if (position < edit.end) return edit.start + delta + edit.to.length;
+      delta += edit.to.length - (edit.end - edit.start);
+    }
+    return position + delta;
+  }
+
+  // Maps a caret position through a rewrite using common prefix/suffix.
   function caretAfterRewrite(oldText, newText, caret) {
     var max = Math.min(oldText.length, newText.length);
     var p = 0;
@@ -423,90 +380,180 @@ var McPhee = (function () {
     return newText.length - s;
   }
 
-  // ---------- caps style ----------
-  // A caps style is a convention for how sentences start and what gap
-  // follows a sentence end. sentenceGap null means the style has no
-  // spacing rule and leaves gaps alone (lcstyle).
-  var CAPS_STYLES = [
-    { id: "traditional", label: "traditional", startCase: "upper", sentenceGap: " " },
-    { id: "lcstyle", label: "lcstyle", startCase: "lower", sentenceGap: null },
-  ];
-
-  function capsStyle(id) {
-    for (var i = 0; i < CAPS_STYLES.length; i++) {
-      if (CAPS_STYLES[i].id === id) return CAPS_STYLES[i];
+  // Applies non-overlapping edits in one minimal-span native transaction while
+  // preserving selection direction, textarea scroll, and window scroll.
+  function applyEdits(textarea, edits) {
+    if (textarea.readOnly || textarea.disabled) return false;
+    var text = textarea.value;
+    var plan = planEdits(text, edits);
+    if (plan.text === text) return false;
+    var start = positionAfterEdits(textarea.selectionStart, plan.edits);
+    var end = positionAfterEdits(textarea.selectionEnd, plan.edits);
+    var originalStart = textarea.selectionStart;
+    var originalEnd = textarea.selectionEnd;
+    var direction = textarea.selectionDirection;
+    var top = textarea.scrollTop;
+    var left = textarea.scrollLeft;
+    var hasWindow = typeof window !== "undefined" && typeof window.scrollTo === "function";
+    var winX = hasWindow ? window.scrollX : 0;
+    var winY = hasWindow ? window.scrollY : 0;
+    var first = plan.edits[0].start;
+    var last = plan.edits[plan.edits.length - 1].end;
+    var applied = replaceRange(textarea, first, last,
+      plan.text.slice(first, plan.text.length - (text.length - last)));
+    textarea.setSelectionRange(applied ? start : originalStart, applied ? end : originalEnd, direction);
+    if (typeof top === "number") textarea.scrollTop = top;
+    if (typeof left === "number") textarea.scrollLeft = left;
+    if (hasWindow && (window.scrollX !== winX || window.scrollY !== winY)) {
+      window.scrollTo(winX, winY);
     }
-    throw new Error("McPhee: unknown caps style '" + id + "'");
+    return applied;
   }
 
-  // A period after one of these is not a sentence end. A capital forced
-  // onto the next word would be a wrong edit; a missed sentence start is
-  // only a missed edit.
-  var NON_TERMINAL_ABBREVIATIONS = new Set("mr mrs ms dr st vs etc e.g i.e cf jr sr prof approx".split(" "));
-  var CAPS_LINE_PREFIX_RE = /^ *(?:(?:[-*+>]|\d+[.)]) +)*/;
-  var CAPS_GAP_RE = /([.!?]+)(["'\u2019\u201d)\]]*)( +)/g;
-  var CAPS_WORD_RE = /^[A-Za-z]+(?:['\u2019][A-Za-z]+)*/;
-  var CAPS_OPENERS = "\"'\u201c\u2018([";
+  // A bare Control tap is one brief, uninterrupted Control press and release.
+  // Any chord, held modifier, pointer/wheel action, clipboard event, focus
+  // change, text/caret change, uncertain IME event without a physical Control
+  // code, or holding Control longer than maxTapMs cancels the gesture so
+  // keyboard shortcuts and aborted chords never trigger a correction.
+  var DEFAULT_CONTROL_TAP_MAX_MS = 450;
 
-  // True when the "." at line[dotIndex] closes an abbreviation: a listed
-  // one, a dotted token (e.g., U.S., file.txt), or a capital initial
-  // other than the pronoun I ("J. Smith" vs "so do I. Then").
-  function abbreviationBefore(line, dotIndex) {
-    var m = /[A-Za-z.]+$/.exec(line.slice(0, dotIndex));
-    if (!m) return false;
-    if (/^[A-HJ-Z]$/.test(m[0])) return true;
-    if (m[0].indexOf(".") !== -1) return true;
-    return NON_TERMINAL_ABBREVIATIONS.has(m[0].toLowerCase());
-  }
+  function bindControlTap(textarea, onTap, opts) {
+    opts = opts || {};
+    var maxTapMs = typeof opts.maxTapMs === "number" ? opts.maxTapMs : DEFAULT_CONTROL_TAP_MAX_MS;
+    var now = typeof opts.now === "function" ? opts.now : Date.now;
+    var held = new Set();
+    var chordKeys = new Set();
+    var gesture = null;
 
-  function capsStartTo(word, startCase) {
-    var first = word.charAt(0);
-    return (startCase === "upper" ? first.toUpperCase() : first.toLowerCase()) + word.slice(1);
-  }
-
-  // Every edit that converts the observed text to `style`, in text order.
-  function capsChangesFrom(text, obs, style) {
-    var changes = [];
-    obs.starts.forEach(function (s) {
-      if (s.startCase === "neutral" || s.startCase === style.startCase) return;
-      changes.push({ kind: "start", start: s.start, end: s.end, from: s.value, to: capsStartTo(s.value, style.startCase) });
-    });
-    if (style.sentenceGap !== null) {
-      obs.gaps.forEach(function (g) {
-        var from = text.slice(g.start, g.end);
-        if (from === style.sentenceGap) return;
-        changes.push({ kind: "gap", start: g.start, end: g.end, from: from, to: style.sentenceGap });
-      });
+    function fieldFocused() {
+      var a = document.activeElement;
+      return a === textarea || !!(textarea.contains && textarea.contains(a));
     }
-    changes.sort(function (a, b) { return a.start - b.start; });
-    return changes;
-  }
 
-  // Applies any subset of a change list computed against `text`. A change
-  // whose `from` no longer matches its span means the list belongs to some
-  // other text; that throws rather than edit the wrong characters.
-  function applyCapsChanges(text, changes) {
-    var sorted = changes.slice().sort(function (a, b) { return b.start - a.start; });
-    var out = text;
-    var floor = Infinity;
-    sorted.forEach(function (c) {
-      var actual = text.slice(c.start, c.end);
-      if (actual !== c.from) {
-        throw new Error("McPhee: caps change at " + c.start + " expects " + JSON.stringify(c.from)
-          + " but the text has " + JSON.stringify(actual));
+    function controlKey(e) {
+      if (e.code && e.code !== "Unidentified") return /^Control(?:Left|Right)$/.test(e.code);
+      return e.key === "Control";
+    }
+
+    function isControlId(id) {
+      return id === "ControlLeft" || id === "ControlRight" || id === "Control";
+    }
+
+    function anyControlHeld() {
+      var found = false;
+      held.forEach(function (k) { if (isControlId(k)) found = true; });
+      return found;
+    }
+
+    function keyId(e) {
+      return e.code && e.code !== "Unidentified" ? e.code : e.key;
+    }
+
+    function modifiers(e) {
+      return !!(e.altKey || e.metaKey || e.shiftKey || e.isComposing
+        || (e.getModifierState && e.getModifierState("AltGraph")));
+    }
+
+    function cancel() { gesture = null; }
+    function reset() { cancel(); held.clear(); chordKeys.clear(); }
+
+    function keydown(e) {
+      if ((e.key === "Process" || e.key === "Unidentified")
+        && (!e.code || e.code === "Unidentified")) {
+        // Uncertain IME keydown: cancel this gesture without adding a phantom
+        // key to `held` (IME notifications often have no matching keyup).
+        cancel();
+        return;
       }
-      if (c.end > floor) throw new Error("McPhee: overlapping caps changes at " + c.start);
-      out = out.slice(0, c.start) + c.to + out.slice(c.end);
-      floor = c.start;
-    });
-    return out;
+      var id = keyId(e);
+      var wasDown = held.has(id);
+      if (!controlKey(e)) {
+        if (anyControlHeld() || e.ctrlKey) chordKeys.add(id);
+        held.add(id);
+        cancel();
+        return;
+      }
+      held.add(id);
+      if (modifiers(e)) { cancel(); return; }
+      // Repeats or IME duplicates must never re-arm a cancelled chord.
+      if (wasDown || e.repeat) return;
+      if (held.size !== 1 || !fieldFocused()
+        || textarea.selectionStart !== textarea.selectionEnd) { cancel(); return; }
+      gesture = {
+        id: id,
+        text: textarea.value,
+        caret: textarea.selectionStart,
+        startedAt: now(),
+      };
+    }
+
+    function keyup(e) {
+      var tap = gesture;
+      var id = keyId(e);
+      held.delete(id);
+      chordKeys.delete(id);
+      cancel();
+      if (controlKey(e) && !anyControlHeld()) {
+        // Keys pressed during an aborted or browser-intercepted Control chord
+        // may never deliver a keyup; purge them when Control releases so
+        // future bare taps are never poisoned.
+        chordKeys.forEach(function (k) { held.delete(k); });
+        chordKeys.clear();
+      }
+      if (!tap || !controlKey(e) || tap.id !== id || held.size
+        || modifiers(e) || e.ctrlKey || !fieldFocused()
+        || textarea.disabled || textarea.readOnly || textarea.value !== tap.text
+        || textarea.selectionStart !== tap.caret || textarea.selectionEnd !== tap.caret) return;
+      if (maxTapMs > 0 && now() - tap.startedAt > maxTapMs) return;
+      onTap();
+    }
+
+    function selectionChanged() {
+      if (gesture && (textarea.selectionStart !== gesture.caret || textarea.selectionEnd !== gesture.caret)) {
+        cancel();
+      }
+    }
+
+    function visibilityChanged() {
+      if (document.hidden) reset();
+    }
+
+    var listeners = [
+      [window, "keydown", keydown],
+      [window, "keyup", keyup],
+      [window, "blur", reset],
+      [window, "pointerdown", cancel],
+      [window, "mousedown", cancel],
+      [window, "mouseup", cancel],
+      [window, "contextmenu", cancel],
+      [window, "wheel", cancel],
+      [textarea, "blur", reset],
+      [textarea, "focusout", cancel],
+      [textarea, "input", reset],
+      [textarea, "copy", cancel],
+      [textarea, "cut", cancel],
+      [textarea, "paste", cancel],
+      [textarea, "compositionstart", cancel],
+      [document, "selectionchange", selectionChanged],
+      [document, "visibilitychange", visibilityChanged],
+    ];
+    listeners.forEach(function (l) { l[0].addEventListener(l[1], l[2], { capture: true }); });
+    return function () {
+      reset();
+      listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2], { capture: true }); });
+    };
   }
+
+  // ===== 03-checker.js =====
+
+  // ---------- Checker core, dictionary sync, suggestions, and analysis ----------
 
   function Checker(dict, options, freqRank) {
+    options = options || {};
     this.dict = dict;
     this.dicts = { primary: dict };
     if (options.dict2026) this.dicts.y2026 = options.dict2026;
-    this.extraWords = new Set((options.extraWords || []).map(function (w) { return w.toLowerCase(); }));
+    this.extraWords = new Set((options.extraWords || []).map(spellingKey));
     this.storageKey = options.customDictStorageKey || "mcphee_custom_dict";
     this.autofixMap = Object.assign({}, COMMON_TYPOS, options.autofixMap || {});
     this.defaultProfile = options.profile && PROFILES[options.profile] ? options.profile : "standard";
@@ -515,50 +562,202 @@ var McPhee = (function () {
     this.suggestionCache = new Map();
     this.customWords = new Set();
     this.loadCustomDict();
-    // Per-project additions to the culture list (e.g. group names like
-    // "Black" that are too ambiguous for the default list).
-    this.cultureWords = new Set((options.cultureWords || []).map(function (w) { return w.toLowerCase(); }));
-    // Exclusion zones: spans of text invisible to EVERY rule — no spelling,
-    // spacing, capitalization, culture, or repetition checks, and no fixes.
-    // An array of global RegExps (each match is a zone) or a function
-    // (text) -> [[start, end), ...]. The host page knows its own markup:
-    // a wiki-style editor might exclude double-brace template blocks, a code
-    // site fenced blocks, a URL-heavy site bare URLs.
+    this.cultureWords = new Set((options.cultureWords || []).map(spellingKey));
     this.exclude = options.exclude || null;
-    // Persistent per-word mute: unlike +dict this doesn't teach the
-    // dictionary anything, it just stops flagging the exact word.
     this.ignoreStorageKey = options.ignoreStorageKey || (this.storageKey + ":ignored");
     this.ignoredWords = new Set();
     this.loadIgnoredWords();
-    // Repetition-detector state: word -> frequency rank (1 = most common),
-    // tuning knobs, and the session's "this repetition is deliberate" set.
     this.freqRank = freqRank || null;
     this.echoWindowWords = options.echoWindowWords || 50;
     this.echoCommonRank = options.echoCommonRank || 2000;
     this.obscureRank = options.obscureRank || 10000;
     this.ignoredRepeats = new Set();
-    // Persistent "not actually rare" list: the vendored frequency list has
-    // gaps (its web corpus lost apostrophes, so contractions like "won't"
-    // are unranked and would count as obscure). Words here are treated as
-    // maximally common — never obscure, exempt from echo like any common
-    // word.
     this.notRareStorageKey = options.notRareStorageKey || (this.storageKey + ":notrare");
     this.notRareWords = new Set();
     this.loadNotRareWords();
+    this.remote = options.remote && options.remote.url ? options.remote : null;
+    this.syncQueueKey = (this.remote && this.remote.queueStorageKey) || (this.storageKey + ":sync_queue");
+    this._syncInFlight = null;
+    this._lastSpellDicts = null;
   }
 
-  // Session-scoped: silences echo/obscureRepeat for this word or exact phrase
-  // until reload. Permanent word exemption = add it to the personal
-  // dictionary.
+  // ---------- personal word lists and optional remote hub sync ----------
+
+  function readStorageJson(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function writeStorageJson(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  Checker.prototype._readSyncQueue = function () {
+    var empty = {
+      add: [], remove: [],
+      ignoreAdd: [], ignoreRemove: [],
+      notRareAdd: [], notRareRemove: [],
+    };
+    var q = readStorageJson(this.syncQueueKey, empty);
+    if (!q || typeof q !== "object") return empty;
+    return {
+      add: Array.isArray(q.add) ? q.add : [],
+      remove: Array.isArray(q.remove) ? q.remove : [],
+      ignoreAdd: Array.isArray(q.ignoreAdd) ? q.ignoreAdd : [],
+      ignoreRemove: Array.isArray(q.ignoreRemove) ? q.ignoreRemove : [],
+      notRareAdd: Array.isArray(q.notRareAdd) ? q.notRareAdd : [],
+      notRareRemove: Array.isArray(q.notRareRemove) ? q.notRareRemove : [],
+    };
+  };
+
+  Checker.prototype._queueSync = function (addKey, removeKey, word) {
+    if (!this.remote || !word) return;
+    var q = this._readSyncQueue();
+    q[removeKey] = q[removeKey].filter(function (w) { return w !== word; });
+    if (q[addKey].indexOf(word) === -1) q[addKey].push(word);
+    writeStorageJson(this.syncQueueKey, q);
+    this.syncRemote();
+  };
+
+  Checker.prototype._remoteHeaders = function (isPost) {
+    var headers = {};
+    if (this.remote && this.remote.headers) {
+      var extra = typeof this.remote.headers === "function"
+        ? this.remote.headers()
+        : this.remote.headers;
+      if (extra && typeof extra === "object") Object.assign(headers, extra);
+    }
+    if (isPost) headers["Content-Type"] = "application/json";
+    return headers;
+  };
+
+  Checker.prototype._applyRemoteState = function (data) {
+    if (!data || typeof data !== "object") return;
+    var changed = false;
+    if (Array.isArray(data.words)) {
+      var nextWords = new Set(data.words.map(spellingKey).filter(Boolean));
+      if (nextWords.size !== this.customWords.size
+        || Array.from(nextWords).some(function (w) { return !this.customWords.has(w); }, this)) {
+        this.customWords = nextWords;
+        this.saveCustomDict();
+        changed = true;
+      }
+    }
+    if (Array.isArray(data.ignored)) {
+      var nextIgnored = new Set(data.ignored.map(spellingKey).filter(Boolean));
+      if (nextIgnored.size !== this.ignoredWords.size
+        || Array.from(nextIgnored).some(function (w) { return !this.ignoredWords.has(w); }, this)) {
+        this.ignoredWords = nextIgnored;
+        this.saveIgnoredWords();
+        changed = true;
+      }
+    }
+    if (Array.isArray(data.notRare)) {
+      var nextNotRare = new Set(data.notRare.map(function (w) { return pluralKey(normWord(w)); }).filter(Boolean));
+      if (nextNotRare.size !== this.notRareWords.size
+        || Array.from(nextNotRare).some(function (w) { return !this.notRareWords.has(w); }, this)) {
+        this.notRareWords = nextNotRare;
+        this.saveNotRareWords();
+        changed = true;
+      }
+    }
+    if (changed) this.suggestionCache.clear();
+  };
+
+  // Syncs customWords, ignoredWords, and notRareWords with the configured
+  // remote dictionary hub (union-safe adds, explicit queued removes).
+  Checker.prototype.syncRemote = function () {
+    if (!this.remote || !this.remote.url || typeof fetch !== "function") {
+      return Promise.resolve({ ok: false, skipped: true });
+    }
+    if (this._syncInFlight) return this._syncInFlight;
+    var self = this;
+    var queue = this._readSyncQueue();
+    var hasQueue = queue.add.length || queue.remove.length
+      || queue.ignoreAdd.length || queue.ignoreRemove.length
+      || queue.notRareAdd.length || queue.notRareRemove.length;
+    var localSeed = !hasQueue && (this.customWords.size || this.ignoredWords.size || this.notRareWords.size);
+    var method = hasQueue ? "POST" : "GET";
+    var fetchOpts = {
+      method: method,
+      credentials: this.remote.credentials || "same-origin",
+      headers: this._remoteHeaders(method === "POST"),
+    };
+    if (method === "POST") {
+      fetchOpts.body = JSON.stringify({
+        add: queue.add,
+        remove: queue.remove,
+        ignoreAdd: queue.ignoreAdd,
+        ignoreRemove: queue.ignoreRemove,
+        notRareAdd: queue.notRareAdd,
+        notRareRemove: queue.notRareRemove,
+      });
+    }
+    var run = fetch(this.remote.url, fetchOpts).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (data) {
+      if (hasQueue) {
+        writeStorageJson(self.syncQueueKey, {
+          add: [], remove: [],
+          ignoreAdd: [], ignoreRemove: [],
+          notRareAdd: [], notRareRemove: [],
+        });
+      }
+      // On initial GET, preserve any local-only words by queueing them upward
+      // instead of letting an empty/older server wipe local entries.
+      if (localSeed && data && typeof data === "object") {
+        var serverWords = new Set((data.words || []).map(spellingKey));
+        var serverIgnored = new Set((data.ignored || []).map(spellingKey));
+        var serverNotRare = new Set((data.notRare || []).map(function (w) { return pluralKey(normWord(w)); }));
+        var missingWords = Array.from(self.customWords).filter(function (w) { return !serverWords.has(w); });
+        var missingIgnored = Array.from(self.ignoredWords).filter(function (w) { return !serverIgnored.has(w); });
+        var missingNotRare = Array.from(self.notRareWords).filter(function (w) { return !serverNotRare.has(w); });
+        (data.words || []).forEach(function (w) { self.customWords.add(spellingKey(w)); });
+        (data.ignored || []).forEach(function (w) { self.ignoredWords.add(spellingKey(w)); });
+        (data.notRare || []).forEach(function (w) { self.notRareWords.add(pluralKey(normWord(w))); });
+        self.saveCustomDict();
+        self.saveIgnoredWords();
+        self.saveNotRareWords();
+        if (missingWords.length || missingIgnored.length || missingNotRare.length) {
+          writeStorageJson(self.syncQueueKey, {
+            add: missingWords, remove: [],
+            ignoreAdd: missingIgnored, ignoreRemove: [],
+            notRareAdd: missingNotRare, notRareRemove: [],
+          });
+          self._syncInFlight = null;
+          return self.syncRemote();
+        }
+      } else {
+        self._applyRemoteState(data);
+      }
+      if (self.remote && typeof self.remote.onSync === "function") {
+        self.remote.onSync(data);
+      }
+      return Object.assign({ ok: true }, data);
+    }).catch(function (err) {
+      console.warn("McPhee: dictionary sync failed:", err);
+      return { ok: false, error: err };
+    }).finally(function () {
+      if (self._syncInFlight === run) self._syncInFlight = null;
+    });
+    this._syncInFlight = run;
+    return run;
+  };
+
   Checker.prototype.ignoreRepeat = function (value) {
     this.ignoredRepeats.add(repeatKey(value));
   };
 
-  // Frequency rank of a word's normal form, plural-folded; Infinity when the
-  // word is rarer than the vendored list, null when no list was loaded.
-  // Words on the not-rare list rank as 1. Contractions fall back to their
-  // apostrophe-stripped form (won't -> wont), since the list's web corpus
-  // lost apostrophes.
   Checker.prototype.rankOf = function (norm) {
     if (this.notRareWords.has(pluralKey(norm))) return 1;
     if (!this.freqRank) return null;
@@ -571,35 +770,116 @@ var McPhee = (function () {
   };
 
   Checker.prototype.loadNotRareWords = function () {
-    try {
-      var raw = localStorage.getItem(this.notRareStorageKey);
-      var self = this;
-      if (raw) JSON.parse(raw).forEach(function (w) { self.notRareWords.add(String(w)); });
-    } catch (e) { /* corrupted or unavailable storage — start empty */ }
+    var stored = readStorageJson(this.notRareStorageKey, []);
+    var self = this;
+    this.notRareWords = new Set();
+    if (Array.isArray(stored)) stored.forEach(function (w) { self.notRareWords.add(String(w)); });
   };
 
   Checker.prototype.saveNotRareWords = function () {
-    try {
-      localStorage.setItem(this.notRareStorageKey, JSON.stringify(Array.from(this.notRareWords)));
-    } catch (e) { /* private mode */ }
+    writeStorageJson(this.notRareStorageKey, Array.from(this.notRareWords).sort());
   };
 
   Checker.prototype.markNotRare = function (word) {
-    this.notRareWords.add(pluralKey(normWord(String(word))));
+    var key = pluralKey(normWord(String(word)));
+    this.notRareWords.add(key);
     this.saveNotRareWords();
+    this._queueSync("notRareAdd", "notRareRemove", key);
   };
 
   Checker.prototype.unmarkNotRare = function (word) {
-    this.notRareWords.delete(pluralKey(normWord(String(word))));
+    var key = pluralKey(normWord(String(word)));
+    this.notRareWords.delete(key);
     this.saveNotRareWords();
+    this._queueSync("notRareRemove", "notRareAdd", key);
   };
 
   Checker.prototype.listNotRareWords = function () {
     return Array.from(this.notRareWords).sort();
   };
 
-  // Resolves the exclusion option (per-call opts.exclude wins over the
-  // instance default) into merged, sorted [start, end) ranges.
+  Checker.prototype.loadIgnoredWords = function () {
+    var stored = readStorageJson(this.ignoreStorageKey, []);
+    this.ignoredWords = new Set(Array.isArray(stored) ? stored.map(spellingKey) : []);
+  };
+
+  Checker.prototype.saveIgnoredWords = function () {
+    writeStorageJson(this.ignoreStorageKey, Array.from(this.ignoredWords).sort());
+  };
+
+  Checker.prototype.ignoreWord = function (word) {
+    var key = spellingKey(String(word));
+    this.ignoredWords.add(key);
+    this.saveIgnoredWords();
+    this._queueSync("ignoreAdd", "ignoreRemove", key);
+  };
+
+  Checker.prototype.unignoreWord = function (word) {
+    var key = spellingKey(String(word));
+    this.ignoredWords.delete(key);
+    this.saveIgnoredWords();
+    this._queueSync("ignoreRemove", "ignoreAdd", key);
+  };
+
+  Checker.prototype.unignoreAll = function () {
+    var prev = Array.from(this.ignoredWords);
+    this.ignoredWords.clear();
+    this.saveIgnoredWords();
+    if (this.remote && prev.length) {
+      var q = this._readSyncQueue();
+      prev.forEach(function (w) {
+        q.ignoreAdd = q.ignoreAdd.filter(function (x) { return x !== w; });
+        if (q.ignoreRemove.indexOf(w) === -1) q.ignoreRemove.push(w);
+      });
+      writeStorageJson(this.syncQueueKey, q);
+      this.syncRemote();
+    }
+  };
+
+  Checker.prototype.listIgnoredWords = function () {
+    return Array.from(this.ignoredWords).sort();
+  };
+
+  Checker.prototype.loadCustomDict = function () {
+    var stored = readStorageJson(this.storageKey, []);
+    this.customWords = new Set(Array.isArray(stored) ? stored.map(spellingKey) : []);
+  };
+
+  Checker.prototype.saveCustomDict = function () {
+    writeStorageJson(this.storageKey, Array.from(this.customWords).sort());
+  };
+
+  Checker.prototype.addCustomWord = function (word) {
+    var key = spellingKey(String(word));
+    this.customWords.add(key);
+    this.saveCustomDict();
+    this._queueSync("add", "remove", key);
+  };
+
+  Checker.prototype.removeCustomWord = function (word) {
+    var key = spellingKey(String(word));
+    this.customWords.delete(key);
+    this.saveCustomDict();
+    this._queueSync("remove", "add", key);
+  };
+
+  Checker.prototype.listCustomWords = function () {
+    return Array.from(this.customWords).sort();
+  };
+
+  Checker.prototype.importWords = function (words) {
+    var self = this;
+    var added = 0;
+    (words || []).forEach(function (w) {
+      var lower = spellingKey(String(w));
+      if (lower && !self.customWords.has(lower)) { self.customWords.add(lower); added++; }
+    });
+    if (added) this.saveCustomDict();
+    return added;
+  };
+
+  // ---------- exclusion zones and checker resolution ----------
+
   Checker.prototype.excludedRanges = function (text, opts) {
     var src = (opts && opts.exclude !== undefined) ? opts.exclude : this.exclude;
     if (!src) return [];
@@ -634,20 +914,6 @@ var McPhee = (function () {
     return merged;
   };
 
-  // Membership test over sorted ranges for monotonically non-decreasing
-  // query positions (how tokenizers walk text) — O(n + m) overall.
-  function rangeCursor(ranges) {
-    var i = 0;
-    return function (pos) {
-      while (i < ranges.length && ranges[i][1] <= pos) i++;
-      return i < ranges.length && pos >= ranges[i][0];
-    };
-  }
-
-  // opts may carry { profile: "strict" } and/or { rules: { unknown: false } }
-  // and/or { checkers: { echo: { enabled: false, order: 3 } } }.
-  // Per-checker optionsets win over the old { rules } map; rules win over
-  // the profile; the profile wins over the instance default.
   Checker.prototype.availableCheckers = function () {
     var self = this;
     return CHECKER_CATALOG.filter(function (c) {
@@ -664,7 +930,18 @@ var McPhee = (function () {
       profileName = opts.profile;
     }
     var has2026 = !!this.dicts.y2026;
-    var overrides = Object.assign({}, this.defaultCheckerOverrides || {}, opts.checkers || {});
+    var overrides = {};
+    var baseOver = this.defaultCheckerOverrides || {};
+    var callOver = opts.checkers || {};
+    Object.keys(baseOver).forEach(function (id) {
+      overrides[id] = Object.assign({}, baseOver[id]);
+    });
+    Object.keys(callOver).forEach(function (id) {
+      overrides[id] = Object.assign({}, overrides[id], callOver[id]);
+      if (baseOver[id] && baseOver[id].params && callOver[id] && callOver[id].params) {
+        overrides[id].params = Object.assign({}, baseOver[id].params, callOver[id].params);
+      }
+    });
     var ruleOverrides = opts.profile
       ? (opts.rules || {})
       : Object.assign({}, this.defaultRuleOverrides || {}, opts.rules || {});
@@ -673,9 +950,6 @@ var McPhee = (function () {
       var enabled = !!c.profiles[profileName];
       if (c.id === "spell" && has2026) enabled = false;
       if (c.rule && Object.prototype.hasOwnProperty.call(ruleOverrides, c.rule)) {
-        // Several spell checkers share the "misspelled" rule; the old-style
-        // rule override means "spelling on/off", not "every dictionary on".
-        // Off disables them all; on keeps the default dictionary choice.
         enabled = c.kind === "spell"
           ? enabled && !!ruleOverrides[c.rule]
           : !!ruleOverrides[c.rule];
@@ -697,8 +971,6 @@ var McPhee = (function () {
     }).sort(function (a, b) { return a.order - b.order || a.id.localeCompare(b.id); });
   };
 
-  // The rule map derived from resolved checkers: "misspelled" is on when any
-  // enabled checker carries it (several spell checkers share that rule).
   function rulesFromCheckers(checkers) {
     var rules = { misspelled: false };
     checkers.forEach(function (c) {
@@ -730,186 +1002,458 @@ var McPhee = (function () {
     return this.spellDictsOf(this.resolveCheckers(opts));
   };
 
-  // The spell dictionaries of the most recent analyze() call. classify()
-  // and suggest() run in that analysis's context (the panel and localFix
-  // both analyze first); before any analysis, the instance defaults apply.
-  Checker.prototype.activeSpellDicts = function () {
-    if (this._spellDicts && this._spellDicts.length) return this._spellDicts;
+  Checker.prototype._dictsFor = function (opts) {
+    if (opts) return this.spellDictsFor(opts);
+    if (this._lastSpellDicts && this._lastSpellDicts.length) return this._lastSpellDicts;
     return this.spellDictsFor({});
   };
 
-  Checker.prototype.dictHas = function (word) {
-    var dicts = this.activeSpellDicts();
+  Checker.prototype.activeSpellDicts = function () {
+    return this._dictsFor(null);
+  };
+
+  Checker.prototype._dictTag = function (dicts) {
+    var self = this;
+    return dicts.map(function (d) {
+      var id = Object.keys(self.dicts).find(function (k) { return self.dicts[k] === d; });
+      return id || d.dictionary || "";
+    }).sort().join("|");
+  };
+
+  Checker.prototype._dictHas = function (word, dicts) {
     for (var i = 0; i < dicts.length; i++) {
       if (dicts[i].check(word)) return true;
     }
     return false;
   };
 
+  Checker.prototype.dictHas = function (word, opts) {
+    return this._dictHas(word, this._dictsFor(opts));
+  };
+
+  // Section order follows enabled checkers; if every spell checker is disabled,
+  // falls back to catalog order so rank stays defined.
   Checker.prototype.sectionRank = function (opts) {
     var rank = {};
-    this.resolveCheckers(opts).forEach(function (c, i) {
-      var key = c.rule === "obscureRepeat" ? "obscure"
-        : c.rule === "sentenceCapitalization" ? "capitalization"
-        : c.rule === "terminalPunctuation" ? "punctuation"
-        : c.rule;
+    var resolved = this.resolveCheckers(opts);
+    function keyFor(rule) {
+      return rule === "obscureRepeat" ? "obscure"
+        : rule === "sentenceCapitalization" ? "capitalization"
+        : rule === "terminalPunctuation" ? "punctuation"
+        : rule;
+    }
+    resolved.forEach(function (c, i) {
+      if (!c.enabled) return;
+      var key = keyFor(c.rule);
+      if (rank[key] === undefined) rank[key] = typeof c.order === "number" ? c.order : i;
+    });
+    resolved.forEach(function (c, i) {
+      var key = keyFor(c.rule);
       if (rank[key] === undefined) rank[key] = typeof c.order === "number" ? c.order : i;
     });
     return rank;
   };
 
-  Checker.prototype.loadIgnoredWords = function () {
-    try {
-      var stored = JSON.parse(localStorage.getItem(this.ignoreStorageKey) || "[]");
-      this.ignoredWords = new Set(stored.map(function (w) { return String(w).toLowerCase(); }));
-    } catch (e) {
-      this.ignoredWords = new Set();
-    }
-  };
+  // ---------- word classification, suggestions, and space-error fixes ----------
 
-  Checker.prototype.saveIgnoredWords = function () {
-    localStorage.setItem(this.ignoreStorageKey, JSON.stringify(Array.from(this.ignoredWords).sort()));
-  };
-
-  Checker.prototype.ignoreWord = function (word) {
-    this.ignoredWords.add(String(word).toLowerCase());
-    this.saveIgnoredWords();
-  };
-
-  Checker.prototype.unignoreWord = function (word) {
-    this.ignoredWords.delete(String(word).toLowerCase());
-    this.saveIgnoredWords();
-  };
-
-  Checker.prototype.unignoreAll = function () {
-    this.ignoredWords.clear();
-    this.saveIgnoredWords();
-  };
-
-  Checker.prototype.listIgnoredWords = function () {
-    return Array.from(this.ignoredWords).sort();
-  };
-
-  Checker.prototype.loadCustomDict = function () {
-    try {
-      var stored = JSON.parse(localStorage.getItem(this.storageKey) || "[]");
-      this.customWords = new Set(stored.map(function (w) { return String(w).toLowerCase(); }));
-    } catch (e) {
-      this.customWords = new Set();
-    }
-  };
-
-  Checker.prototype.saveCustomDict = function () {
-    localStorage.setItem(this.storageKey, JSON.stringify(Array.from(this.customWords).sort()));
-  };
-
-  Checker.prototype.addCustomWord = function (word) {
-    this.customWords.add(String(word).toLowerCase());
-    this.saveCustomDict();
-  };
-
-  Checker.prototype.removeCustomWord = function (word) {
-    this.customWords.delete(String(word).toLowerCase());
-    this.saveCustomDict();
-  };
-
-  Checker.prototype.listCustomWords = function () {
-    return Array.from(this.customWords).sort();
-  };
-
-  // Union-merge a word list into the custom dictionary (migration from older
-  // storage keys, or a future remote dictionary pull — union is always safe
-  // because the personal dictionary only grows; removals are explicit).
-  Checker.prototype.importWords = function (words) {
-    var self = this;
-    var added = 0;
-    (words || []).forEach(function (w) {
-      var lower = String(w).toLowerCase();
-      if (lower && !self.customWords.has(lower)) { self.customWords.add(lower); added++; }
-    });
-    if (added) this.saveCustomDict();
-    return added;
-  };
-
-  // "ok" | "misspelled" | "unknown". Deliberately heuristic and predictable:
-  // a plain-lowercase word the dictionary doesn't know is a misspelling
-  // (pink); anything shaped like a name/acronym/identifier is unknown (blue).
-  // Sentence-initial capitalized typos therefore read as unknown — acceptable
-  // for the "don't nag me about proper nouns" trade this makes. A lowercase
-  // word whose Capitalized form IS in the dictionary (jupiter, english,
-  // virginians) is also unknown, not misspelled: the omission proves it's a
-  // casually-lowercased proper noun, and "correcting" it to an unrelated
-  // word (english→anguish) would be vandalism. When the culture rule is on,
-  // analyze() surfaces exactly these words as culture issues with the
-  // capitalized fix instead of leaving them vague blue unknowns.
-  Checker.prototype.classify = function (word) {
-    if (word.length <= 1) return "ok";
-    var lower = word.toLowerCase();
-    var normalizedApostrophe = lower.replace(/\u2019/g, "'");
-    if (this.customWords.has(normalizedApostrophe) || this.extraWords.has(normalizedApostrophe)) return "ok";
-    var plain = word.replace(/\u2019/g, "'");
-    if (this.dictHas(plain)) return "ok";
-    if (plain !== normalizedApostrophe && this.dictHas(normalizedApostrophe)) return "ok";
-    if (word !== lower) return "unknown";
-    if (this.dictHas(plain.charAt(0).toUpperCase() + plain.slice(1))) return "unknown";
+  Checker.prototype._classify = function (word, dicts) {
+    if (word.length <= 1 || /[\p{N}_]/u.test(word)) return "ok";
+    var lower = spellingKey(word);
+    if (this.customWords.has(lower) || this.extraWords.has(lower)) return "ok";
+    var plain = word.normalize("NFC").replace(/\u2019/g, "'");
+    if (this._dictHas(plain, dicts) || this._dictHas(lower, dicts)) return "ok";
+    if (!/^[A-Za-z]+(?:['\u2019][A-Za-z]+)*$/.test(word)) return "unknown";
+    if (/^[A-Z][a-z'\u2019]+$/.test(word)
+      && Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) return "misspelled";
+    if (word !== word.toLowerCase()) return "unknown";
+    if (lower.length >= 3 && this._dictHas(plain.charAt(0).toUpperCase() + plain.slice(1), dicts)) return "unknown";
     return "misspelled";
   };
 
-  // Hunspell suggestion cost grows explosively with word length; past any
-  // realistic typo there is nothing useful to offer anyway, and a pasted
-  // long token (a URL fragment, a run of characters) must never freeze the
-  // panel. 24 chars comfortably covers real English words.
-  var MAX_SUGGEST_LENGTH = 24;
-
-  Checker.prototype.suggest = function (word, limit) {
-    if (word.length > MAX_SUGGEST_LENGTH) return [];
-    var dicts = this.activeSpellDicts();
-    var n = limit || 3;
-    var tag = dicts.map(function (d) { return d.dictionary; }).join("|");
-    var key = word + "\u0000" + n + "\u0000" + tag;
-    if (!this.suggestionCache.has(key)) {
-      var plain = word.replace(/\u2019/g, "'");
-      var seen = {};
-      var out = [];
-      dicts.forEach(function (d) {
-        (d.suggest(plain, n) || []).forEach(function (s) {
-          if (!seen[s] && out.length < n) {
-            seen[s] = true;
-            out.push(s);
-          }
-        });
-      });
-      this.suggestionCache.set(key, out);
-    }
-    return this.suggestionCache.get(key);
+  Checker.prototype.classify = function (word, opts) {
+    return this._classify(word, this._dictsFor(opts));
   };
 
-  // Tokenizes text into issue entries { kind, value, start, end,
-  // classification? } filtered by the active rules. Kinds:
-  //   word           misclassified word (classification: misspelled|unknown)
-  //   doublespace    an illegitimate extra-space run (sentence-separator
-  //                  double spaces and line-leading indentation are fine;
-  //                  the issue carries collapseTo, the run's correct form)
-  //   capitalization lowercase sentence-start word that IS in the dictionary
-  //   punctuation    the text ends without terminal punctuation
-  //   echo           same content word or exact phrase reused within
-  //                  echoWindowWords words (carries norm + distance, every
-  //                  occurrence flagged; phrase issues also carry phraseWords)
-  //   obscure        rare word (rank >= obscureRank or unranked) used 2+
-  //                  times anywhere (carries norm + count, all flagged)
-  //   culture        proper name written lowercase — curated list plus
-  //                  dictionary-omission probes (jupiter/Jupiter, usa/USA)
-  //                  (carries expected, the properly-cased form)
-  // Words on the persistent ignore list are skipped entirely, and text
-  // inside exclusion zones (options.exclude) is invisible to every rule.
-  // Only issues are returned; clean text yields [].
+  // Strict real-word check for outputs of splits and region rewrites.
+  // Only "a" and "I" are valid standalone one-letter English words.
+  Checker.prototype._tokenOk = function (word, dicts) {
+    if (!word) return false;
+    var lower = spellingKey(word);
+    if (lower.length === 1) return lower === "a" || lower === "i";
+    if (!/^[A-Za-z]+(?:['\u2019][A-Za-z]+)*$/.test(word)) return false;
+    if (this.customWords.has(lower) || this.extraWords.has(lower)) return true;
+    var plain = word.replace(/\u2019/g, "'");
+    if (this._dictHas(plain, dicts) || this._dictHas(lower, dicts)) return true;
+    return false;
+  };
+
+  Checker.prototype.tokenOk = function (word, opts) {
+    return this._tokenOk(word, this._dictsFor(opts));
+  };
+
+  Checker.prototype._wordFreqCost = function (lower) {
+    if (lower === "a" || lower === "i") return Math.log(4);
+    var r = null;
+    if (this.freqRank) {
+      r = this.freqRank.get(lower);
+      if (r === undefined && lower.indexOf("'") !== -1) {
+        r = this.freqRank.get(lower.replace(/'/g, ""));
+      }
+    }
+    if (typeof r === "number" && r > 0) return Math.log(r + 1);
+    if (STOPWORDS.has(lower)) return Math.log(50);
+    return Math.log(50000);
+  };
+
+  Checker.prototype._candidateFreqCost = function (candKey) {
+    if (candKey.indexOf(" ") === -1) return this._wordFreqCost(candKey);
+    var parts = candKey.split(" ");
+    var sum = 0;
+    for (var i = 0; i < parts.length; i++) sum += this._wordFreqCost(parts[i]);
+    // Modest prior favoring a single common word over an equally close split.
+    return sum + 0.5 * (parts.length - 1);
+  };
+
+  // Missing-space splits of a single misspelled word: "ofthe" -> "of the",
+  // "thecat" -> "the cat", "alot" -> "a lot", "iam" -> "I am".
+  Checker.prototype._splitCandidates = function (lower, dicts) {
+    if (lower.length < 3 || lower.length > MAX_SUGGEST_LENGTH) return [];
+    if (!/^[a-z]+(?:'[a-z]+)*$/.test(lower)) return [];
+    var twoWord = [];
+    for (var i = 1; i < lower.length; i++) {
+      var a = lower.slice(0, i);
+      var b = lower.slice(i);
+      if (!this._tokenOk(a, dicts) || !this._tokenOk(b, dicts)) continue;
+      // Avoid noisy two-letter + two-letter splits when neither is common.
+      var cost = this._wordFreqCost(a) + this._wordFreqCost(b);
+      twoWord.push({ text: polishPronounI(a + " " + b), parts: [a, b], cost: cost, dist: 1 });
+    }
+    twoWord.sort(function (x, y) { return x.cost - y.cost || x.text.localeCompare(y.text); });
+    if (twoWord.length) return twoWord;
+
+    // 3-word missing-space runs ("intheend" -> "in the end", "attheend" -> "at the end")
+    // only when all three pieces are common words and no 2-word split existed.
+    if (lower.length >= 6 && lower.length <= 20) {
+      var threeWord = [];
+      var maxCommonCost = Math.log(2501);
+      for (var p = 1; p < lower.length - 1; p++) {
+        var w1 = lower.slice(0, p);
+        if (!this._tokenOk(w1, dicts) || this._wordFreqCost(w1) > maxCommonCost) continue;
+        for (var q = p + 1; q < lower.length; q++) {
+          var w2 = lower.slice(p, q);
+          var w3 = lower.slice(q);
+          if (!this._tokenOk(w2, dicts) || !this._tokenOk(w3, dicts)) continue;
+          if (this._wordFreqCost(w2) > maxCommonCost || this._wordFreqCost(w3) > maxCommonCost) continue;
+          threeWord.push({
+            text: polishPronounI(w1 + " " + w2 + " " + w3),
+            parts: [w1, w2, w3],
+            cost: this._wordFreqCost(w1) + this._wordFreqCost(w2) + this._wordFreqCost(w3),
+            dist: 2,
+          });
+        }
+      }
+      threeWord.sort(function (x, y) { return x.cost - y.cost || x.text.localeCompare(y.text); });
+      return threeWord;
+    }
+    return [];
+  };
+
+  Checker.prototype._suggest = function (word, limit, dicts) {
+    if (word.length > MAX_SUGGEST_LENGTH) return [];
+    var lower = spellingKey(word);
+    var tag = this._dictTag(dicts);
+    var key = word + "\u0000" + tag;
+    if (!this.suggestionCache.has(key)) {
+      var seen = new Set();
+      var out = [];
+      var self = this;
+
+      function pushCandidate(cand) {
+        if (!cand) return;
+        var norm = spellingKey(cand);
+        if (!norm || norm === lower || seen.has(norm)) return;
+        if (norm.length === 1 && norm !== "a" && norm !== "i") return;
+        seen.add(norm);
+        out.push(cand);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) {
+        pushCandidate(this.autofixMap[lower]);
+      }
+
+      // Direct edit-distance-1 generation (transpositions, deletions,
+      // substitutions, and insertions) guarantees common words like "th" ->
+      // "the" or "teh" -> "the" are never dropped by typo-js's suggestion cap.
+      if (/^[a-z']+$/.test(lower) && lower.length <= 12) {
+        var alpha = "abcdefghijklmnopqrstuvwxyz'";
+        for (var t = 0; t < lower.length - 1; t++) {
+          if (lower[t] === lower[t + 1]) continue;
+          var swapped = lower.slice(0, t) + lower[t + 1] + lower[t] + lower.slice(t + 2);
+          if (this._dictHas(swapped, dicts)) pushCandidate(swapped);
+        }
+        for (var dIdx = 0; dIdx < lower.length; dIdx++) {
+          var deleted = lower.slice(0, dIdx) + lower.slice(dIdx + 1);
+          if (deleted.length >= 2 && this._dictHas(deleted, dicts)) pushCandidate(deleted);
+        }
+        for (var rIdx = 0; rIdx < lower.length; rIdx++) {
+          var pre = lower.slice(0, rIdx);
+          var post = lower.slice(rIdx + 1);
+          for (var aIdx = 0; aIdx < alpha.length; aIdx++) {
+            var ch = alpha[aIdx];
+            if (ch === lower[rIdx]) continue;
+            var rep = pre + ch + post;
+            if (this._dictHas(rep, dicts)) pushCandidate(rep);
+          }
+        }
+        for (var iIdx = 0; iIdx <= lower.length; iIdx++) {
+          var ipre = lower.slice(0, iIdx);
+          var ipost = lower.slice(iIdx);
+          for (var ia = 0; ia < alpha.length; ia++) {
+            var ins = ipre + alpha[ia] + ipost;
+            if (this._dictHas(ins, dicts)) pushCandidate(ins);
+          }
+        }
+      }
+
+      dicts.forEach(function (d) {
+        (d.suggest(lower, 16) || []).forEach(pushCandidate);
+      });
+
+      // Missing-space splits compete alongside single-word candidates.
+      var splits = this._splitCandidates(lower, dicts);
+      splits.slice(0, 4).forEach(function (sp) { pushCandidate(sp.text); });
+
+      var mappedKey = Object.prototype.hasOwnProperty.call(this.autofixMap, lower)
+        ? spellingKey(this.autofixMap[lower]) : null;
+
+      out.sort(function (a, b) {
+        var aa = spellingKey(a), bb = spellingKey(b);
+        var ma = aa === mappedKey ? 0 : 1;
+        var mb = bb === mappedKey ? 0 : 1;
+        if (ma !== mb) return ma - mb;
+        var da = editDistance(lower, aa);
+        var db = editDistance(lower, bb);
+        if (da !== db) return da - db;
+        var fa = self._candidateFreqCost(aa);
+        var fb = self._candidateFreqCost(bb);
+        if (Math.abs(fa - fb) > 1e-9) return fa - fb;
+        return sharedPrefixSuffixLength(lower, bb) - sharedPrefixSuffixLength(lower, aa)
+          || a.localeCompare(b);
+      });
+      this.suggestionCache.set(key, out.map(function (s) {
+        var styled = correctionStyle(word, s);
+        return s.indexOf(" ") !== -1 ? polishPronounI(styled) : styled;
+      }));
+    }
+    return this.suggestionCache.get(key).slice(0, limit || 3);
+  };
+
+  Checker.prototype.suggest = function (word, limit, opts) {
+    return this._suggest(word, limit, this._dictsFor(opts));
+  };
+
+  // Automatic edits need stronger evidence than display ranking. Never guess on
+  // an edit-distance tie among single-word dictionary candidates. When no
+  // distance-1 single-word fix exists, an unambiguous missing-space split
+  // ("ofthe" -> "of the", "thecat" -> "the cat") qualifies.
+  Checker.prototype._pickCorrection = function (word, dicts) {
+    if (this._classify(word, dicts) !== "misspelled") return null;
+    var lower = spellingKey(word);
+    if (Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) {
+      var mapped = this.autofixMap[lower];
+      return mapped ? correctionStyle(word, mapped) : null;
+    }
+    var raw = this._suggest(word, 32, dicts) || [];
+    var singleWords = raw.filter(function (s) {
+      if (s.indexOf(" ") !== -1) return false;
+      var plain = s.replace(/\u2019/g, "'");
+      return /^[a-z]+(?:'[a-z]+)*$/.test(plain) && this._dictHas(plain, dicts);
+    }, this);
+
+    var bestSingle = Infinity;
+    for (var i = 0; i < singleWords.length; i++) {
+      bestSingle = Math.min(bestSingle, editDistance(lower, spellingKey(singleWords[i])));
+    }
+
+    var splits = this._splitCandidates(lower, dicts).filter(function (sp) { return sp.dist === 1; });
+    var commonSplitCost = this.freqRank ? Math.log(2001) : Infinity;
+    var commonSplits = splits.filter(function (sp) {
+      return sp.parts.every(function (p) { return this._wordFreqCost(p) <= commonSplitCost; }, this);
+    }, this);
+
+    if (word.length >= 4 && bestSingle <= (word.length >= 5 ? 2 : 1)) {
+      var tied = singleWords.filter(function (s) {
+        return editDistance(lower, spellingKey(s)) === bestSingle;
+      });
+      if (tied.length === 1) {
+        // A distance-1 single-word guess that competes with a very common
+        // missing-space split ("thisis" -> "thesis" vs "this is", "aswell" ->
+        // "swell" vs "as well") is ambiguous; leave it for the panel.
+        if (bestSingle === 1 && commonSplits.length) return null;
+        return correctionStyle(word, tied[0]);
+      }
+      // Distance-1 tie among single words is genuinely ambiguous (e.g. catt -> cat/cart).
+      if (bestSingle === 1) return null;
+    }
+
+    // No single-word distance-1 fix: check unambiguous missing-space splits.
+    if (splits.length) {
+      var maxAutoWordCost = this.freqRank ? Math.log(15001) : Infinity;
+      var good = splits.filter(function (sp) {
+        return sp.parts.every(function (p) { return this._wordFreqCost(p) <= maxAutoWordCost; }, this);
+      }, this);
+      if (good.length === 1 && (bestSingle > 1 || word.length < 4)) {
+        return polishPronounI(correctionStyle(word, good[0].text));
+      }
+      if (good.length >= 2 && bestSingle > 1 && (good[1].cost - good[0].cost) >= 4.0) {
+        return polishPronounI(correctionStyle(word, good[0].text));
+      }
+    }
+    return null;
+  };
+
+  Checker.prototype.pickCorrection = function (word, opts) {
+    return this._pickCorrection(word, this._dictsFor(opts));
+  };
+
+  Checker.prototype.guessCorrection = function (word, opts) {
+    return this._pickCorrection(word, this._dictsFor(opts));
+  };
+
+  // Unique distance-1 rewrite of two adjacent single-space tokens: join into
+  // one dictionary word ("pro blem" -> "problem", "beauti ful" -> "beautiful")
+  // or shift the space to yield two valid dictionary words ("i fi" -> "if I",
+  // "thec at" -> "the cat", "th ecat" -> "the cat").
+  Checker.prototype._pickRegionFix = function (left, right, dicts) {
+    var original = left + " " + right;
+    var concat = left + right;
+    if (concat.length > MAX_SUGGEST_LENGTH) return null;
+    var originalLower = spellingKey(original);
+    var concatLower = spellingKey(concat);
+    if (!/^[a-z']+$/.test(concatLower)) return null;
+    var found = [];
+    var seen = new Set();
+    var self = this;
+
+    function consider(candidate) {
+      var key = spellingKey(candidate);
+      if (key === originalLower || seen.has(key)) return;
+      if (editDistance(originalLower, key) > 1) return;
+      seen.add(key);
+      found.push(candidate);
+    }
+
+    if (self._tokenOk(concatLower, dicts)) consider(concatLower);
+    for (var i = 1; i < concatLower.length; i++) {
+      var a = concatLower.slice(0, i);
+      var b = concatLower.slice(i);
+      if (self._tokenOk(a, dicts) && self._tokenOk(b, dicts)) consider(a + " " + b);
+    }
+    if (!found.length) return null;
+    var chosen = null;
+    if (found.length === 1) {
+      chosen = found[0];
+    } else {
+      // If a single joined dictionary word competes with a shifted split,
+      // prefer the joined word when both halves are short fragments; otherwise
+      // pick by clear frequency margin only if one candidate dominates.
+      var joined = found.filter(function (c) { return c.indexOf(" ") === -1; });
+      if (joined.length === 1 && found.length === 2) {
+        var other = found[0] === joined[0] ? found[1] : found[0];
+        if (self._candidateFreqCost(joined[0]) + 1.0 < self._candidateFreqCost(other)) {
+          chosen = joined[0];
+        }
+      }
+      if (!chosen) return null;
+    }
+    var styled = /^[A-Z][a-z'\u2019]*$/.test(left)
+      ? chosen.charAt(0).toUpperCase() + chosen.slice(1)
+      : chosen;
+    return polishPronounI(styled);
+  };
+
+  Checker.prototype.pickRegionFix = function (prev, miss, opts) {
+    return this._pickRegionFix(prev, miss, this._dictsFor(opts));
+  };
+
+  function isStraySingleLetter(word) {
+    return word.length === 1 && !/^[aAiI]$/.test(word);
+  }
+
+  // Examines single-space pairs around every misspelling — backward (prev, cur),
+  // forward (cur, next), and both-misspelled (cur, next) — to catch extra-space
+  // splits ("beauti ful" -> "beautiful", "toget her" -> "together", "abou t" ->
+  // "about") and shifted spaces ("i fi" -> "if I", "thec at" -> "the cat",
+  // "th ecat" -> "the cat") without overriding known single-word typos.
+  Checker.prototype.attachRegionFixes = function (text, words, issues, dicts) {
+    var byStart = new Map();
+    for (var i = 0; i < issues.length; i++) {
+      if (issues[i].kind === "word" && issues[i].classification === "misspelled") {
+        byStart.set(issues[i].start, issues[i]);
+      }
+    }
+    var self = this;
+
+    function maybeAttach(issue, fix) {
+      if (!issue || !fix) return;
+      if (!issue.regionFix) { issue.regionFix = fix; return; }
+      if (fix.automatic && !issue.regionFix.automatic) { issue.regionFix = fix; return; }
+      if (fix.automatic === issue.regionFix.automatic
+        && self._candidateFreqCost(spellingKey(fix.to)) < self._candidateFreqCost(spellingKey(issue.regionFix.to))) {
+        issue.regionFix = fix;
+      }
+    }
+
+    for (i = 0; i < words.length - 1; i++) {
+      var left = words[i], right = words[i + 1];
+      if (right.start !== left.end + 1 || text.charAt(left.end) !== " ") continue;
+      var leftKey = spellingKey(left.value);
+      var rightKey = spellingKey(right.value);
+      if (this.ignoredWords.has(leftKey) || this.ignoredWords.has(rightKey)) continue;
+
+      var leftMiss = left.cls === "misspelled";
+      var rightMiss = right.cls === "misspelled";
+      if (!leftMiss && !rightMiss) continue;
+
+      // Never let a shifted space override an established common typo (e.g. "to teh" -> "to the").
+      if (leftMiss && Object.prototype.hasOwnProperty.call(this.autofixMap, leftKey)) continue;
+      if (rightMiss && Object.prototype.hasOwnProperty.call(this.autofixMap, rightKey)) continue;
+
+      if (leftMiss && rightMiss) {
+        var bothTo = this._pickRegionFix(left.value, right.value, dicts);
+        if (bothTo) {
+          var bothFix = { start: left.start, end: right.end, to: bothTo, automatic: true };
+          maybeAttach(byStart.get(left.start), bothFix);
+          maybeAttach(byStart.get(right.start), bothFix);
+        }
+      } else if (!leftMiss && rightMiss && left.cls === "ok") {
+        var backTo = this._pickRegionFix(left.value, right.value, dicts);
+        if (backTo) {
+          var backAuto = spellingKey(left.value + " " + right.value) === "i fi"
+            || isStraySingleLetter(left.value);
+          maybeAttach(byStart.get(right.start), {
+            start: left.start, end: right.end, to: backTo, automatic: backAuto,
+          });
+        }
+      } else if (leftMiss && !rightMiss && right.cls === "ok") {
+        var fwdTo = this._pickRegionFix(left.value, right.value, dicts);
+        if (fwdTo) {
+          var fwdAuto = isStraySingleLetter(right.value);
+          maybeAttach(byStart.get(left.start), {
+            start: left.start, end: right.end, to: fwdTo, automatic: fwdAuto,
+          });
+        }
+      }
+    }
+  };
+
+  // ---------- main analysis entry point ----------
+
   Checker.prototype.analyze = function (text, opts) {
     var checkers = this.resolveCheckers(opts);
     var rules = rulesFromCheckers(checkers);
-    this._spellDicts = this.spellDictsOf(checkers);
-    // Per-call checker params apply to this run only — they flow to the
-    // detectors as arguments, never onto the instance (the instance knobs
-    // are the defaults, set by the constructor or the panel's config).
+    var dicts = this.spellDictsOf(checkers);
+    this._lastSpellDicts = dicts;
     var params = {
       echoWindowWords: this.echoWindowWords,
       echoCommonRank: this.echoCommonRank,
@@ -918,46 +1462,38 @@ var McPhee = (function () {
     checkers.forEach(function (c) {
       Object.keys(c.params || {}).forEach(function (k) { params[k] = c.params[k]; });
     });
+
     var issues = [];
     var words = [];
-    var starts = rules.sentenceCapitalization ? sentenceStartOffsets(text) : null;
     var excludedList = this.excludedRanges(text, opts);
     var excluded = rangeCursor(excludedList);
+    var capsObs = (rules.caps || rules.sentenceCapitalization)
+      ? this._capsObservationsWithRanges(text, excludedList, dicts)
+      : null;
+    var starts = rules.sentenceCapitalization
+      ? this._strictSentenceStarts(text, capsObs, excludedList)
+      : null;
+
     TOKEN_RE.lastIndex = 0;
     var m;
     while ((m = TOKEN_RE.exec(text)) !== null) {
-      // Tokens touching an exclusion zone never reach any rule — not even
-      // the repetition word list (an excluded "gallery" is not an echo of
-      // a prose "gallery").
-      if (excluded(m.index) || excluded(m.index + m[0].length - 1)) continue;
+      if (excluded(m.index, m.index + m[0].length)) continue;
       if (m[1] !== undefined) {
-        var cls = this.classify(m[1]);
+        var cls = this._classify(m[1], dicts);
         words.push({ value: m[1], start: m.index, end: m.index + m[1].length, cls: cls });
-        var lower = m[1].toLowerCase();
+        var lower = spellingKey(m[1]);
         if (this.ignoredWords.has(lower)) continue;
-        // Culture check first: a proper name written lowercase gets its own
-        // category instead of a generic unknown-word flag. Three detectors,
-        // curated list first, then proof by dictionary omission:
-        //   1. the nation/group/language list (+ per-project cultureWords);
-        //   2. Capitalized-form probe — classify() already proved it: an
-        //      all-lowercase word classifies "unknown" exactly when the
-        //      dictionary rejects "jupiter" but knows "Jupiter", and that
-        //      omission IS the evidence the word is a proper noun;
-        //   3. ALLCAPS probe — "usa" is misspelled to the dictionary but
-        //      "USA" is a word (length >= 3, so "ok" doesn't become "OK").
-        // The probes are conservative by construction: turkey, china,
-        // polish, black never fire because their lowercase forms are
-        // ordinary dictionary words.
         var expected = null;
         if (rules.culture && m[1] === lower && !this.customWords.has(lower) && !this.extraWords.has(lower)) {
           expected = this.cultureWords.has(lower)
             ? lower.charAt(0).toUpperCase() + lower.slice(1)
             : cultureExpected(lower);
-          if (!expected && cls === "unknown") {
+          if (!expected && cls === "unknown"
+            && this._dictHas(lower.charAt(0).toUpperCase() + lower.slice(1), dicts)) {
             expected = lower.charAt(0).toUpperCase() + lower.slice(1);
           }
           if (!expected && cls === "misspelled" && lower.length >= 3
-            && this.dictHas(lower.toUpperCase())) {
+            && this._dictHas(lower.toUpperCase(), dicts)) {
             expected = lower.toUpperCase();
           }
         }
@@ -965,9 +1501,7 @@ var McPhee = (function () {
           issues.push({ kind: "culture", value: m[1], start: m.index, end: m.index + m[1].length, classification: "culture", expected: expected });
         } else if (cls !== "ok" && rules[cls]) {
           issues.push({ kind: "word", value: m[1], start: m.index, end: m.index + m[1].length, classification: cls });
-        } else if (starts && starts.has(m.index) && cls === "ok") {
-          // Only dictionary words get the capitalization nag; a misspelled or
-          // unknown sentence-start word is already flagged (or muted) above.
+        } else if (starts && (starts.has(m.index) || m[1] === "i") && cls === "ok") {
           issues.push({ kind: "capitalization", value: m[1], start: m.index, end: m.index + m[1].length, classification: "capitalization" });
         }
       } else if (rules.doublespace) {
@@ -977,7 +1511,8 @@ var McPhee = (function () {
         }
       }
     }
-    if (rules.misspelled) this.attachRegionFixes(text, words, issues);
+
+    if (rules.misspelled) this.attachRegionFixes(text, words, issues, dicts);
     var phraseCovered = rules.echo
       ? this.addPhraseRepetitionIssues(text, words, excludedList, issues, params.echoWindowWords)
       : new Set();
@@ -987,19 +1522,17 @@ var McPhee = (function () {
     if (rules.terminalPunctuation) {
       var trimmed = text.replace(/\s+$/, "");
       if (trimmed.length && !TERMINAL_PUNCT_RE.test(trimmed)
-        && !excluded(trimmed.length - 1)) {
+        && !excluded(trimmed.length - 1, trimmed.length)) {
         issues.push({ kind: "punctuation", value: trimmed.slice(-1), start: trimmed.length - 1, end: trimmed.length, classification: "punctuation" });
       }
     }
     if (rules.caps) {
-      // A span another rule already flags keeps that rule's row; caps only
-      // adds marks on otherwise clean characters.
-      var flagged = issues.slice();
-      this.capsDepartures(text, opts).forEach(function (c) {
-        for (var k = 0; k < flagged.length; k++) {
-          if (c.start < flagged[k].end && c.end > flagged[k].start) return;
-        }
-        issues.push(c);
+      var flaggedRanges = issues
+        .map(function (it) { return [it.start, it.end]; })
+        .sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+      var flaggedCursor = rangeCursor(flaggedRanges);
+      this._capsDeparturesFrom(text, capsObs).forEach(function (c) {
+        if (!flaggedCursor(c.start, c.end)) issues.push(c);
       });
     }
     if (opts && typeof opts.caret === "number") {
@@ -1008,13 +1541,115 @@ var McPhee = (function () {
     return issues;
   };
 
+  // ---------- single-word, backward, and bulk fix entry points ----------
+
+  Checker.prototype.nearestMisspellingBehind = function (text, caret, opts) {
+    var issues = this.analyze(text, opts);
+    var best = null;
+    for (var i = 0; i < issues.length; i++) {
+      var issue = issues[i];
+      if (issue.kind !== "word" || issue.classification !== "misspelled") continue;
+      if (issue.start > caret) continue;
+      if (!best || issue.start > best.start) best = issue;
+    }
+    return best;
+  };
+
+  // Stop at the nearest misspelling behind the caret; if it is ambiguous,
+  // leave it alone rather than jumping to an unrelated older word out of view.
+  Checker.prototype.applyNearestBackwardFix = function (textarea, opts) {
+    if (textarea.readOnly || textarea.disabled
+      || textarea.selectionStart !== textarea.selectionEnd) return { applied: false };
+    var analyzeOpts = Object.assign({}, opts || {});
+    delete analyzeOpts.caret;
+    var caret = textarea.selectionStart;
+    var text = textarea.value;
+    if (rangeCursor(this.excludedRanges(text, analyzeOpts))(caret)) return { applied: false };
+    var dicts = this.spellDictsFor(analyzeOpts);
+    var issue = this.nearestMisspellingBehind(text, caret, analyzeOpts);
+    if (!issue) return { applied: false };
+    var span = null;
+    if (issue.regionFix) {
+      if (issue.regionFix.automatic) span = issue.regionFix;
+    } else {
+      var correction = this._pickCorrection(issue.value, dicts);
+      if (correction) span = { start: issue.start, end: issue.end, to: correction };
+    }
+    if (!span) return { applied: false, issue: issue };
+    var applied = applyEdits(textarea, [span]);
+    return { applied: applied, from: text.slice(span.start, span.end), to: span.to, offset: span.start };
+  };
+
+  // Plans all safe fixes from one analysis pass so exclusions, ignored words,
+  // and per-checker settings match highlights identically.
+  Checker.prototype.localFix = function (text, opts) {
+    var analyzeOpts = Object.assign({}, opts || {});
+    delete analyzeOpts.caret;
+    var checkers = this.resolveCheckers(analyzeOpts);
+    var rules = rulesFromCheckers(checkers);
+    var dicts = this.spellDictsOf(checkers);
+    var issues = this.analyze(text, analyzeOpts);
+    var excludedList = this.excludedRanges(text, analyzeOpts);
+    var starts = rules.sentenceCapitalization
+      ? this._strictSentenceStarts(text, this._capsObservationsWithRanges(text, excludedList, dicts), excludedList)
+      : new Set();
+    var edits = [];
+    var wordChanges = [];
+    var spaceRuns = 0;
+
+    issues.forEach(function (issue) {
+      var edit = null;
+      if (issue.kind === "word" && issue.classification === "misspelled") {
+        if (issue.regionFix) {
+          if (issue.regionFix.automatic) edit = issue.regionFix;
+        } else {
+          var correction = this._pickCorrection(issue.value, dicts);
+          if (correction) edit = { start: issue.start, end: issue.end, to: correction };
+        }
+      } else if (issue.kind === "capitalization") {
+        edit = { start: issue.start, end: issue.end, to: issue.value.charAt(0).toUpperCase() + issue.value.slice(1) };
+      } else if (issue.kind === "doublespace") {
+        edit = { start: issue.start, end: issue.end, to: issue.collapseTo, spacing: true };
+      }
+      if (edit && starts.has(edit.start) && !edit.spacing) {
+        edit = Object.assign({}, edit, { to: edit.to.charAt(0).toUpperCase() + edit.to.slice(1) });
+      }
+      if (edit) edits.push(edit);
+    }, this);
+
+    var plan = planEdits(text, edits);
+    plan.edits.forEach(function (edit) {
+      if (edit.spacing) spaceRuns++;
+      else wordChanges.push({ from: text.slice(edit.start, edit.end), to: edit.to, offset: edit.start });
+    });
+    return { text: plan.text, wordChanges: wordChanges, spaceRuns: spaceRuns, edits: plan.edits };
+  };
+
+  Checker.prototype.applyFixes = function (textarea, opts) {
+    var fix = this.localFix(textarea.value, opts);
+    fix.applied = applyEdits(textarea, fix.edits);
+    return fix;
+  };
+
+  // Re-analyzes at click time and replaces complete, still-active issue spans.
+  Checker.prototype.applyWordReplacement = function (textarea, word, replacement, opts) {
+    var analyzeOpts = Object.assign({}, opts || {});
+    delete analyzeOpts.caret;
+    var edits = this.analyze(textarea.value, analyzeOpts).filter(function (issue) {
+      return (issue.kind === "word" || issue.kind === "culture") && issue.value === word;
+    }).map(function (issue) {
+      return { start: issue.start, end: issue.end, to: replacement };
+    });
+    return applyEdits(textarea, edits);
+  };
+
+  // ===== 04-repetition.js =====
+
+  // ---------- repetition detectors, concordance, and repetition report ----------
+
   // Finds every exact repeated multi-word sequence without a phrase list.
-  // Candidate starts within echoWindowWords are compared, extended to their
-  // maximal identical sequence, and collapsed so nested subphrases do not
-  // produce duplicate rows. Phrase spans never cross punctuation, exclusion
-  // zones, misspellings, or other active issues. More specific phrase echoes
-  // claim their component words so the panel does not also report a weaker
-  // single-word echo for the same occurrences.
+  // Candidate starts within echoWindowWords are extended to their maximal
+  // identical sequence and collapsed so nested subphrases do not duplicate rows.
   Checker.prototype.addPhraseRepetitionIssues = function (text, words, excludedList, issues, echoWindowWords) {
     var covered = new Set();
     if (words.length < 4) return covered;
@@ -1028,9 +1663,6 @@ var McPhee = (function () {
         && !this.customWords.has(norm) && !this.extraWords.has(norm);
     }
 
-    // A phrase can contain whitespace but not punctuation or an excluded
-    // range. Segment numbers make that boundary check constant-time during
-    // candidate extension.
     var segments = new Array(words.length);
     var segment = 0;
     var rangeIndex = 0;
@@ -1054,9 +1686,6 @@ var McPhee = (function () {
       for (var j = i + 2; j < words.length && j - i <= echoWindowWords; j++) {
         if (!valid[j] || norms[i] !== norms[j]) continue;
 
-        // A matching token immediately to the left means this pair belongs
-        // to a longer phrase beginning there; only its leftmost start should
-        // create a candidate.
         if (i > 0 && j > 0
           && valid[i - 1] && valid[j - 1]
           && segments[i - 1] === segments[i]
@@ -1066,7 +1695,7 @@ var McPhee = (function () {
         }
 
         var length = 0;
-        var maxLength = j - i; // repeated occurrences must not overlap
+        var maxLength = j - i;
         while (length < maxLength
           && i + length < words.length && j + length < words.length
           && valid[i + length] && valid[j + length]
@@ -1089,12 +1718,30 @@ var McPhee = (function () {
       }
     }
 
-    var occupiedByOtherIssues = issues.map(function (issue) {
-      return [issue.start, issue.end];
-    });
-    function overlapsRanges(start, end, ranges) {
-      for (var r = 0; r < ranges.length; r++) {
-        if (ranges[r][0] < end && ranges[r][1] > start) return true;
+    // Sorted merged occupied spans enable O(log m) binary search instead of an
+    // O(m) linear scan for every candidate occurrence.
+    var occupied = [];
+    if (issues.length) {
+      var rawOcc = issues
+        .map(function (issue) { return [issue.start, issue.end]; })
+        .sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+      rawOcc.forEach(function (r) {
+        var last = occupied[occupied.length - 1];
+        if (last && r[0] <= last[1]) {
+          if (r[1] > last[1]) last[1] = r[1];
+        } else {
+          occupied.push(r);
+        }
+      });
+    }
+
+    function overlapsOccupied(start, end) {
+      var lo = 0, hi = occupied.length - 1;
+      while (lo <= hi) {
+        var mid = (lo + hi) >> 1;
+        if (occupied[mid][1] <= start) lo = mid + 1;
+        else if (occupied[mid][0] >= end) hi = mid - 1;
+        else return true;
       }
       return false;
     }
@@ -1109,7 +1756,7 @@ var McPhee = (function () {
         if (index < lastEndIndex) return;
         var start = words[index].start;
         var end = words[endIndex].end;
-        if (overlapsRanges(start, end, occupiedByOtherIssues)) return;
+        if (overlapsOccupied(start, end)) return;
         usable.push(index);
         lastEndIndex = index + entry.wordCount;
       });
@@ -1120,9 +1767,6 @@ var McPhee = (function () {
       }
     });
 
-    // Prefer the candidate that explains the most repeated text. This keeps
-    // a longer repeated phrase instead of every nested bigram, while a
-    // shorter phrase wins when it genuinely occurs in more places.
     groups.sort(function (a, b) {
       return b.coverage - a.coverage
         || b.indexes.length - a.indexes.length
@@ -1149,8 +1793,6 @@ var McPhee = (function () {
         for (var k = index; k < index + entry.wordCount; k++) covered.add(k);
       });
 
-      // Dismissing a phrase also suppresses the weaker component-word echoes
-      // that the phrase had superseded.
       if (self.ignoredRepeats.has(entry.key)) return;
       available.forEach(function (index) {
         var endIndex = index + entry.wordCount - 1;
@@ -1169,17 +1811,6 @@ var McPhee = (function () {
     return covered;
   };
 
-  // The word-level McPhee detectors. Both work on the words the dictionary
-  // accepts (misspellings are someone else's problem) minus function words,
-  // dictionary/jargon words, and session-dismissed words.
-  //   echo:          keep the last position of each normal form; a
-  //                  reappearance within echoWindowWords words flags BOTH
-  //                  occurrences. Words more common than echoCommonRank are
-  //                  exempt when a frequency list is loaded.
-  //   obscureRepeat: count plural-folded occurrences of words rarer than
-  //                  obscureRank; 2+ uses flag every occurrence not already
-  //                  flagged as an echo. Needs the frequency list — without
-  //                  it there is no notion of "obscure".
   Checker.prototype.addRepetitionIssues = function (words, rules, issues, phraseCovered, params) {
     var norms = new Array(words.length);
     for (var i = 0; i < words.length; i++) {
@@ -1193,7 +1824,7 @@ var McPhee = (function () {
     }
     var echoFlagged = new Set();
     if (rules.echo) {
-      var lastSeen = new Map(); // plural-folded key -> last word index
+      var lastSeen = new Map();
       for (i = 0; i < words.length; i++) {
         var norm = norms[i];
         if (!norm) continue;
@@ -1214,7 +1845,7 @@ var McPhee = (function () {
       }
     }
     if (rules.obscureRepeat && this.freqRank) {
-      var occurrences = new Map(); // plural-folded key -> word indexes
+      var occurrences = new Map();
       for (i = 0; i < words.length; i++) {
         var n2 = norms[i];
         if (!n2 || echoFlagged.has(i)) continue;
@@ -1232,11 +1863,6 @@ var McPhee = (function () {
     }
   };
 
-  // Kedit's All command: every occurrence of one chosen word (case,
-  // possessive, and plural folded) with the word-distances between
-  // successive occurrences. No thresholds, no judgment — that's the
-  // author's. Returns { word, key, count, totalWords, occurrences:
-  // [{ value, start, end, wordIndex }], gaps }.
   Checker.prototype.concordance = function (text, word) {
     var target = pluralKey(normWord(String(word)));
     var occurrences = [];
@@ -1245,7 +1871,7 @@ var McPhee = (function () {
     WORD_RE.lastIndex = 0;
     var m;
     while ((m = WORD_RE.exec(text)) !== null) {
-      if (excluded(m.index)) continue;
+      if (excluded(m.index, m.index + m[0].length)) continue;
       if (pluralKey(normWord(m[0])) === target) {
         occurrences.push({ value: m[0], start: m.index, end: m.index + m[0].length, wordIndex: total });
       }
@@ -1258,15 +1884,6 @@ var McPhee = (function () {
     return { word: String(word), key: target, count: occurrences.length, totalWords: total, occurrences: occurrences, gaps: gaps };
   };
 
-  // The automatic All: every repeated word ranked by how suspicious its
-  // repetition is. A word used k times in an N-word text has an expected
-  // gap of N/k if evenly spread; score = expectedGap / closest actual gap,
-  // so two "however" five words apart in a long text scores high while
-  // "the" never surfaces (its expected gap is already tiny). Rare words
-  // (rank >= obscureRank, or unranked) sort above everything — one
-  // appearance per piece is the rule, distance irrelevant. Personal
-  // dictionary, extraWords, and session-dismissed words are excluded, as in
-  // the detectors. opts: { minLength: 3, limit: 25 }.
   Checker.prototype.repetitionReport = function (text, opts) {
     opts = opts || {};
     var minLength = opts.minLength || 3;
@@ -1277,7 +1894,7 @@ var McPhee = (function () {
     WORD_RE.lastIndex = 0;
     var m;
     while ((m = WORD_RE.exec(text)) !== null) {
-      if (excluded(m.index)) continue;
+      if (excluded(m.index, m.index + m[0].length)) continue;
       var norm = normWord(m[0]);
       if (norm.length >= minLength && !this.customWords.has(norm) && !this.extraWords.has(norm)) {
         var key = pluralKey(norm);
@@ -1316,48 +1933,102 @@ var McPhee = (function () {
     return { totalWords: total, rows: rows.slice(0, limit) };
   };
 
-  // ---------- caps style analysis ----------
+  // ===== 05-caps.js =====
 
-  // How a sentence-start word reads for caps purposes: "upper", "lower", or
-  // "neutral" when no style should change it — the pronoun I, acronyms and
-  // mixed-case words (NASA, McPhee, iPhone), and proper nouns (culture list,
-  // or a lowercase form the dictionary rejects: Jupiter, Helbro).
-  Checker.prototype.capsStartCase = function (word) {
+  // ---------- caps style and shared sentence-boundary analysis ----------
+
+  function capsStyle(id) {
+    for (var i = 0; i < CAPS_STYLES.length; i++) {
+      if (CAPS_STYLES[i].id === id) return CAPS_STYLES[i];
+    }
+    throw new Error("McPhee: unknown caps style '" + id + "'");
+  }
+
+  function abbreviationBefore(line, dotIndex) {
+    var sliceStart = Math.max(0, dotIndex - 32);
+    var m = /[A-Za-z.]+$/.exec(line.slice(sliceStart, dotIndex));
+    if (!m) return false;
+    if (/^[A-HJ-Z]$/.test(m[0])) return true;
+    if (m[0].indexOf(".") !== -1) return true;
+    return NON_TERMINAL_ABBREVIATIONS.has(m[0].toLowerCase());
+  }
+
+  function capsStartTo(word, startCase) {
+    var first = word.charAt(0);
+    return (startCase === "upper" ? first.toUpperCase() : first.toLowerCase()) + word.slice(1);
+  }
+
+  function capsChangesFrom(text, obs, style) {
+    var changes = [];
+    obs.starts.forEach(function (s) {
+      if (s.startCase === "neutral" || s.startCase === style.startCase) return;
+      changes.push({ kind: "start", start: s.start, end: s.end, from: s.value, to: capsStartTo(s.value, style.startCase) });
+    });
+    if (style.sentenceGap !== null) {
+      obs.gaps.forEach(function (g) {
+        var from = text.slice(g.start, g.end);
+        if (from === style.sentenceGap) return;
+        changes.push({ kind: "gap", start: g.start, end: g.end, from: from, to: style.sentenceGap });
+      });
+    }
+    changes.sort(function (a, b) { return a.start - b.start; });
+    return changes;
+  }
+
+  function applyCapsChanges(text, changes) {
+    var sorted = changes.slice().sort(function (a, b) { return b.start - a.start; });
+    var out = text;
+    var floor = Infinity;
+    sorted.forEach(function (c) {
+      var actual = text.slice(c.start, c.end);
+      if (actual !== c.from) {
+        throw new Error("McPhee: caps change at " + c.start + " expects " + JSON.stringify(c.from)
+          + " but the text has " + JSON.stringify(actual));
+      }
+      if (c.end > floor) throw new Error("McPhee: overlapping caps changes at " + c.start);
+      out = out.slice(0, c.start) + c.to + out.slice(c.end);
+      floor = c.start;
+    });
+    return out;
+  }
+
+  Checker.prototype._capsStartCase = function (word, dicts) {
     var first = word.charAt(0);
     if (/[A-Z]/.test(word.slice(1))) return "neutral";
     if (first === first.toLowerCase()) return "lower";
     if (/^I(?:['\u2019](?:m|ve|d|ll))?$/.test(word)) return "neutral";
-    var lower = word.toLowerCase();
+    var lower = spellingKey(word);
     if (cultureExpected(lower) || this.cultureWords.has(lower)) return "neutral";
-    if (this.classify(lower) !== "ok") return "neutral";
+    if (this._classify(lower, dicts) !== "ok") return "neutral";
     return "upper";
   };
 
-  // Every sentence start and every sentence gap in the text.
-  //   starts: { start, end, value, startCase } — the first word of each
-  //           line (after indentation, list/quote markers, and opening
-  //           quotes), and the first word after . ! ? plus spaces.
-  //   gaps:   { start, end, width } — the space run after a sentence end,
-  //           on the same line and followed by more text.
-  // Ellipses and abbreviations are not sentence ends; code-indented lines
-  // (tab or 4+ spaces) and exclusion zones contribute nothing.
-  Checker.prototype.capsObservations = function (text, opts) {
+  Checker.prototype.capsStartCase = function (word, opts) {
+    return this._capsStartCase(word, this._dictsFor(opts));
+  };
+
+  Checker.prototype._capsObservationsWithRanges = function (text, ranges, dicts) {
     var self = this;
-    var ranges = this.excludedRanges(text, opts);
-    function touchesExcluded(start, end) {
-      for (var i = 0; i < ranges.length; i++) {
-        if (start < ranges[i][1] && end > ranges[i][0]) return true;
-      }
-      return false;
-    }
+    var cursor = rangeCursor(ranges);
     var starts = [];
     var gaps = [];
-    function addStart(pos, lineEnd) {
+    var lineStarts = [];
+
+    function addStart(pos, lineEnd, fromLineStart) {
       while (pos < lineEnd && CAPS_OPENERS.indexOf(text.charAt(pos)) !== -1) pos++;
-      var m = CAPS_WORD_RE.exec(text.slice(pos, lineEnd));
-      if (!m || touchesExcluded(pos, pos + m[0].length)) return;
-      starts.push({ start: pos, end: pos + m[0].length, value: m[0], startCase: self.capsStartCase(m[0]) });
+      var m = CAPS_WORD_RE.exec(text.slice(pos, Math.min(lineEnd, pos + 64)));
+      if (!m || cursor(pos, pos + m[0].length)) return;
+      var entry = {
+        start: pos,
+        end: pos + m[0].length,
+        value: m[0],
+        startCase: self._capsStartCase(m[0], dicts),
+        fromLineStart: !!fromLineStart,
+      };
+      starts.push(entry);
+      if (fromLineStart) lineStarts.push(entry);
     }
+
     var lineStart = 0;
     while (lineStart <= text.length) {
       var nl = text.indexOf("\n", lineStart);
@@ -1365,7 +2036,7 @@ var McPhee = (function () {
       var line = text.slice(lineStart, lineEnd);
       if (line.trim() && !/^(?:\t| {4})/.test(line)) {
         var prefixLength = CAPS_LINE_PREFIX_RE.exec(line)[0].length;
-        addStart(lineStart + prefixLength, lineEnd);
+        addStart(lineStart + prefixLength, lineEnd, true);
         CAPS_GAP_RE.lastIndex = prefixLength;
         var g;
         while ((g = CAPS_GAP_RE.exec(line)) !== null) {
@@ -1374,9 +2045,9 @@ var McPhee = (function () {
           var gapEnd = gapStart + g[3].length;
           if (gapEnd === lineEnd) continue;
           if (g[1] === "." && abbreviationBefore(line, g.index)) continue;
-          if (touchesExcluded(lineStart + g.index, gapEnd)) continue;
+          if (cursor(lineStart + g.index, gapEnd)) continue;
           gaps.push({ start: gapStart, end: gapEnd, width: gapEnd - gapStart });
-          addStart(gapEnd, lineEnd);
+          addStart(gapEnd, lineEnd, false);
         }
       }
       if (nl === -1) break;
@@ -1385,17 +2056,52 @@ var McPhee = (function () {
     return { starts: starts, gaps: gaps };
   };
 
-  // Characterizes the whole text's caps style.
-  //   starts      { upper, lower, neutral } sentence-start counts
-  //   gaps        { one, two, more } sentence-gap counts (more = 3+ spaces)
-  //   startCase   "upper" | "lower" | "mixed" | null (no deciding starts)
-  //   gapWidth    "one" | "two" | "more" | "mixed" | null (no gaps)
-  //   consistent  true when neither starts nor gaps are mixed
-  //   styles      per style: { id, label, relevant, changes, matchPercent }
-  //               — relevant is the number of starts/gaps the style has a
-  //               rule for; matchPercent (floored, so 100 means no change
-  //               needed; null with nothing relevant) is the share that
-  //               already conforms.
+  // Derives strict-mode sentence starts from the shared caps observation pass
+  // so abbreviations (Dr., e.g., J.) and ellipses are never falsely flagged.
+  // A wrapped continuation line without a preceding blank line or sentence end
+  // is not treated as a strict sentence start; paragraph starts (start of text,
+  // after a blank line, or after sentence-ending punctuation on the prior line) are.
+  Checker.prototype._strictSentenceStarts = function (text, obs, excludedRanges) {
+    var offsets = new Set();
+    var cursor = rangeCursor(excludedRanges || []);
+    obs.starts.forEach(function (s) {
+      if (!/^[a-z]/.test(s.value)) return;
+      if (!s.fromLineStart) {
+        offsets.add(s.start);
+        return;
+      }
+      var lineStart = text.lastIndexOf("\n", s.start - 1) + 1;
+      if (lineStart === 0) {
+        offsets.add(s.start);
+        return;
+      }
+      var prevLineEnd = lineStart - 1;
+      var prevLineStart = text.lastIndexOf("\n", prevLineEnd - 1) + 1;
+      var prevLine = text.slice(prevLineStart, prevLineEnd).replace(/[ \t\r]+$/, "");
+      if (!prevLine) {
+        offsets.add(s.start);
+        return;
+      }
+      var k = prevLine.length - 1;
+      while (k >= 0 && TRAILING_CLOSERS.indexOf(prevLine.charAt(k)) !== -1) k--;
+      if (k >= 0 && SENTENCE_ENDS.indexOf(prevLine.charAt(k)) !== -1) {
+        if (!(prevLine.charAt(k) === "." && abbreviationBefore(prevLine, k))
+          && !cursor(prevLineStart + k, prevLineStart + k + 1)) {
+          offsets.add(s.start);
+        }
+      }
+    });
+    return offsets;
+  };
+
+  Checker.prototype.capsObservations = function (text, opts) {
+    return this._capsObservationsWithRanges(
+      text,
+      this.excludedRanges(text, opts),
+      this._dictsFor(opts)
+    );
+  };
+
   Checker.prototype.capsReport = function (text, opts) {
     var obs = this.capsObservations(text, opts);
     var starts = { upper: 0, lower: 0, neutral: 0 };
@@ -1438,12 +2144,7 @@ var McPhee = (function () {
     return { text: applyCapsChanges(text, changes), changes: changes };
   };
 
-  // Issues for the caps rule: the sentence starts and one/two-space gaps
-  // that depart from the text's own majority. A tie has no majority and
-  // marks nothing; 3+ space gaps belong to the doublespace rule. Each issue
-  // carries capsKind ("start" | "gap") and expected (the majority form).
-  Checker.prototype.capsDepartures = function (text, opts) {
-    var obs = this.capsObservations(text, opts);
+  Checker.prototype._capsDeparturesFrom = function (text, obs) {
     var issues = [];
     var upper = 0, lower = 0;
     obs.starts.forEach(function (s) {
@@ -1454,8 +2155,10 @@ var McPhee = (function () {
       var majority = upper > lower ? "upper" : "lower";
       obs.starts.forEach(function (s) {
         if (s.startCase === "neutral" || s.startCase === majority) return;
-        issues.push({ kind: "caps", capsKind: "start", value: s.value, start: s.start, end: s.end,
-          classification: "caps", expected: capsStartTo(s.value, majority) });
+        issues.push({
+          kind: "caps", capsKind: "start", value: s.value, start: s.start, end: s.end,
+          classification: "caps", expected: capsStartTo(s.value, majority),
+        });
       });
     }
     var one = 0, two = 0;
@@ -1467,254 +2170,27 @@ var McPhee = (function () {
       var gap = one > two ? " " : "  ";
       obs.gaps.forEach(function (g) {
         if (g.width > 2 || g.width === gap.length) return;
-        issues.push({ kind: "caps", capsKind: "gap", value: text.slice(g.start, g.end), start: g.start, end: g.end,
-          classification: "caps", expected: gap });
+        issues.push({
+          kind: "caps", capsKind: "gap", value: text.slice(g.start, g.end), start: g.start, end: g.end,
+          classification: "caps", expected: gap,
+        });
       });
     }
     issues.sort(function (a, b) { return a.start - b.start; });
     return issues;
   };
 
-  // Picks a correction for a misspelled word, or null when nothing is safe to
-  // apply. Precision over recall — a wrong "fix" is worse than a highlight:
-  //   1. the common-typos map wins outright (typo-js ranks these badly);
-  //   2. otherwise take typo-js suggestions within edit distance 2 and keep
-  //      the minimum-distance ones (transposition counts as 1 edit);
-  //   3. a distance tie prefers a UNIQUE adjacent-transposition candidate
-  //      (recieve→receive beats relieve; wierd→weird beats wield), then a
-  //      strictly longer shared prefix+suffix; anything still ambiguous is
-  //      left alone and stays highlighted rather than guessed.
-  Checker.prototype.pickCorrection = function (word) {
-    var mapped = this.autofixMap[word.toLowerCase()];
-    if (mapped) return mapped;
-    var suggestions = this.suggest(word, 8) || [];
-    var lower = word.toLowerCase();
-    var bestDistance = 3;
-    for (var i = 0; i < suggestions.length; i++) {
-      bestDistance = Math.min(bestDistance, editDistance(lower, suggestions[i].toLowerCase()));
-    }
-    if (bestDistance >= 3) return null;
-    var candidates = suggestions.filter(function (s) { return editDistance(lower, s.toLowerCase()) === bestDistance; });
-    if (candidates.length === 1) return candidates[0];
-    var transpositions = candidates.filter(function (s) { return isAdjacentTransposition(lower, s.toLowerCase()); });
-    if (transpositions.length === 1) return transpositions[0];
-    candidates.sort(function (a, b) {
-      return sharedPrefixSuffixLength(lower, b.toLowerCase()) - sharedPrefixSuffixLength(lower, a.toLowerCase());
-    });
-    var top = sharedPrefixSuffixLength(lower, candidates[0].toLowerCase());
-    var second = sharedPrefixSuffixLength(lower, candidates[1].toLowerCase());
-    return top > second ? candidates[0] : null;
+  Checker.prototype.capsDepartures = function (text, opts) {
+    return this._capsDeparturesFrom(text, this.capsObservations(text, opts));
   };
 
-  // True when `word` is a real token for region-rewrites: in the dictionary
-  // as written, or its lowercase form is. Single letters count (classify
-  // already returns "ok" for length 1), so "i" can participate.
-  Checker.prototype.tokenOk = function (word) {
-    if (!word) return false;
-    if (this.classify(word) === "ok") return true;
-    var lower = word.toLowerCase();
-    return lower !== word && this.classify(lower) === "ok";
-  };
-
-  // Standalone "i" in a region rewrite is the pronoun — emit "I".
-  function polishPronounI(phrase) {
-    return phrase.replace(/(^|\s)i(?=\s|$)/g, function (_, p) { return p + "I"; });
-  }
-
-  // Unique distance-1 rewrite of (previous word + single space + misspelling):
-  // join into one dictionary word, or every way to place a single space in
-  // the concatenation that yields two dictionary words. "i fi" → "if I"
-  // (space/letter transposition, then the pronoun capital). Null when there
-  // is not exactly one such candidate — then the single-word guess stands.
-  Checker.prototype.pickRegionFix = function (prev, miss) {
-    var original = prev + " " + miss;
-    var concat = prev + miss;
-    var originalLower = original.toLowerCase();
-    var found = [];
-    var seen = new Set();
-    var self = this;
-    function consider(candidate) {
-      var key = candidate.toLowerCase();
-      if (key === originalLower || seen.has(key)) return;
-      if (editDistance(originalLower, key) > 1) return;
-      seen.add(key);
-      found.push(candidate);
-    }
-    if (self.tokenOk(concat)) consider(concat);
-    for (var i = 1; i < concat.length; i++) {
-      var a = concat.slice(0, i), b = concat.slice(i);
-      if (self.tokenOk(a) && self.tokenOk(b)) consider(a + " " + b);
-    }
-    if (found.length !== 1) return null;
-    return polishPronounI(found[0]);
-  };
-
-  // A misspelling one single space after a previous token may be a local
-  // slip ("fi" after "i"), not a lone-word typo. Attach regionFix on those
-  // issues so Control-tap, localFix, and the panel rewrite the pair.
-  Checker.prototype.attachRegionFixes = function (text, words, issues) {
-    var byStart = new Map();
-    for (var i = 0; i < issues.length; i++) {
-      if (issues[i].kind === "word" && issues[i].classification === "misspelled") {
-        byStart.set(issues[i].start, issues[i]);
-      }
-    }
-    for (i = 1; i < words.length; i++) {
-      var cur = words[i], prev = words[i - 1];
-      if (cur.cls !== "misspelled") continue;
-      if (cur.start !== prev.end + 1 || text.charAt(prev.end) !== " ") continue;
-      var to = this.pickRegionFix(prev.value, cur.value);
-      if (!to) continue;
-      var issue = byStart.get(cur.start);
-      if (issue) issue.regionFix = { start: prev.start, end: cur.end, to: to };
-    }
-  };
-
-  // Naive best guess for the Control-tap fixer: prefer pickCorrection's
-  // confident choice, otherwise the top Hunspell suggestion. A wrong guess
-  // is meant to be undone with Ctrl+Z; the gesture is deliberately willing
-  // to try.
-  Checker.prototype.guessCorrection = function (word) {
-    var confident = this.pickCorrection(word);
-    if (confident) return confident;
-    var suggestions = this.suggest(word, 1) || [];
-    return suggestions.length ? suggestions[0] : null;
-  };
-
-  // Nearest misspelled word at or before `caret` (searching backward only).
-  Checker.prototype.nearestMisspellingBehind = function (text, caret, opts) {
-    var issues = this.analyze(text, opts);
-    var best = null;
-    for (var i = 0; i < issues.length; i++) {
-      var issue = issues[i];
-      if (issue.kind !== "word" || issue.classification !== "misspelled") continue;
-      if (issue.start > caret) continue;
-      if (!best || issue.start > best.start) best = issue;
-    }
-    return best;
-  };
-
-  // Replace the nearest misspelling behind the caret. A misspelling that
-  // is a local slip with the previous word (i fi → if I) rewrites that
-  // pair; otherwise guessCorrection rewrites the word alone. Undo-preserving
-  // so Ctrl+Z reverts just that change. Words with no usable guess are
-  // skipped and the search continues backward.
-  Checker.prototype.applyNearestBackwardFix = function (textarea, opts) {
-    var analyzeOpts = Object.assign({}, opts || {});
-    delete analyzeOpts.caret;
-    var caret = textarea.selectionStart;
-    var text = textarea.value;
-    var issue = this.nearestMisspellingBehind(text, caret, analyzeOpts);
-    while (issue) {
-      var span = issue.regionFix
-        ? issue.regionFix
-        : (function () {
-            var guess = this.guessCorrection(issue.value);
-            return guess && guess !== issue.value
-              ? { start: issue.start, end: issue.end, to: guess }
-              : null;
-          }).call(this);
-      if (span) {
-        replaceRange(textarea, span.start, span.end, span.to);
-        var newCaret;
-        if (caret <= span.start) newCaret = caret;
-        else if (caret >= span.end) newCaret = caret + (span.to.length - (span.end - span.start));
-        else newCaret = span.start + span.to.length;
-        textarea.setSelectionRange(newCaret, newCaret);
-        return {
-          applied: true,
-          from: text.slice(span.start, span.end),
-          to: span.to,
-          offset: span.start,
-        };
-      }
-      if (issue.start <= 0) break;
-      issue = this.nearestMisspellingBehind(text, issue.start - 1, analyzeOpts);
-    }
-    return { applied: false };
-  };
-
-  // One-click local fix: collapse every illegitimate extra-space run
-  // (sentence separators back to two spaces, everything else to one;
-  // legitimate sentence double-spaces and indentation untouched), rewrite
-  // local-region slips (i fi → if I) then remaining pink words with
-  // pickCorrection, and — when the sentenceCapitalization rule is on —
-  // capitalize lowercase dictionary words that start a sentence. Ambiguous
-  // words, words with no usable suggestion, and blue (unknown) words are left
-  // alone; missing terminal punctuation is never auto-fixed (. vs ? vs ! is a
-  // guess). Returns the new text plus an exact change list so the caller can
-  // report and undo.
-  Checker.prototype.localFix = function (text, opts) {
-    var rules = this.resolveRules(opts);
-    var wordChanges = [];
-    var self = this;
-    var working = text;
-    if (rules.misspelled) {
-      var regionFixes = this.analyze(text, opts)
-        .filter(function (i) { return i.regionFix; })
-        .map(function (i) { return i.regionFix; })
-        .sort(function (a, b) { return b.start - a.start; });
-      regionFixes.forEach(function (r) {
-        wordChanges.push({ from: text.slice(r.start, r.end), to: r.to, offset: r.start });
-        working = working.slice(0, r.start) + r.to + working.slice(r.end);
-      });
-    }
-    var starts = rules.sentenceCapitalization ? sentenceStartOffsets(working) : null;
-    var excludedWords = rangeCursor(this.excludedRanges(working, opts));
-    var fixedWords = working.replace(WORD_RE, function (word, offset) {
-      if (excludedWords(offset) || excludedWords(offset + word.length - 1)) return word;
-      var cls = self.classify(word);
-      if (cls === "misspelled" && rules.misspelled) {
-        var correction = self.pickCorrection(word);
-        if (correction) {
-          wordChanges.push({ from: word, to: correction, offset: offset });
-          return correction;
-        }
-        return word;
-      }
-      if (starts && starts.has(offset) && cls === "ok") {
-        var capitalized = word.charAt(0).toUpperCase() + word.slice(1);
-        wordChanges.push({ from: word, to: capitalized, offset: offset });
-        return capitalized;
-      }
-      return word;
-    });
-    var spaceRuns = 0;
-    var excludedSpaces = rangeCursor(this.excludedRanges(fixedWords, opts));
-    var fixed = rules.doublespace
-      ? fixedWords.replace(/ {2,}/g, function (run, offset) {
-          if (excludedSpaces(offset) || excludedSpaces(offset + run.length - 1)) return run;
-          var v = classifySpaceRun(fixedWords, offset, run.length);
-          if (!v) return run;
-          spaceRuns++;
-          return v.collapseTo;
-        })
-      : fixedWords;
-    return { text: fixed, wordChanges: wordChanges, spaceRuns: spaceRuns };
-  };
-
-  // localFix applied straight to a textarea through the undo-preserving
-  // editing pipeline (one undo step). Returns the localFix result with an
-  // extra `applied` flag.
-  Checker.prototype.applyFixes = function (textarea, opts) {
-    var fix = this.localFix(textarea.value, opts);
-    fix.applied = fix.text !== textarea.value;
-    if (fix.applied) {
-      var caret = caretAfterRewrite(textarea.value, fix.text, textarea.selectionStart);
-      replaceRange(textarea, 0, textarea.value.length, fix.text);
-      textarea.setSelectionRange(caret, caret);
-    }
-    return fix;
-  };
+  // ===== 06-overlay.js =====
 
   // ---------- overlay rendering ----------
 
   var MIRRORED_STYLES = [
     "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing",
     "lineHeight", "textTransform", "wordSpacing", "textIndent",
-    // Wrapping behavior is mirrored from the live textarea rather than
-    // trusted to the stylesheet defaults, so site CSS that restyles
-    // textareas (word-break, tab-size, RTL) can't desynchronize the wrap.
     "whiteSpace", "overflowWrap", "wordBreak", "tabSize", "direction",
     "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
     "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
@@ -1723,9 +2199,6 @@ var McPhee = (function () {
 
   Checker.prototype.renderHtml = function (text, opts) {
     var issues = this.analyze(text, opts);
-    // Repetition analysis suppresses weaker overlapping candidates; the only
-    // remaining overlap can be a tail punctuation issue. Keep the
-    // earlier-starting issue and drop the overlapper.
     issues.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
     var out = [];
     var last = 0;
@@ -1734,8 +2207,6 @@ var McPhee = (function () {
       if (issue.start < last) continue;
       out.push(escapeHtml(text.slice(last, issue.start)));
       if (issue.kind === "doublespace") {
-        // The whole illegitimate run is one joined rectangle — no internal
-        // divisions.
         out.push('<mark class="mcphee-mark-doublespace" data-start="' + issue.start + '">'
           + text.slice(issue.start, issue.end) + "</mark>");
       } else {
@@ -1746,14 +2217,12 @@ var McPhee = (function () {
       last = issue.end;
     }
     out.push(escapeHtml(text.slice(last)));
-    // A trailing newline needs a visible line for scroll-height parity.
     out.push("\n");
     return out.join("");
   };
 
   // Wraps the textarea in a positioning host and slides a mirrored backdrop
-  // underneath it. The textarea keeps focus/selection/native behavior; only
-  // its background becomes transparent so the marks show through.
+  // underneath it. Native typing, selection, and undo stay untouched.
   Checker.prototype.attach = function (textarea, opts) {
     var self = this;
     var renderOpts = Object.assign({}, opts || {});
@@ -1765,26 +2234,15 @@ var McPhee = (function () {
     backdrop.className = "mcphee-backdrop";
     backdrop.setAttribute("aria-hidden", "true");
 
-    // Styles are re-mirrored on every forced refresh, not just at attach:
-    // late-loading fonts, theme switches, or zoom changes after attach would
-    // otherwise leave the backdrop wrapping text differently than the
-    // textarea, drifting every mark.
     function mirrorStyles() {
-      // The textarea is made transparent so marks show through; reading its
-      // background while that class is on would copy 'transparent' onto the
-      // backdrop and the spell area would vanish. Drop the class for the
-      // read, then put it back.
-      // Measure typography while the integration class is present: host
-      // styles may target that class, including late font changes.
+      // Measure typography while .mcphee-textarea is present so host rules
+      // targeting that class apply, then drop it briefly to read the real
+      // backgroundColor instead of transparent.
       MIRRORED_STYLES.forEach(function (prop) {
         backdrop.style[prop] = computed[prop];
       });
       var wasTransparent = textarea.classList.contains("mcphee-textarea");
       if (wasTransparent) textarea.classList.remove("mcphee-textarea");
-      // Always border-box, never mirrored: syncGeometry sets the OUTER box
-      // (clientWidth + borders). Mirroring a content-box textarea would add
-      // the mirrored padding/borders on top of that, wrapping the backdrop
-      // ~18px wider than the textarea and drifting every mark leftward.
       backdrop.style.boxSizing = "border-box";
       backdrop.style.background = computed.backgroundColor;
       if (wasTransparent) textarea.classList.add("mcphee-textarea");
@@ -1795,7 +2253,6 @@ var McPhee = (function () {
     host.appendChild(textarea);
     mirrorStyles();
     textarea.classList.add("mcphee-textarea");
-    // McPhee's marks replace the browser's red squiggles.
     textarea.spellcheck = false;
 
     var lastRendered = null;
@@ -1807,28 +2264,8 @@ var McPhee = (function () {
       return span ? span.start + ":" + span.end : "";
     }
 
-    // The backdrop must mirror the textarea's CLIENT box (plus borders), not
-    // its offset box: a vertical scrollbar shrinks the client width and would
-    // otherwise skew where lines wrap.
-    //
-    // The client box must be measured at FULL PRECISION. The textarea wraps
-    // its text against its true fractional width (width:100% of anything is
-    // rarely a whole pixel), but clientWidth reports that width rounded to
-    // the nearest integer. A backdrop sized from the rounded value is up to
-    // half a pixel wider or narrower — enough to wrap a line one word
-    // differently whenever a word boundary lands inside the fraction. When
-    // the flipped wrap point does not change the total line count, the
-    // scrollHeight-based wrap-parity check cannot see the divergence, so
-    // every mark below it displays shifted by one word. The fraction is
-    // therefore recovered from the client rect (exact, since borders come
-    // from computed style and scrollbars occupy whole pixels) and clientWidth
-    // only contributes the integer part, resolved to whichever neighbor of
-    // the rounded value carries that fraction.
     function exactClientSize(rounded, rectSize, borderA, borderB) {
       var frac = (rectSize - borderA - borderB) % 1;
-      // At an exact half-pixel tie the browsers round the client size UP
-      // (verified in Firefox and Chromium: true 726.5 reports 727), so the
-      // true size sits at the lower neighbor.
       return rounded + frac - (frac >= 0.5 ? 1 : 0);
     }
 
@@ -1838,33 +2275,21 @@ var McPhee = (function () {
       var bt = parseFloat(computed.borderTopWidth) || 0;
       var bb = parseFloat(computed.borderBottomWidth) || 0;
       var rect = textarea.getBoundingClientRect();
+      var hostRect = host.getBoundingClientRect();
+      var hostComputed = getComputedStyle(host);
+      var hbl = parseFloat(hostComputed.borderLeftWidth) || 0;
+      var hbt = parseFloat(hostComputed.borderTopWidth) || 0;
+      backdrop.style.left = (rect.left - hostRect.left - hbl) + "px";
+      backdrop.style.top = (rect.top - hostRect.top - hbt) + "px";
       backdrop.style.width =
         (exactClientSize(textarea.clientWidth, rect.width, bl, br) + bl + br) + "px";
       backdrop.style.height =
         (exactClientSize(textarea.clientHeight, rect.height, bt, bb) + bt + bb) + "px";
     }
 
-    // ----- overlay integrity: never display wrong highlights -----
-    // Two invariants must hold after every render, or the marks are lies:
-    //   1. content parity — the backdrop's text equals the textarea's value
-    //      (plus the trailing scroll-parity newline), so every mark sits on
-    //      exactly the characters the analysis measured;
-    //   2. wrap parity — both boxes lay the text out identically, observable
-    //      as equal content heights (same wrap points => same line count).
-    // On violation: one automatic full regeneration; if the invariant still
-    // fails, the overlay HIDES itself (fail closed — a missing highlight is
-    // an inconvenience, a misplaced one is misinformation), warns on the
-    // console, and retries on the background poll until it verifies again.
+    // ----- overlay integrity: never display misaligned highlights -----
     var integrityFailed = false;
 
-    // scrollHeight clamps to the element's own box, so comparing raw
-    // scrollHeights verifies nothing while the text fits inside the visible
-    // box — the common case of short text in a tall textarea would accept
-    // ANY wrap divergence, even a wrong font. Measuring at height:0 forces
-    // scrollHeight to report the real content height whether or not it
-    // overflows. Both writes happen inside one layout pass (no paint in
-    // between) and scrollTop is put back because shrinking clamps it.
-    // flex:none stops a flex-grown textarea from filling its box again.
     function contentHeight(el) {
       var prevHeight = el.style.height;
       var prevMinHeight = el.style.minHeight;
@@ -1881,11 +2306,8 @@ var McPhee = (function () {
       return h;
     }
 
-    // The host keeps its current height while the textarea is collapsed.
-    // Otherwise the collapse also shortens every ancestor for that layout
-    // pass. A page or scroll container scrolled near the end of its content
-    // then clamps its scroll position to the shorter content, and restoring
-    // the height does not scroll it back, so each check jumps the view up.
+    // Keep the host pinned at its current height while the textarea is
+    // collapsed so ancestors and the page never clamp their scroll position.
     function contentHeights() {
       var pinned = getComputedStyle(host).height;
       var prevHeight = host.style.height;
@@ -1901,12 +2323,16 @@ var McPhee = (function () {
       return heights;
     }
 
+    function originParity() {
+      var taRect = textarea.getBoundingClientRect();
+      var bdRect = backdrop.getBoundingClientRect();
+      return Math.abs(bdRect.left - taRect.left) <= 1.5
+        && Math.abs(bdRect.top - taRect.top) <= 1.5;
+    }
+
     function verifyIntegrity() {
-      // Reality, not belief: compare against the textarea's LIVE value, never
-      // against a variable recording what we think we rendered.
       if (backdrop.textContent !== textarea.value + "\n") return false;
-      // An empty value has no marks to misplace. Its scrollHeight measures
-      // the placeholder, which the backdrop does not render.
+      if (!originParity()) return false;
       if (!textarea.value) return true;
       var heights = contentHeights();
       return Math.abs(heights.backdrop - heights.textarea) <= 2;
@@ -1916,9 +2342,11 @@ var McPhee = (function () {
       backdrop.style.visibility = enabled && !integrityFailed ? "visible" : "hidden";
     }
 
-    // refresh() re-renders when the text, the in-progress word, or the
-    // box size changed; refresh(true) is a full regeneration — styles
-    // re-mirrored, geometry re-synced, marks rebuilt from scratch.
+    function syncScroll() {
+      backdrop.scrollTop = textarea.scrollTop;
+      backdrop.scrollLeft = textarea.scrollLeft;
+    }
+
     function refresh(force) {
       if (!enabled) return;
       if (force === true || integrityFailed) {
@@ -1927,19 +2355,13 @@ var McPhee = (function () {
       }
       var prevW = backdrop.style.width;
       var prevH = backdrop.style.height;
+      var prevL = backdrop.style.left;
+      var prevT = backdrop.style.top;
       syncGeometry();
-      var geomChanged = backdrop.style.width !== prevW || backdrop.style.height !== prevH;
+      var geomChanged = backdrop.style.width !== prevW || backdrop.style.height !== prevH
+        || backdrop.style.left !== prevL || backdrop.style.top !== prevT;
       var wordKey = caretWordKey();
       if (geomChanged || textarea.value !== lastRendered || wordKey !== lastCaretWord) {
-        // A render that does not COMPLETE is an integrity violation like any
-        // other: the marks on screen no longer describe the buffer. The only
-        // path to a visible overlay is a finished render plus a passed
-        // verification, so an analyzer exception hides the overlay and the
-        // background poll retries — it can never leave stale marks displayed
-        // while the state claims they are current. (lastRendered is set
-        // unconditionally so the retry is driven by integrityFailed, which
-        // forces a full regeneration, rather than by a value comparison that
-        // a thrown exception would have left lying.)
         var ok = false;
         var renderError = null;
         try {
@@ -1947,7 +2369,6 @@ var McPhee = (function () {
           backdrop.innerHTML = self.renderHtml(textarea.value, renderOpts);
           syncGeometry();
           if (!verifyIntegrity()) {
-            // One self-repair attempt: re-mirror styles and re-render.
             mirrorStyles();
             backdrop.innerHTML = self.renderHtml(textarea.value, renderOpts);
             syncGeometry();
@@ -1962,6 +2383,7 @@ var McPhee = (function () {
           var failedHeights = renderError ? null : contentHeights();
           console.warn("McPhee: overlay integrity check failed; hiding highlights rather than showing them misaligned.", renderError || {
             contentParity: backdrop.textContent === textarea.value + "\n",
+            originParity: originParity(),
             backdropContentHeight: failedHeights.backdrop,
             textareaContentHeight: failedHeights.textarea,
           });
@@ -1969,75 +2391,40 @@ var McPhee = (function () {
         integrityFailed = !ok;
         applyVisibility();
       }
-      backdrop.scrollTop = textarea.scrollTop;
-      backdrop.scrollLeft = textarea.scrollLeft;
+      syncScroll();
     }
 
     function onEvent() { refresh(); }
+    function onScroll() {
+      if (!enabled) return;
+      syncScroll();
+    }
 
     textarea.addEventListener("input", onEvent);
-    textarea.addEventListener("scroll", onEvent);
+    textarea.addEventListener("scroll", onScroll);
     var resizeObserver = new ResizeObserver(function () {
       refresh();
     });
     resizeObserver.observe(textarea);
-    // Programmatic .value writes fire no event; a light poll keeps the
-    // overlay honest without every caller having to remember refresh().
     var pollTimer = setInterval(refresh, 700);
 
-    // Caret moves that do not change the text (clicking into a word, arrow
-    // keys) still have to hide/show the in-progress-word mark.
     function onSelectionChange() {
       if (document.activeElement !== textarea) return;
       if (caretWordKey() !== lastCaretWord) refresh();
     }
     document.addEventListener("selectionchange", onSelectionChange);
 
-    // Control tap (no other key): naive-correct the nearest misspelling
-    // behind the caret. Other Control chords (Ctrl+Z, Ctrl+C, …) clear the
-    // tap so they keep their native meaning; Ctrl+Z undoes the replacement
-    // because it went through the undo-preserving pipeline. IME engines
-    // (IBus on Linux) inject Process/Unidentified keydowns while Control
-    // is held; those are not a chord and must not cancel the tap.
-    var ctrlTapClean = false;
-    function isControlKey(e) {
-      return e.key === "Control" || e.code === "ControlLeft" || e.code === "ControlRight";
-    }
-    function fieldFocused() {
-      var a = document.activeElement;
-      return a === textarea || !!(textarea.contains && textarea.contains(a));
-    }
-    function onAnyKeyDown(e) {
-      if (isControlKey(e)) {
-        if (!e.repeat && fieldFocused()) ctrlTapClean = true;
-        return;
-      }
-      if (e.isComposing || e.key === "Process" || e.key === "Unidentified") return;
-      ctrlTapClean = false;
-    }
-    function onCtrlKeyUp(e) {
-      if (!isControlKey(e)) return;
-      var wasClean = ctrlTapClean;
-      ctrlTapClean = false;
-      if (!wasClean || !enabled) return;
-      if (!fieldFocused()) return;
-      if (textarea.readOnly || textarea.disabled) return;
+    var unbindControlTap = bindControlTap(textarea, function () {
+      if (!enabled) return;
       self.applyNearestBackwardFix(textarea, {
         profile: renderOpts.profile,
         rules: renderOpts.rules,
         checkers: renderOpts.checkers,
       });
-    }
-    window.addEventListener("keydown", onAnyKeyDown, true);
-    window.addEventListener("keyup", onCtrlKeyUp, true);
+    });
 
     refresh();
 
-    // Scrolls the textarea so the character at `offset` sits in the middle of
-    // the view. The backdrop mirrors the textarea's exact wrapping, so a
-    // collapsed Range over its text nodes gives the true pixel position of any
-    // character offset. Navigation works with highlights off too: the hidden
-    // backdrop then holds the plain text just for this measurement.
     function scrollToOffset(offset) {
       if (enabled) {
         refresh();
@@ -2060,20 +2447,13 @@ var McPhee = (function () {
           var backdropRect = backdrop.getBoundingClientRect();
           var y = rect.top - backdropRect.top + backdrop.scrollTop;
           textarea.scrollTop = Math.max(0, y - textarea.clientHeight / 2);
-          refresh();
+          syncScroll();
           return;
         }
         remaining -= len;
       }
     }
 
-    // Hover highlight: while the pointer is on a panel row, every occurrence
-    // of that row's issue swaps to a solid, saturated background — a plain
-    // color change, no animation and no transition, on the instant the
-    // pointer enters and gone the instant it leaves. Only one row's marks
-    // are highlighted at a time. `starts` lists every occurrence (repeat
-    // rows highlight all their words together, so both uses of an echoed
-    // word are visible at once).
     function hoverStart(starts) {
       hoverStop();
       if (!enabled) return;
@@ -2089,10 +2469,6 @@ var McPhee = (function () {
       });
     }
 
-    // The set of issue offsets whose marks are currently visible on screen.
-    // Visibility is judged against the intersection of the textarea's box
-    // with the viewport, so it works both for textareas with an inner
-    // scrollbar and for auto-grown textareas where the page scrolls.
     function visibleStarts() {
       var out = new Set();
       var taR = textarea.getBoundingClientRect();
@@ -2107,8 +2483,6 @@ var McPhee = (function () {
     }
 
     return {
-      // refresh(true) forces a re-render (e.g. after addCustomWord, which
-      // changes classification without changing the text).
       refresh: refresh,
       scrollToOffset: scrollToOffset,
       hoverStart: hoverStart,
@@ -2124,18 +2498,15 @@ var McPhee = (function () {
         enabled = !!on;
         applyVisibility();
         textarea.spellcheck = !enabled;
-        // Full regeneration on re-enable: anything (styles, geometry, text)
-        // may have changed while the overlay was off.
         if (enabled) refresh(true);
       },
       detach: function () {
         clearInterval(pollTimer);
         resizeObserver.disconnect();
         textarea.removeEventListener("input", onEvent);
-        textarea.removeEventListener("scroll", onEvent);
+        textarea.removeEventListener("scroll", onScroll);
         document.removeEventListener("selectionchange", onSelectionChange);
-        window.removeEventListener("keydown", onAnyKeyDown, true);
-        window.removeEventListener("keyup", onCtrlKeyUp, true);
+        unbindControlTap();
         textarea.classList.remove("mcphee-textarea");
         textarea.spellcheck = true;
         host.parentNode.insertBefore(textarea, host);
@@ -2144,17 +2515,30 @@ var McPhee = (function () {
     };
   };
 
+  // ===== 07-panel.js =====
+
   // ---------- issues panel ----------
 
-  // Live issue list with per-word actions: suggestion buttons (replace all
-  // occurrences, undo-preserving), add-to-dictionary for misspelled/unknown
-  // words, capitalize for sentence-start nags, collapse for double spaces.
-  // With a controller, the panel stays linked to the text both ways: rows
-  // whose occurrences are all scrolled off screen lose their bold word
-  // (followViewport), and the row nearest the caret is highlighted and
-  // scrolled into view within the panel (followCaret). Both default on.
-  // config: { textarea, container, controller?, profile?, rules?, onChange?,
-  //           followViewport?, followCaret? }
+  function mergeCheckerMaps(base, override) {
+    var out = {};
+    if (base) {
+      Object.keys(base).forEach(function (id) {
+        out[id] = Object.assign({}, base[id]);
+        if (base[id] && base[id].params) out[id].params = Object.assign({}, base[id].params);
+      });
+    }
+    if (override) {
+      Object.keys(override).forEach(function (id) {
+        var prev = out[id] || {};
+        out[id] = Object.assign({}, prev, override[id]);
+        if (prev.params || (override[id] && override[id].params)) {
+          out[id].params = Object.assign({}, prev.params, override[id].params);
+        }
+      });
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+
   Checker.prototype.attachPanel = function (config) {
     var self = this;
     var textarea = config.textarea;
@@ -2167,8 +2551,6 @@ var McPhee = (function () {
 
     container.classList.add("mcphee-panel");
 
-    // Formality choice (profile) and per-rule overrides persist per origin,
-    // so each hostname/browser pair keeps its own writing register.
     var formalityKey = config.formalityStorageKey || "mcphee_formality";
     var overridesKey = config.ruleOverridesStorageKey || "mcphee_rule_overrides";
     var currentProfile = null;
@@ -2179,36 +2561,59 @@ var McPhee = (function () {
       ruleOverrides = JSON.parse(localStorage.getItem(overridesKey) || "{}") || {};
     } catch (e) { ruleOverrides = {}; }
     if (!currentProfile) currentProfile = config.profile || "standard";
+
     var showConfig = false;
     var showIgnored = false;
     var confirmUnignoreAll = false;
-    // Caps tools: the open diff list ({ styleId, skipped: Set of offsets,
-    // textAt: the value the skip offsets refer to }) and the history of
-    // caps edits. An undo/redo entry applies only while the text is still
-    // exactly what that edit left (or found); after any other edit,
-    // native Ctrl+Z is the undo.
+    var detached = false;
+    var confirmTimer = null;
+    var undoTimers = new Set();
+
     var capsReview = null;
     var capsUndo = [];
     var capsRedo = [];
 
     function persistOverrides() {
-      try { localStorage.setItem(overridesKey, JSON.stringify(ruleOverrides)); } catch (e) { /* private mode */ }
+      writeStorageJson(overridesKey, ruleOverrides);
+    }
+
+    function effectiveCheckerOverrides() {
+      var legacyParams = ruleOverrides.params || {};
+      var legacyCheckers = {};
+      if (typeof legacyParams.echoWindowWords === "number" && legacyParams.echoWindowWords > 0) {
+        legacyCheckers.echo = Object.assign({}, legacyCheckers.echo, {
+          params: Object.assign({}, legacyCheckers.echo && legacyCheckers.echo.params, { echoWindowWords: legacyParams.echoWindowWords }),
+        });
+      }
+      if (typeof legacyParams.echoCommonRank === "number" && legacyParams.echoCommonRank > 0) {
+        legacyCheckers.echo = Object.assign({}, legacyCheckers.echo, {
+          params: Object.assign({}, legacyCheckers.echo && legacyCheckers.echo.params, { echoCommonRank: legacyParams.echoCommonRank }),
+        });
+      }
+      if (typeof legacyParams.obscureRank === "number" && legacyParams.obscureRank > 0) {
+        legacyCheckers.obscureRepeat = { params: { obscureRank: legacyParams.obscureRank } };
+      }
+      return mergeCheckerMaps(mergeCheckerMaps(config.checkers, legacyCheckers), ruleOverrides.checkers);
+    }
+
+    function activeCheckers() {
+      return self.resolveCheckers({
+        profile: currentProfile,
+        rules: Object.assign({}, config.rules, ruleOverrides.rules),
+        checkers: effectiveCheckerOverrides(),
+      });
     }
 
     function applyRuleState() {
-      var resolved = activeCheckers();
       analyzeOpts.profile = currentProfile;
       analyzeOpts.rules = Object.assign({}, config.rules, ruleOverrides.rules);
-      analyzeOpts.checkers = ruleOverrides.checkers;
-      resolved.forEach(function (c) {
-        Object.keys(c.params || {}).forEach(function (k) { self[k] = c.params[k]; });
-      });
-      var legacy = ruleOverrides.params || {};
-      ["echoWindowWords", "echoCommonRank", "obscureRank"].forEach(function (p) {
-        if (typeof legacy[p] === "number" && legacy[p] > 0) self[p] = legacy[p];
-      });
+      analyzeOpts.checkers = effectiveCheckerOverrides();
       if (config.controller && config.controller.setRules) {
-        config.controller.setRules({ rules: analyzeOpts.rules, checkers: analyzeOpts.checkers });
+        config.controller.setRules({
+          profile: analyzeOpts.profile,
+          rules: analyzeOpts.rules,
+          checkers: analyzeOpts.checkers,
+        });
       }
     }
 
@@ -2216,7 +2621,7 @@ var McPhee = (function () {
       currentProfile = profileId;
       try { localStorage.setItem(formalityKey, profileId); } catch (e) { /* private mode */ }
       applyRuleState();
-      render();
+      render({ fromAction: true });
     }
 
     function refreshOverlay() {
@@ -2225,32 +2630,12 @@ var McPhee = (function () {
 
     function afterAction() {
       refreshOverlay();
-      render();
+      render({ fromAction: true });
       if (config.onChange) config.onChange();
     }
 
-    // Rewrites the whole value in ONE undo step, then restores the caret.
-    // A whole-text replace leaves the caret at the end of the document,
-    // which would make the caret-follow linkage yank the panel to its last
-    // row after every accepted suggestion; re-anchoring the caret keeps the
-    // author where they were working, so the next issue's row simply takes
-    // the fixed row's place.
     function replaceAllOccurrences(word, replacement) {
-      var re = new RegExp("\\b" + escapeRegExp(word) + "\\b", "g");
-      var value = textarea.value;
-      var excluded = rangeCursor(self.excludedRanges(value, analyzeOpts));
-      var caret = textarea.selectionStart;
-      var newCaret = caret;
-      var newText = value.replace(re, function (match, offset) {
-        if (excluded(offset) || excluded(offset + match.length - 1)) return match;
-        if (offset + match.length <= caret) newCaret += replacement.length - match.length;
-        else if (offset < caret) newCaret = offset + replacement.length;
-        return replacement;
-      });
-      if (newText !== value) {
-        replaceRange(textarea, 0, value.length, newText);
-        textarea.setSelectionRange(newCaret, newCaret);
-      }
+      self.applyWordReplacement(textarea, word, replacement, analyzeOpts);
       afterAction();
     }
 
@@ -2263,11 +2648,6 @@ var McPhee = (function () {
       return b;
     }
 
-    // "Move cursor here": focuses the textarea with the issue's text SELECTED
-    // so the author can immediately retype over it. The issue is re-located
-    // in the current value at click time (text may have moved since render).
-    // The only scroll is scrollToOffset's: focus() and setSelectionRange()
-    // would otherwise move the page, or (in Firefox) the text, on their own.
     function selectButton(match) {
       return button("select", "mcphee-panel-select", function () {
         var current = self.analyze(textarea.value, analyzeOpts).find(match);
@@ -2280,10 +2660,7 @@ var McPhee = (function () {
       });
     }
 
-    // Ignore: persistent per-word mute (localStorage). Unlike +dict it
-    // teaches the dictionary nothing — the exact word just stops being
-    // flagged. A 3-second "undo ignore" chip guards against misclicks; the
-    // header's "ignored" button reopens the full list for unignoring.
+    // Ignore: persistent per-word mute with a non-shifting 3-second undo pill.
     function ignoreButton(value) {
       return button("ignore", "mcphee-panel-ignore", function () {
         self.ignoreWord(value);
@@ -2293,6 +2670,7 @@ var McPhee = (function () {
     }
 
     function showUndoChip(word) {
+      container.querySelectorAll(".mcphee-undo-chip").forEach(function (old) { old.remove(); });
       var chip = document.createElement("div");
       chip.className = "mcphee-undo-chip";
       var text = document.createElement("span");
@@ -2304,14 +2682,14 @@ var McPhee = (function () {
       });
       chip.appendChild(text);
       chip.appendChild(undo);
-      var header = container.querySelector(".mcphee-panel-header");
-      if (header && header.nextSibling) container.insertBefore(chip, header.nextSibling);
-      else container.appendChild(chip);
-      setTimeout(function () { chip.remove(); }, 3000);
+      container.appendChild(chip);
+      var t = setTimeout(function () {
+        undoTimers.delete(t);
+        chip.remove();
+      }, 3000);
+      undoTimers.add(t);
     }
 
-    // Rows are four grid slots — content, ignore, dict-action, select — so
-    // each action column aligns vertically across every row.
     function panelRow(mainChildren, ignoreBtn, actionBtn, selBtn) {
       var row = document.createElement("div");
       row.className = "mcphee-panel-item";
@@ -2325,12 +2703,6 @@ var McPhee = (function () {
       return row;
     }
 
-    // Row behaviors shared by every issue type: hovering solidly highlights
-    // EVERY occurrence already on screen for exactly as long as the pointer
-    // stays (repeat rows highlight both words) and never moves the text —
-    // rows rebuild and slide under a resting pointer, so a hover is not a
-    // request to go anywhere. Leaving clears it instantly. Clicking the row
-    // background acts like "select", the one panel gesture that scrolls.
     function wireRow(row) {
       var el = row.el;
       el.addEventListener("mouseenter", function () {
@@ -2348,29 +2720,14 @@ var McPhee = (function () {
       });
     }
 
-    function applyRegionFixes(word) {
-      var issues = self.analyze(textarea.value, analyzeOpts);
-      var fixes = issues
-        .filter(function (i) {
-          return i.kind === "word" && i.value === word && i.regionFix;
-        })
-        .map(function (i) { return i.regionFix; })
-        .sort(function (a, b) { return b.start - a.start; });
-      if (!fixes.length) return;
-      var value = textarea.value;
-      var caret = textarea.selectionStart;
-      var newCaret = caret;
-      var newText = value;
-      fixes.forEach(function (f) {
-        newText = newText.slice(0, f.start) + f.to + newText.slice(f.end);
-        var delta = f.to.length - (f.end - f.start);
-        if (f.end <= caret) newCaret += delta;
-        else if (f.start < caret) newCaret = f.start + f.to.length;
-      });
-      if (newText !== value) {
-        replaceRange(textarea, 0, value.length, newText);
-        textarea.setSelectionRange(newCaret, newCaret);
-      }
+    function applyRegionFixes(word, replacement) {
+      var analyzeNoCaret = Object.assign({}, analyzeOpts);
+      delete analyzeNoCaret.caret;
+      var fixes = self.analyze(textarea.value, analyzeNoCaret).filter(function (issue) {
+        return issue.kind === "word" && issue.value === word
+          && issue.regionFix && issue.regionFix.to === replacement;
+      }).map(function (issue) { return issue.regionFix; });
+      applyEdits(textarea, fixes);
       afterAction();
     }
 
@@ -2380,18 +2737,18 @@ var McPhee = (function () {
       label.textContent = count > 1 ? value + " \u00d7" + count : value;
       var main = [label];
       var fixBtns = [];
-      if (classification === "misspelled") {
+      if (classification === "misspelled" || classification === "unknown") {
         var seen = new Set();
         if (regionTo) {
-          seen.add(regionTo.toLowerCase());
+          seen.add(spellingKey(regionTo));
           fixBtns.push(button(regionTo, "mcphee-panel-suggestion", function () {
-            applyRegionFixes(value);
+            applyRegionFixes(value, regionTo);
           }));
         }
-        var preferred = self.pickCorrection(value);
-        var suggestions = (preferred ? [preferred] : []).concat(self.suggest(value, 3) || []);
+        var preferred = self.pickCorrection(value, analyzeOpts);
+        var suggestions = (preferred ? [preferred] : []).concat(self.suggest(value, 3, analyzeOpts) || []);
         suggestions.forEach(function (s) {
-          var key = s.toLowerCase();
+          var key = spellingKey(s);
           if (seen.has(key) || seen.size >= 3) return;
           seen.add(key);
           fixBtns.push(button(s, "mcphee-panel-suggestion", function () {
@@ -2399,7 +2756,6 @@ var McPhee = (function () {
           }));
         });
       }
-      // No suggestions for an all-caps word: offer its normal-cased form.
       if (!fixBtns.length && value.length > 1 && value === value.toUpperCase()) {
         var normal = value.charAt(0) + value.slice(1).toLowerCase();
         fixBtns.push(button(normal, "mcphee-panel-suggestion", function () {
@@ -2442,8 +2798,6 @@ var McPhee = (function () {
       return panelRow([label, fixes], ignoreButton(value), dict, sel);
     }
 
-    // Formality chooser: three always-visible buttons; the selected one is
-    // a thick-bordered, obviously-different button (never an underline).
     function formalityChooser() {
       var bar = document.createElement("div");
       bar.className = "mcphee-formality";
@@ -2456,19 +2810,11 @@ var McPhee = (function () {
       });
       var cfg = button("\u2699 config", "mcphee-formality-config", function () {
         showConfig = !showConfig;
-        render();
+        render({ fromAction: true });
       });
       if (showConfig) cfg.classList.add("mcphee-formality-selected");
       bar.appendChild(cfg);
       return bar;
-    }
-
-    function activeCheckers() {
-      return self.resolveCheckers({
-        profile: currentProfile,
-        rules: Object.assign({}, config.rules, ruleOverrides.rules),
-        checkers: ruleOverrides.checkers,
-      });
     }
 
     function configSection() {
@@ -2487,7 +2833,7 @@ var McPhee = (function () {
           ruleOverrides.checkers[c.id] = Object.assign({}, ruleOverrides.checkers[c.id], { enabled: cb.checked });
           persistOverrides();
           applyRuleState();
-          render();
+          render({ fromAction: true });
         });
         line.appendChild(cb);
         line.appendChild(document.createTextNode(" " + c.label));
@@ -2504,7 +2850,7 @@ var McPhee = (function () {
           ruleOverrides.checkers[c.id] = Object.assign({}, ruleOverrides.checkers[c.id], { order: v });
           persistOverrides();
           applyRuleState();
-          render();
+          render({ fromAction: true });
         });
         line.appendChild(order);
         block.appendChild(line);
@@ -2539,9 +2885,6 @@ var McPhee = (function () {
       var reset = button("reset to profile defaults", "mcphee-panel-select", function () {
         ruleOverrides = {};
         persistOverrides();
-        self.echoWindowWords = 50;
-        self.echoCommonRank = 2000;
-        self.obscureRank = 10000;
         applyRuleState();
         afterAction();
       });
@@ -2549,8 +2892,6 @@ var McPhee = (function () {
       return box;
     }
 
-    // Ignored-words manager: unignore one by one, or all via a two-click
-    // confirm (first click arms it, second executes).
     function ignoredSection() {
       var box = document.createElement("div");
       box.className = "mcphee-config";
@@ -2578,12 +2919,17 @@ var McPhee = (function () {
         function () {
           if (!confirmUnignoreAll) {
             confirmUnignoreAll = true;
-            render();
-            setTimeout(function () {
-              if (confirmUnignoreAll) { confirmUnignoreAll = false; render(); }
+            render({ fromAction: true });
+            clearTimeout(confirmTimer);
+            confirmTimer = setTimeout(function () {
+              if (!detached && confirmUnignoreAll) {
+                confirmUnignoreAll = false;
+                render({ fromAction: true });
+              }
             }, 3000);
             return;
           }
+          clearTimeout(confirmTimer);
           confirmUnignoreAll = false;
           self.unignoreAll();
           afterAction();
@@ -2595,23 +2941,19 @@ var McPhee = (function () {
 
     // ----- caps tools -----
 
-    // Rewrites only the changed span (one native undo step) and keeps the
-    // caret where the author was.
     function rewriteValue(newText) {
       var value = textarea.value;
       if (newText === value) return;
-      var caret = caretAfterRewrite(value, newText, textarea.selectionStart);
       var max = Math.min(value.length, newText.length);
       var p = 0;
       while (p < max && value.charCodeAt(p) === newText.charCodeAt(p)) p++;
       var s = 0;
       while (s < max - p
         && value.charCodeAt(value.length - 1 - s) === newText.charCodeAt(newText.length - 1 - s)) s++;
-      replaceRange(textarea, p, value.length - s, newText.slice(p, newText.length - s));
+      applyEdits(textarea, [{ start: p, end: value.length - s, to: newText.slice(p, newText.length - s) }]);
       if (textarea.value !== newText) {
         throw new Error("McPhee: caps edit did not produce the expected text");
       }
-      textarea.setSelectionRange(caret, caret);
     }
 
     function capsCommit(newText) {
@@ -2656,7 +2998,6 @@ var McPhee = (function () {
       return el;
     }
 
-    // Spaces in a gap are invisible; show each as an open-box glyph.
     function visibleSpaces(s) {
       return s.replace(/ /g, "\u2423");
     }
@@ -2669,7 +3010,6 @@ var McPhee = (function () {
       return part;
     }
 
-    // The open style's pending changes: the full list minus the skipped.
     function capsPending(value) {
       if (capsReview.textAt !== value) {
         capsReview.skipped = new Set();
@@ -2678,8 +3018,6 @@ var McPhee = (function () {
       return self.capsChanges(value, capsReview.styleId, analyzeOpts);
     }
 
-    // Applies `chosen` (a subset of the open list) and carries the skip
-    // offsets through the length changes, so skipped rows stay skipped.
     function capsApplyFromReview(value, chosen) {
       var newText = applyCapsChanges(value, chosen);
       var shifted = new Set();
@@ -2704,7 +3042,7 @@ var McPhee = (function () {
       var open = capsReview && capsReview.styleId === style.id;
       var preview = button("preview", "mcphee-panel-select", function () {
         capsReview = open ? null : { styleId: style.id, skipped: new Set(), textAt: textarea.value };
-        render();
+        render({ fromAction: true });
       });
       if (open) preview.classList.add("mcphee-formality-selected");
       var applyAll = button("apply all", "mcphee-caps-apply", function () {
@@ -2739,7 +3077,7 @@ var McPhee = (function () {
       }));
       row.appendChild(button("skip", "mcphee-caps-skip", function () {
         capsReview.skipped.add(change.start);
-        render();
+        render({ fromAction: true });
       }));
       row.addEventListener("click", function (e) {
         if (e.target.closest("button")) return;
@@ -2813,14 +3151,12 @@ var McPhee = (function () {
       return box;
     }
 
-    function render() {
+    function render(renderMeta) {
+      if (detached) return;
+      renderMeta = renderMeta || {};
       var issues = self.analyze(textarea.value, Object.assign({}, analyzeOpts, {
         caret: typingCaret(textarea),
       }));
-      // Rebuilding wipes the panel's DOM, which clamps the scroll position
-      // of whatever element scrolls it to 0. Preserve it so acting on a row
-      // leaves the list where the author was looking — the next row simply
-      // moves up into the acted-on row's place.
       var scroller = panelScroller();
       var savedScroll = scroller ? scroller.scrollTop : 0;
       container.innerHTML = "";
@@ -2839,16 +3175,14 @@ var McPhee = (function () {
         var ignoredBtn = button("ignored (" + ignoredCount + ")", "mcphee-panel-ignore", function () {
           showIgnored = !showIgnored;
           confirmUnignoreAll = false;
-          render();
+          render({ fromAction: true });
         });
         if (showIgnored) ignoredBtn.classList.add("mcphee-formality-selected");
         headerBtns.appendChild(ignoredBtn);
       }
-      // Manual escape hatch: full overlay regeneration (styles, geometry,
-      // marks) plus a fresh panel, for when anything looks stale.
       var recheckBtn = button("\u21bb recheck", "mcphee-panel-recheck", function () {
         refreshOverlay();
-        render();
+        render({ fromAction: true });
       });
       recheckBtn.title = "Force full re-analysis and overlay redraw";
       headerBtns.appendChild(recheckBtn);
@@ -2860,11 +3194,9 @@ var McPhee = (function () {
       if (showIgnored) container.appendChild(ignoredSection());
       if (rulesFromCheckers(activeCheckers()).caps) container.appendChild(capsSection());
 
-      // Group repeated words into a single row (remembering the first
-      // occurrence so a click can navigate to it).
       var wordGroups = new Map();
       var cultureGroups = new Map();
-      var repeatGroups = new Map(); // norm -> echo/obscure group
+      var repeatGroups = new Map();
       var doubleSpaces = 0;
       var firstDoubleSpaceStart = null;
       var doubleSpaceSpans = [];
@@ -2891,7 +3223,6 @@ var McPhee = (function () {
             cultureGroups.set(issue.value, { count: 1, start: issue.start, expected: issue.expected, spans: [[issue.start, issue.end]] });
           }
         } else if (issue.kind === "echo" || issue.kind === "obscure") {
-          // An echo outranks an obscure row for the same word.
           var rg = repeatGroups.get(issue.norm);
           if (!rg || (issue.kind === "echo" && rg.kind === "obscure")) {
             rg = { kind: issue.kind, value: issue.value, count: 0, start: issue.start, distance: issue.distance, spans: [] };
@@ -2911,12 +3242,6 @@ var McPhee = (function () {
         }
       });
 
-      // Sections by issue type — misspelled (red), unknown (blue), culture
-      // (teal), echo (lavender), obscure repeat (green), capitalization,
-      // punctuation, spaces — and document order (first occurrence) within
-      // each section. Echo and obscure are separate sections: same-colored
-      // rows read as one block, so mixing lavender and green rows was
-      // disorienting.
       var SECTION_RANK = Object.assign({
         misspelled: 0, unknown: 1, culture: 2, echo: 3, obscure: 4,
         capitalization: 5, punctuation: 6, caps: 7, doublespace: 8,
@@ -2942,11 +3267,6 @@ var McPhee = (function () {
         });
       });
 
-      // Repetition rows: no autofix (word choice is the author's), just
-      // hover highlight, click navigation, and a session dismiss. Obscure
-      // rows additionally carry "not rare" — the permanent correction for
-      // frequency-list gaps (contractions like "won't" are unranked): the
-      // word is treated as common from then on, in every text.
       repeatGroups.forEach(function (group, norm) {
         var label = document.createElement("span");
         label.className = "mcphee-panel-word mcphee-panel-word-" + group.kind;
@@ -2979,28 +3299,28 @@ var McPhee = (function () {
           var label = document.createElement("span");
           label.className = "mcphee-panel-word mcphee-panel-word-capitalization";
           label.textContent = issue.value;
+          var sameCap = function (i) {
+            return i.kind === "capitalization" && i.start === issue.start && i.value === issue.value;
+          };
           var capBtn = button("Capitalize", "mcphee-panel-suggestion", function () {
-            // Re-locate the issue in the current value; text may have moved.
-            var current = self.analyze(textarea.value, analyzeOpts).find(function (i) {
-              return i.kind === "capitalization" && i.value === issue.value;
-            });
+            var current = self.analyze(textarea.value, analyzeOpts).find(sameCap);
             if (current) {
-              replaceRange(textarea, current.start, current.end,
-                current.value.charAt(0).toUpperCase() + current.value.slice(1));
+              applyEdits(textarea, [{
+                start: current.start,
+                end: current.end,
+                to: current.value.charAt(0).toUpperCase() + current.value.slice(1),
+              }]);
             }
             afterAction();
           });
           var capFixes = document.createElement("span");
           capFixes.className = "mcphee-panel-fixes";
           capFixes.appendChild(capBtn);
-          var capSel = selectButton(function (i) {
-            return i.kind === "capitalization" && i.value === issue.value;
-          });
           rows.push({
             rank: SECTION_RANK.capitalization,
             start: issue.start,
             spans: [[issue.start, issue.end]],
-            el: panelRow([label, capFixes], ignoreButton(issue.value), null, capSel),
+            el: panelRow([label, capFixes], ignoreButton(issue.value), null, selectButton(sameCap)),
           });
         } else if (issue.kind === "punctuation") {
           var ptext = document.createElement("span");
@@ -3046,22 +3366,12 @@ var McPhee = (function () {
         slabel.className = "mcphee-panel-word mcphee-panel-word-doublespace";
         slabel.textContent = doubleSpaces + " extra-space run" + (doubleSpaces === 1 ? "" : "s");
         var collapseBtn = button("collapse", "mcphee-panel-suggestion", function () {
-          var value = textarea.value;
-          var excluded = rangeCursor(self.excludedRanges(value, analyzeOpts));
-          var caret = textarea.selectionStart;
-          var newCaret = caret;
-          var newText = value.replace(/ {2,}/g, function (run, offset) {
-            if (excluded(offset) || excluded(offset + run.length - 1)) return run;
-            var v = classifySpaceRun(value, offset, run.length);
-            if (!v) return run;
-            if (offset + run.length <= caret) newCaret += v.collapseTo.length - run.length;
-            else if (offset < caret) newCaret = offset + v.collapseTo.length;
-            return v.collapseTo;
+          var edits = self.analyze(textarea.value, analyzeOpts).filter(function (issue) {
+            return issue.kind === "doublespace";
+          }).map(function (issue) {
+            return { start: issue.start, end: issue.end, to: issue.collapseTo };
           });
-          if (newText !== value) {
-            replaceRange(textarea, 0, value.length, newText);
-            textarea.setSelectionRange(newCaret, newCaret);
-          }
+          applyEdits(textarea, edits);
           afterAction();
         });
         var sSel = selectButton(function (i) {
@@ -3089,13 +3399,11 @@ var McPhee = (function () {
       container.appendChild(dictLine);
       if (scroller && scroller.scrollTop !== savedScroll) scroller.scrollTop = savedScroll;
       updateViewport();
-      updateCaretRow();
+      // Never yank the panel scroll away from the row the author just acted on.
+      updateCaretRow(!renderMeta.fromAction);
     }
 
     // ----- scroll/caret linkage -----
-    // The panel and the text stay oriented to each other: rows whose every
-    // occurrence is scrolled out of view lose their bold word, and the row
-    // nearest the caret is highlighted and kept in view in the panel.
     var rowMeta = [];
 
     function spansVisible(spans, vis) {
@@ -3114,7 +3422,7 @@ var McPhee = (function () {
       });
     }
 
-    function updateCaretRow() {
+    function updateCaretRow(allowScroll) {
       if (config.followCaret === false) return;
       if (document.activeElement !== textarea) return;
       var caret = textarea.selectionStart;
@@ -3127,17 +3435,13 @@ var McPhee = (function () {
           if (dist < bestDist) { bestDist = dist; best = r; }
         });
       });
-      // Only claim a "current" row when the caret is actually near an issue;
-      // a caret in clean prose highlights nothing.
       var current = bestDist <= 120 ? best : null;
       rowMeta.forEach(function (r) {
         r.el.classList.toggle("mcphee-panel-item-current", r === current);
       });
-      if (current) revealRow(current.el);
+      if (current && allowScroll !== false) revealRow(current.el);
     }
 
-    // Whatever element scrolls the panel: the panel container, the dock side
-    // column, or the drawer.
     function panelScroller() {
       var el = container;
       while (el && el !== document.documentElement && el.scrollHeight <= el.clientHeight) {
@@ -3146,8 +3450,6 @@ var McPhee = (function () {
       return el;
     }
 
-    // Brings a row into view by scrolling the panel alone. scrollIntoView
-    // would also scroll the page and every other scrolled ancestor.
     function revealRow(el) {
       var scroller = panelScroller();
       if (!scroller || scroller === document.documentElement || scroller === document.body) return;
@@ -3181,7 +3483,7 @@ var McPhee = (function () {
       caretTimer = setTimeout(function () {
         var key = panelCaretWordKey();
         if (key !== lastPanelCaretWord) render();
-        else updateCaretRow();
+        else updateCaretRow(true);
       }, 150);
     }
     function onPanelSelectionChange() {
@@ -3190,8 +3492,6 @@ var McPhee = (function () {
     }
     textarea.addEventListener("input", onInput);
     textarea.addEventListener("scroll", onViewportChange);
-    // Capture-phase window listener also catches page and ancestor-container
-    // scrolling (auto-grown textareas scroll the page, not themselves).
     window.addEventListener("scroll", onViewportChange, true);
     textarea.addEventListener("keyup", onCaretMove);
     textarea.addEventListener("click", onCaretMove);
@@ -3204,9 +3504,13 @@ var McPhee = (function () {
       setFormality: setFormality,
       getFormality: function () { return currentProfile; },
       detach: function () {
+        detached = true;
         clearTimeout(debounceTimer);
         clearTimeout(viewportTimer);
         clearTimeout(caretTimer);
+        clearTimeout(confirmTimer);
+        undoTimers.forEach(function (t) { clearTimeout(t); });
+        undoTimers.clear();
         window.removeEventListener("scroll", onViewportChange, true);
         document.removeEventListener("selectionchange", onPanelSelectionChange);
         textarea.removeEventListener("scroll", onViewportChange);
@@ -3219,30 +3523,11 @@ var McPhee = (function () {
     };
   };
 
+  // ===== 08-dock-guard.js =====
+
   // ---------- dock: batteries-included layout ----------
 
-  // One call that claims space for the whole McPhee UI around a textarea:
-  // overlay + issues panel + a persisted, per-origin placement preference.
-  //
-  //   const d = sw.dock(textarea, opts);
-  //
-  // Two placements, toggleable live from the panel chrome and remembered in
-  // localStorage (which is per-origin, so each hostname/browser pair keeps
-  // its own choice):
-  //   "inline"  the textarea keeps ~70% of its row and the panel docks
-  //             beside it (sticky, so it rides along as the page scrolls)
-  //   "drawer"  the textarea keeps all its space; the panel slides in from
-  //             the right edge, opened by a floating handle or openDrawer()
-  //
-  // opts: profile/rules/onChange (forwarded), panelFraction (inline width
-  // share, default 0.3), mode ("inline"|"drawer", overrides the stored
-  // preference), modeStorageKey (default "mcphee_panel_mode"), handle
-  // (drawer-mode floating opener, default true).
-  //
-  // Returns { controller, panel, getMode, setMode, openDrawer, closeDrawer,
-  // toggleDrawer, detach }.
   Checker.prototype.dock = function (textarea, opts) {
-    var self = this;
     opts = opts || {};
     var storageKey = opts.modeStorageKey || "mcphee_panel_mode";
     var fraction = opts.panelFraction || 0.3;
@@ -3252,7 +3537,6 @@ var McPhee = (function () {
     } catch (e) { mode = opts.mode || "inline"; }
     if (mode !== "inline" && mode !== "drawer") mode = "inline";
 
-    // Layout skeleton: wrap replaces the textarea in the document flow.
     var wrap = document.createElement("div");
     wrap.className = "mcphee-dock";
     textarea.parentNode.insertBefore(wrap, textarea);
@@ -3278,8 +3562,6 @@ var McPhee = (function () {
       document.body.appendChild(handle);
     }
 
-    // The panel renders into one container that MOVES between the two homes
-    // (inline cell / drawer body); no re-render needed on mode switch.
     var chrome = document.createElement("div");
     chrome.className = "mcphee-dock-bar";
     var modeBtn = document.createElement("button");
@@ -3357,6 +3639,8 @@ var McPhee = (function () {
       onChange: opts.onChange,
       followViewport: opts.followViewport,
       followCaret: opts.followCaret,
+      formalityStorageKey: opts.formalityStorageKey,
+      ruleOverridesStorageKey: opts.ruleOverridesStorageKey,
     });
     return api;
   };
@@ -3368,16 +3652,6 @@ var McPhee = (function () {
       || (issue.classification && blockOn.indexOf(issue.classification) !== -1);
   }
 
-  // Blocks form submission while registered fields contain blocking issues.
-  // options:
-  //   fields         textareas to check (default: all textareas in the form)
-  //   blockOn        issue kinds/classifications that block (default
-  //                  ["misspelled"] — blue unknowns don't block by default)
-  //   profile/rules  rule overrides for the gating analysis
-  //   watch          when true, live-disable the form's submit buttons while
-  //                  blocking issues exist (the "insists" mode)
-  //   onBlock        callback(blockedFields) for custom UI; default behavior
-  //                  focuses the first offending field
   Checker.prototype.guardForm = function (form, options) {
     var self = this;
     options = options || {};
@@ -3400,8 +3674,6 @@ var McPhee = (function () {
       return blocked;
     }
 
-    // A guard is a hard block: fix the words or add them to the dictionary.
-    // No resubmit override — recovery from a false positive is add-to-dict.
     function onSubmit(event) {
       var blocked = blockedFields();
       if (!blocked.length) return;
@@ -3417,10 +3689,11 @@ var McPhee = (function () {
 
     var watchTimer = null;
     var submitButtons = [];
+    var updateButtons = null;
     if (options.watch) {
       submitButtons = Array.prototype.slice.call(
         form.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]'));
-      var updateButtons = function () {
+      updateButtons = function () {
         var count = 0;
         blockedFields().forEach(function (b) { count += b.issues.length; });
         submitButtons.forEach(function (btn) {
@@ -3439,6 +3712,9 @@ var McPhee = (function () {
       check: blockedFields,
       detach: function () {
         form.removeEventListener("submit", onSubmit, true);
+        if (updateButtons) {
+          fields.forEach(function (f) { f.removeEventListener("input", updateButtons); });
+        }
         if (watchTimer) clearInterval(watchTimer);
         submitButtons.forEach(function (btn) { btn.disabled = false; btn.title = ""; });
       },
@@ -3468,15 +3744,8 @@ var McPhee = (function () {
       loads.push(loadText(options.affUrl2026), loadText(options.dicUrl2026));
     }
     if (options.freqUrl) {
-      // Rank list: one word per line, most common first (line number = rank).
-      // Optional — without it, single-word echo falls back to the stopword
-      // list alone, phrase echo still works, and obscureRepeat stays inert. A
-      // load failure degrades the same way rather than killing the
-      // spellchecker.
       idxFreq = loads.length;
-      loads.push(fetch(options.freqUrl).then(function (r) {
-        return r.ok ? r.text() : null;
-      }).catch(function () { return null; }));
+      loads.push(loadText(options.freqUrl));
     }
     return Promise.all(loads).then(function (parts) {
       var dict = new Typo("en_US", parts[0], parts[1]);
@@ -3493,9 +3762,23 @@ var McPhee = (function () {
           if (word && !freqRank.has(word)) freqRank.set(word, i + 1);
         }
       }
-      return new Checker(dict, createOpts, freqRank);
+      var checker = new Checker(dict, createOpts, freqRank);
+      if (checker.remote && options.autoSync !== false) {
+        checker.syncRemote();
+      }
+      return checker;
     });
   }
 
-  return { create: create, version: VERSION, profiles: PROFILES, checkers: CHECKER_CATALOG, capsStyles: CAPS_STYLES };
+  return {
+    create: create,
+    version: VERSION,
+    profiles: PROFILES,
+    checkers: CHECKER_CATALOG,
+    capsStyles: CAPS_STYLES,
+    Checker: Checker,
+    bindControlTap: bindControlTap,
+    applyEdits: applyEdits,
+    caretAfterRewrite: caretAfterRewrite,
+  };
 })();

@@ -1,6 +1,6 @@
 # Composer spelling library
 
-Updated 2026-11-02.
+Updated 2026-11-28.
 
 ## Release decision
 
@@ -8,10 +8,14 @@ Load the current McPhee library from the owner's checkout into every MultiImageC
 This release includes the local UI, the original production environment, and Vibecoders AI Generation.
 All three use the same committed application assets.
 
-The vendored copy is upstream McPhee 3.12.2 (commit `cc974b2`), unchanged (2026-11-02).
-The library reports `McPhee.version === "3.12.2"`.
+The vendored copy is upstream McPhee 3.13.0 (commit `74f678d`), unchanged (2026-11-28).
+The library reports `McPhee.version === "3.13.0"`.
 `mcphee.js` and `mcphee.css` are the upstream files; `README.md` is upstream `docs/integration.md`.
 Distribution remains a complete folder copy, with no runtime dependency on the source checkout.
+
+3.13.0 adds missing-, extra-, and shifted-space suggestions, complete edit-distance-1 discovery, hardened Control-tap chord and hold cancellation, jumpless formality and panel actions, origin-parity overlay checks, and fail-loud frequency-list loading (2026-11-28).
+Formality switches in the panel now update the overlay immediately without shifting layout.
+Control-tap cancels on chords, holds over 450 ms, pointer or wheel events, focus or selection changes, and IME Process events without a physical Control code.
 
 3.12.2 keeps the page still during the overlay check (owner report 2026-11-02).
 The check collapses the prompt for one layout pass to measure its text.
