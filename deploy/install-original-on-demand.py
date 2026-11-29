@@ -24,7 +24,7 @@ def main():
     if settings.get('UiEnvironmentId') != 'original' or not settings.get('UiEnvironmentController'):
         raise RuntimeError('The selected service is not the original controller environment.')
     auth = json.loads(Path(settings['UiAuthFilePath']).read_text())
-    owner = next(a for a in auth['accounts'] if a['username'] == 'ernieMultiZone')
+    owner = next(a for a in auth['accounts'] if a['username'] == 'ernie')
     signature = base64.urlsafe_b64encode(hmac.new(auth['secret'].encode(),
         (owner['username'] + '\n' + owner['passwordHash']).encode(), hashlib.sha256).digest()).decode().rstrip('=')
     def read(path):

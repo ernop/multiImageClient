@@ -22,10 +22,10 @@ async function start(id) {
   const salt = crypto.randomBytes(16);
   const hash = password => `pbkdf2-sha256$600000$${salt.toString('base64')}$${crypto.pbkdf2Sync(password, salt, 600000, 32, 'sha256').toString('base64')}`;
   const auth = {version:2, enabled:true, secret:crypto.randomBytes(32).toString('hex'),
-    accounts:[{username:'ernieMultiZone',passwordHash:hash('fixture-password')},{username:'victor',passwordHash:hash('victor-old-password')}]};
+    accounts:[{username:'ernie',passwordHash:hash('fixture-password')},{username:'victor',passwordHash:hash('victor-old-password')}]};
   const accountId = crypto.randomUUID().replaceAll('-', ''); const secret = crypto.randomBytes(32).toString('base64url');
   const link = `https://environment.test/${id}/enter.html#${accountId}.${secret}`;
-  const links = {version:1, accounts:[{id:accountId, login:'ernieMultiZone', displayName:'Ernie',tokenHash:sha(secret),revoked:false}],defaultGenerators:['gpt2']};
+  const links = {version:1, accounts:[{id:accountId, login:'ernie', displayName:'Ernie',tokenHash:sha(secret),revoked:false}],defaultGenerators:['gpt2']};
   if (!fs.existsSync(path.join(temporary,'auth.json'))) fs.writeFileSync(path.join(temporary,'auth.json'), JSON.stringify(auth));
   if (!fs.existsSync(path.join(temporary,'links.json'))) fs.writeFileSync(path.join(temporary,'links.json'), JSON.stringify({version:1,accounts:[]}));
   const settings = { LogFilePath:path.join(directory,'log.txt'), ImageDownloadBaseFolder:path.join(directory,'saves'),
@@ -75,7 +75,7 @@ async function loginStatus(server, username, password) {
    });return context;
   }
   const owner=await context();const page=await owner.newPage();await page.goto('https://environment.test/one/');
-  assert.equal(await page.evaluate(async()=> (await fetch('api/auth/login',{method:'POST',body:new URLSearchParams({username:'ernieMultiZone',password:'fixture-password'})})).status),200);
+  assert.equal(await page.evaluate(async()=> (await fetch('api/auth/login',{method:'POST',body:new URLSearchParams({username:'ernie',password:'fixture-password'})})).status),200);
   await page.goto('https://environment.test/two/');await page.waitForFunction(()=>document.title==='Vibecoders AI Generation');
   assert.equal(await page.locator('#environment-switcher option').count(),2);
   await page.locator('#environment-switcher').selectOption('one');await page.waitForURL('https://environment.test/one/');

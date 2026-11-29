@@ -299,12 +299,12 @@ public sealed class SubjectTagTests
         Assert.Throws<UnauthorizedAccessException>(() => store.DeleteSubjectTag("login:bob", alicePublic.Id));
 
         // Admin moderation of a public character preserves the original owner identity, while never touching private ones.
-        var moderated = store.SaveSubjectTag("login:ernieMultiZone", "ernieMultiZone", alicePublic.Id, "Biscuit",
+        var moderated = store.SaveSubjectTag("login:ernie", "ernie", alicePublic.Id, "Biscuit",
             "character", "", "manual", "a cream Shiba Inu with a bright red collar", "", null, "", 4_500,
             UiCommunityStore.SubjectVisibilityPublic, allowAdminPublicEdit: true);
         Assert.Equal("login:alice", moderated.IdentityKey);
         Assert.Equal("Alice", moderated.ActorDisplay);
-        Assert.Throws<InvalidDataException>(() => store.SaveSubjectTag("login:ernieMultiZone", "ernieMultiZone",
+        Assert.Throws<InvalidDataException>(() => store.SaveSubjectTag("login:ernie", "ernie",
             alicePrivate.Id, "SecretCat", "character", "", "manual", "nope", "", null, "", 4_600,
             UiCommunityStore.SubjectVisibilityPrivate, allowAdminPublicEdit: true));
 

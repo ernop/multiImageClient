@@ -41,7 +41,7 @@ def initialize():
     auth_path = Path(source['UiAuthFilePath'])
     auth = json.loads(auth_path.read_text())
     provision.require(auth.get('version') == 2 and auth.get('enabled') is True
-                      and sum(a['username'] == 'ernieMultiZone' for a in auth['accounts']) == 1,
+                      and sum(a['username'] == 'ernie' for a in auth['accounts']) == 1,
                       'Expected the existing hashed global owner account.')
     provision.run('groupadd', '--system', 'mic-auth')
     owner = pwd.getpwnam('multiimageclient'); group = grp.getgrnam('mic-auth')
@@ -57,7 +57,7 @@ def initialize():
     registry = {'version': 1, 'environments': [
         {'id': 'original', 'slug': slug, 'name': 'Ernie, Austin & Victor', 'original': True,
          'goalLoops': True, 'video': True, 'promptRewrite': True, 'vibecodersSharing': True,
-         'members': [a['username'] for a in auth['accounts'] if a['username'] != 'ernieMultiZone']},
+         'members': [a['username'] for a in auth['accounts'] if a['username'] != 'ernie']},
         {'id': 'vibecoders-ai-generation', 'slug': 'vibecoders-ai-generation', 'name': 'Vibecoders AI Generation',
          'original': False, 'goalLoops': True, 'video': True, 'promptRewrite': True, 'vibecodersSharing': False,
          'members': [], 'defaultGenerators': ['gpt26-sunburst', 'gpt26-flare', 'ideogram-v46', 'google']}]}
@@ -102,7 +102,7 @@ def retire_password_accounts():
     remaining = [account for account in accounts if account['username'].lower() not in lowered]
     if remaining == accounts:
         return
-    provision.require(sum(account.get('username') == 'ernieMultiZone' for account in remaining) == 1,
+    provision.require(sum(account.get('username') == 'ernie' for account in remaining) == 1,
                       'Canonical owner account must remain after password-file conversion.')
     auth['accounts'] = remaining
     group = grp.getgrnam('mic-auth')

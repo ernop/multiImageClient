@@ -52,7 +52,7 @@ async function run() {
         savesDir,
         `owner-job-${String(i).padStart(2, '0')}`,
         subject,
-        'ernieMultiZone',
+        'ernie',
         `2025-0${Math.min(9, (i % 9) + 1)}-15T12:00:00Z`,
         i % 2 === 0 ? ['gpt2'] : ['ideogram-v45']
       );
@@ -70,7 +70,7 @@ async function run() {
       enabled: true,
       secret: crypto.randomBytes(32).toString('hex'),
       accounts: [
-        { username: 'ernieMultiZone', passwordHash: hash('admin-pass-1234') },
+        { username: 'ernie', passwordHash: hash('admin-pass-1234') },
         { username: 'dallasVille', passwordHash: hash('member-pass-1234') },
       ],
     }));
@@ -167,7 +167,7 @@ async function run() {
     const loginStatus = await adminPage.evaluate(async () => {
       const r = await fetch('api/auth/login', {
         method: 'POST',
-        body: new URLSearchParams({ username: 'ernieMultiZone', password: 'admin-pass-1234' }),
+        body: new URLSearchParams({ username: 'ernie', password: 'admin-pass-1234' }),
       });
       return r.status;
     });

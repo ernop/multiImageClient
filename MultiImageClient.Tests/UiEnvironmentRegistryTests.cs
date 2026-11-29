@@ -18,7 +18,7 @@ public sealed class UiEnvironmentRegistryTests : IDisposable
     [Fact] public void OnlyOwnerHasGlobalAccess()
     {
         registry.Save(new() { Id = "studio", Slug = "studio", Name = "Studio" });
-        Assert.True(registry.CanEnter("studio", "ernieMultiZone"));
+        Assert.True(registry.CanEnter("studio", UiLoginLinks.OwnerLogin));
         Assert.False(registry.CanEnter("studio", "victor"));
         Assert.True(registry.CanEnter("original", "victor"));
     }

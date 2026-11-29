@@ -817,3 +817,17 @@ Owner decision, 2026-11-28: merge Austin's two production accounts (`dallasVille
 - Migrated all AVE `dallasVille` history and Austin's pre-login AVE records onto `austin`: 302 jobs (153 `dallasVille` plus 149 early 2026-08-04..06 jobs with blank `CreatorLogin` and `CreatedBy` `austin` or `dallasVille`), `index-cache.sqlite3`, 16 early favorites (re-hashed under `login:AUSTIN`), 1 hidden-resource audit record, `account-activity.json`, and `ui-community.sqlite3` (profile, aliases, generator preferences, creator presence, and community activity).
 - Reassigned the `DALLASVILLE` reserved alias in Vibecoders `ui-community.sqlite3` to `austin` so `austin` holds both `AUSTIN` and `DALLASVILLE` on both sites.
 - Verified idle gate (`check-unfinished-work.py` exit 0), stopped both instances during the migration, ran `multiimageclient-environment-controller.service` (`ready`), probed `/healthz` (200 OK) on both AVE and Vibecoders, and audited disk and SQLite state (302 AVE jobs, 16 AVE favorites, 2 Vibecoders jobs).
+
+## Victor and owner (`ernie`) account consolidation (2026-11-29)
+
+Owner decision, 2026-11-29: consolidate Victor into login `victor`, merge Ernest's pre-login AVE records into his main account, and rename the owner login from `ernieMultiZone` to `ernie`.
+
+- **Codebase owner constant:** updated `UiLoginLinks.OwnerLogin` (and `UiWorkflow.VisibilityOverrideLogin` plus deploy scripts `environment-controller.py`, `create-environment.py`, `install-original-on-demand.py`) from `ernieMultiZone` to `ernie`.
+- **Victor (`governorOfThings` → `victor`):**
+  - Removed the dead revoked duplicate `member-25e1472108074b769a34a3af01d723a7` from `links.json` and AVE membership.
+  - Renamed active login-link account `governorOfThings` (`id = 0b94e25d5f57463396b1755958929501`, keeping its token hash and password hash so the existing login link URL keeps working) to login and display name `victor`, updated AVE and Vibecoders `registry.json` memberships, and kept `governorOfThings` reserved as an alias on both sites.
+  - Migrated Victor's 13 linked AVE jobs plus 19 unlinked pre-login AVE jobs (15 `victor`, 4 `governorOfThings`) to `CreatorLogin = "victor"` (32 AVE jobs total), re-hashed his 8 AVE favorites under `login:VICTOR`, and updated `index-cache.sqlite3`, `account-activity.json`, and `ui-community.sqlite3`.
+- **Ernest (`ernieMultiZone` → `ernie`):**
+  - Renamed the owner entry in `/var/lib/multiimageclient-control/auth.json` from `ernieMultiZone` to `ernie` (preserving the password hash).
+  - Attached 136 unlinked early AVE jobs (134 `ernie`, 2 `ernieMultiZone`) and 44 unlinked early AVE favorites (34 `ernie`, 10 `happy_sort`) onto `ernie`, and renamed all `ernieMultiZone` records across both AVE and Vibecoders (`UiHistory`, `index-cache.sqlite3`, `UiFavorites` re-hashed under `login:ERNIE`, `UiGoalLoops`, `UiVisibility`, `UiPublicShares`, `UiDiscordVibecoders`, `account-activity.json`, and `ui-community.sqlite3` profiles, aliases, preferences, Claude exchanges, creator presence, and community activity) with display name `ernie` (preserving `ernieMultiZone` and `happy_sort` as reserved aliases on AVE and `ernieMultiZone` on Vibecoders).
+  - Re-ran the idle gate, stopped both instances during the migration, updated root deploy helpers (`install-agent-deploy.sh` and `/usr/local/lib/multiimageclient-control/deploy/`), deployed the updated build to both AVE and Vibecoders, and verified `/healthz` (200 OK) plus full disk and SQLite counts.

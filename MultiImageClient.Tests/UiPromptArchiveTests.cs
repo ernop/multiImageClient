@@ -105,14 +105,14 @@ public class UiPromptArchiveTests
     public void SyncEnforcesOwnerIsolationAndIsIdempotent()
     {
         using var tmp = new TempArchiveDir();
-        WriteJobJson(tmp.Root, "job-owner-1", "A sunlit stone lighthouse beside calm emerald water", "ernieMultiZone", new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc), "gpt2");
-        WriteJobJson(tmp.Root, "job-owner-2", "A sunlit stone lighthouse beside calm emerald water", "ernieMultiZone", new DateTime(2026, 5, 11, 12, 0, 0, DateTimeKind.Utc), "ideogram-v45");
+        WriteJobJson(tmp.Root, "job-owner-1", "A sunlit stone lighthouse beside calm emerald water", "ernie", new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc), "gpt2");
+        WriteJobJson(tmp.Root, "job-owner-2", "A sunlit stone lighthouse beside calm emerald water", "ernie", new DateTime(2026, 5, 11, 12, 0, 0, DateTimeKind.Utc), "ideogram-v45");
         WriteJobJson(tmp.Root, "job-empty", "A bright ceramic bowl of tangerines on white linen", "", new DateTime(2025, 8, 1, 9, 0, 0, DateTimeKind.Utc), "bfl");
         WriteJobJson(tmp.Root, "job-other-user", "Secret prompt belonging to another member", "dallasVille", new DateTime(2026, 4, 1, 9, 0, 0, DateTimeKind.Utc), "gpt2");
         WriteJobJson(tmp.Root, "job-other-user-2", "Another member prompt that must never enter", "governorOfThings", new DateTime(2026, 4, 2, 9, 0, 0, DateTimeKind.Utc), "gpt2");
-        WriteJobJson(tmp.Root, "job-default-desc", UiJobRunner.DefaultDescribeInstruction, "ernieMultiZone", new DateTime(2026, 4, 3, 9, 0, 0, DateTimeKind.Utc), "describe-openai");
-        WriteJobJson(tmp.Root, "job-url-only", "https://example.com/image.png", "ernieMultiZone", new DateTime(2026, 4, 4, 9, 0, 0, DateTimeKind.Utc), "gpt2");
-        WriteGoalLoopJson(tmp.Root, "loop-owner", "Make a clean infographic showing solar system scale", "ernieMultiZone", new DateTime(2026, 6, 1, 10, 0, 0, DateTimeKind.Utc), "gpt2");
+        WriteJobJson(tmp.Root, "job-default-desc", UiJobRunner.DefaultDescribeInstruction, "ernie", new DateTime(2026, 4, 3, 9, 0, 0, DateTimeKind.Utc), "describe-openai");
+        WriteJobJson(tmp.Root, "job-url-only", "https://example.com/image.png", "ernie", new DateTime(2026, 4, 4, 9, 0, 0, DateTimeKind.Utc), "gpt2");
+        WriteGoalLoopJson(tmp.Root, "loop-owner", "Make a clean infographic showing solar system scale", "ernie", new DateTime(2026, 6, 1, 10, 0, 0, DateTimeKind.Utc), "gpt2");
         WriteGoalLoopJson(tmp.Root, "loop-other", "Non-owner goal loop", "dallasVille", new DateTime(2026, 6, 2, 10, 0, 0, DateTimeKind.Utc), "gpt2");
 
         // Vibecoders mode: allowEmptyCreator = false (ONLY ernieMultiZone)
@@ -162,11 +162,11 @@ public class UiPromptArchiveTests
                 tmp.Root,
                 $"job-{i:D2}",
                 $"Sunlit botanical watercolor study number {i} featuring alpine wildflowers and crisp ink labels",
-                "ernieMultiZone",
+                "ernie",
                 new DateTime(2024 + (i % 3), 1 + (i % 12), 10, 12, 0, 0, DateTimeKind.Utc),
                 i % 2 == 0 ? "gpt2" : "ideogram-v45");
         }
-        WriteJobJson(tmp.Root, "job-video", "Gentle morning breeze rippling tall grass in golden sunlight", "ernieMultiZone", new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc), "grok-web-video");
+        WriteJobJson(tmp.Root, "job-video", "Gentle morning breeze rippling tall grass in golden sunlight", "ernie", new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc), "grok-web-video");
 
         var archive = new UiPromptArchive(tmp.DbPath, "local");
         archive.SyncFromInstance(tmp.Root, allowEmptyCreator: true);
@@ -176,7 +176,7 @@ public class UiPromptArchiveTests
         {
             Id = "job-live-99",
             Prompt = "Architectural cutaway diagram of a bright Scandinavian wooden observatory",
-            CreatorLogin = "ernieMultiZone",
+            CreatorLogin = "ernie",
             CreatedAt = new DateTime(2026, 11, 20, 18, 0, 0, DateTimeKind.Utc),
             GeneratorKeys = new[] { "gpt26-sunburst" },
         };

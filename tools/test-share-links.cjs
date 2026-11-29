@@ -42,7 +42,7 @@ function seedJob(saves, id, prompt, createdAt, colors) {
     return `/api/jobs/${id}/images/gpt2/${index}`;
   });
   fs.writeFileSync(path.join(folder, 'images.json'), JSON.stringify(images));
-  fs.writeFileSync(path.join(folder, 'job.json'), JSON.stringify({ Id: id, Prompt: prompt, CreatedBy: 'ernie', CreatorLogin: 'ernieMultiZone',
+  fs.writeFileSync(path.join(folder, 'job.json'), JSON.stringify({ Id: id, Prompt: prompt, CreatedBy: 'ernie', CreatorLogin: 'ernie',
     InputImagePath: '', InputImagePaths: [], InputImageWidth: 0, InputImageHeight: 0, GeneratorKeys: ['gpt2'], CreatedAt: createdAt,
     SourceJobId: '', SourceGenerator: '', SourceIndex: null, Done: true }));
   const at = Date.parse(createdAt);
@@ -75,14 +75,14 @@ async function freePort() {
     const shareToken = crypto.randomBytes(32).toString('hex');
     fs.mkdirSync(path.join(saves, 'UiPublicShares'), { recursive: true });
     fs.writeFileSync(path.join(saves, 'UiPublicShares', shareToken + '.json'), JSON.stringify({ Version: 1, Token: shareToken, IsPage: false,
-      PageToken: '', JobId: liveJob, Generator: 'gpt2', ImageIndex: 0, Owner: 'ernieMultiZone', State: 'sent', CreatedAt: Date.now(), ExpiresAt: Date.now(),
+      PageToken: '', JobId: liveJob, Generator: 'gpt2', ImageIndex: 0, Owner: 'ernie', State: 'sent', CreatedAt: Date.now(), ExpiresAt: Date.now(),
       DestinationHash: '', GuildId: '', ChannelId: '', ServerName: '', ChannelName: '', PublicUrl: '', ThreadDay: '', ThreadName: '',
       Snapshot: { Prompt: livePrompt, Assets: [{ Kind: 'image', Generator: 'gpt2', Index: 0, Label: 'gpt2 · 1' }], Additions: [], TextOutputs: [] } }));
 
     const salt = crypto.randomBytes(16);
     const hash = password => `pbkdf2-sha256$600000$${salt.toString('base64')}$${crypto.pbkdf2Sync(password, salt, 600000, 32, 'sha256').toString('base64')}`;
     fs.writeFileSync(path.join(temporary, 'auth.json'), JSON.stringify({ version: 2, enabled: true, secret: crypto.randomBytes(32).toString('hex'),
-      accounts: ['ernieMultiZone', 'victor', 'bob'].map(username => ({ username, passwordHash: hash(username + '-password') })) }));
+      accounts: ['ernie', 'victor', 'bob'].map(username => ({ username, passwordHash: hash(username + '-password') })) }));
     fs.writeFileSync(path.join(temporary, 'links.json'), JSON.stringify({ version: 1, accounts: [] }));
     fs.writeFileSync(path.join(temporary, 'registry.json'), JSON.stringify({ version: 1, environments: [
       { id: 'one', slug: 'one', name: 'Original', original: true, members: ['victor'], goalLoops: true, video: true, promptRewrite: true }] }));
@@ -145,7 +145,7 @@ async function freePort() {
     page.on('request', request => { if (/discord|vibecoders|fablebot/i.test(request.url())) sends.push(request.url()); });
     await page.goto(`${site}/one/`);
     assert.equal(await page.evaluate(async () => (await fetch('api/auth/login', { method: 'POST',
-      body: new URLSearchParams({ username: 'ernieMultiZone', password: 'ernieMultiZone-password' }) })).status), 200);
+      body: new URLSearchParams({ username: 'ernie', password: 'ernie-password' }) })).status), 200);
     await page.goto(`${site}/one/`);
     const card = page.locator(`#job-${liveJob}`);
     await card.locator('a[data-viewer-image="true"]').first().waitFor();

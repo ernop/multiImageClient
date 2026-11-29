@@ -123,7 +123,7 @@ public sealed class UiLoginLinksTests : IDisposable
         Assert.Throws<InvalidDataException>(() => store.ReplaceCredentials(new string('a', 32), PasswordHash("ok-password")));
         var id = Guid.NewGuid().ToString("N");
         File.WriteAllText(Path.Combine(_root, "owner.json"), """
-            {"version":1,"accounts":[{"id":"REPLACE_ID","login":"ernieMultiZone","displayName":"Ernie","tokenHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revoked":false}]}
+            {"version":1,"accounts":[{"id":"REPLACE_ID","login":"ernie","displayName":"Ernie","tokenHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revoked":false}]}
             """.Replace("REPLACE_ID", id));
         var ownerStore = new UiLoginLinks(Path.Combine(_root, "owner.json"));
         Assert.Throws<InvalidDataException>(() => ownerStore.ReplaceCredentials(id, PasswordHash("new-password")));

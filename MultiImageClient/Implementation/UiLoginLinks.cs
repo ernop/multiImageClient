@@ -14,7 +14,7 @@ namespace MultiImageClient
     // One process owns this bounded, atomic file. Credentials never appear in list responses.
     public sealed class UiLoginLinks
     {
-        public const string OwnerLogin = "ernieMultiZone";
+        public const string OwnerLogin = "ernie";
         private const int MaxAccounts = 500;
         private readonly string _path;
         private readonly object _sync = new();

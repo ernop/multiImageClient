@@ -28,7 +28,7 @@ public sealed class UiTelemetryTests
             }
             """);
 
-            var accepted = store.RecordBatch("ernieMultiZone", "admin", batch);
+            var accepted = store.RecordBatch("ernie", "admin", batch);
             Assert.Equal(3, accepted);
 
             var dailyFile = Path.Combine(dir, "telemetry-2026-11-26.jsonl");

@@ -103,8 +103,8 @@ def prepare(args):
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600000)
     password_hash = "pbkdf2-sha256$600000$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(digest).decode()
     auth = {"version": 2, "enabled": True, "secret": secrets.token_hex(32),
-            "accounts": [{"username": "ernieMultiZone", "passwordHash": password_hash}]}
-    links = {"version": 1, "accounts": [{"id": account_id, "login": "ernieMultiZone", "displayName": "Ernie",
+            "accounts": [{"username": "ernie", "passwordHash": password_hash}]}
+    links = {"version": 1, "accounts": [{"id": account_id, "login": "ernie", "displayName": "Ernie",
             "tokenHash": hashlib.sha256(token_secret.encode()).hexdigest(), "revoked": False}], "defaultGenerators": defaults}
     out = Path(args.output).resolve()
     require(not out.exists(), "The output directory already exists. Choose a fresh private directory.")
@@ -119,7 +119,7 @@ def prepare(args):
     if not manifest["managed"]: write_private(out / "login-links.json", links)
     if not manifest["managed"]:
         write_private(out / "owner-access.txt", f"Owner login link: {base}/enter.html#{account_id}.{token_secret}\n"
-                      f"Recovery username: ernieMultiZone\nRecovery password: {password}\n")
+                      f"Recovery username: ernie\nRecovery password: {password}\n")
     if cookie_source:
         write_private(out / "grok-cookies.txt", cookie_source.read_text())
     print("Prepared private environment files. Managed environments use the existing global accounts.")

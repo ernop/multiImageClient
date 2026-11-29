@@ -242,7 +242,7 @@ public sealed class DirectedPromptRewriteTests
                 {
                     Prompt = s.Prompt,
                     CreatedBy = "Ernest",
-                    CreatorLogin = "ernieMultiZone",
+                    CreatorLogin = UiLoginLinks.OwnerLogin,
                     GeneratorKeys = new[] { s.Gen },
                     Rewrite = new UiJobRewrite(
                         $"ex-{s.Slot}",
@@ -335,7 +335,7 @@ public sealed class DirectedPromptRewriteTests
                 {
                     Prompt = $"Writer {slot} multi-endpoint rewrite.",
                     CreatedBy = "Ernest",
-                    CreatorLogin = "ernieMultiZone",
+                    CreatorLogin = UiLoginLinks.OwnerLogin,
                     GeneratorKeys = gens,
                     Rewrite = new UiJobRewrite($"ex-m-{slot}", model, sourcePrompt, "", false, multiGroupId, slot, 2),
                 };

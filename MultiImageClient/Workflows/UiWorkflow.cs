@@ -61,7 +61,7 @@ namespace MultiImageClient
     ///   POST /api/auth/login|logout            shared-site access gate (only when UiAuthFilePath is set)
     public partial class UiWorkflow
     {
-        private const string VisibilityOverrideLogin = "ernieMultiZone";
+        private const string VisibilityOverrideLogin = UiLoginLinks.OwnerLogin;
         private const string LocalVisibilityActor = "local-instance-owner";
 
         private static bool SupportsImageAspectOverride(string key)

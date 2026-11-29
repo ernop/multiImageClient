@@ -21,10 +21,10 @@ async function start(id) {
   const port = await freePort();
   const salt = crypto.randomBytes(16);
   const passwordHash = `pbkdf2-sha256$600000$${salt.toString('base64')}$${crypto.pbkdf2Sync('fixture-password', salt, 600000, 32, 'sha256').toString('base64')}`;
-  const auth = {version:2, enabled:true, secret:crypto.randomBytes(32).toString('hex'), accounts:[{username:'ernieMultiZone',passwordHash}]};
+  const auth = {version:2, enabled:true, secret:crypto.randomBytes(32).toString('hex'), accounts:[{username:'ernie',passwordHash}]};
   const accountId = crypto.randomUUID().replaceAll('-', ''); const secret = crypto.randomBytes(32).toString('base64url');
   const link = `https://environment.test/${id}/enter.html#${accountId}.${secret}`;
-  const links = {version:1, accounts:[{id:accountId, login:'ernieMultiZone', displayName:'Ernie',tokenHash:sha(secret),revoked:false}],defaultGenerators:['gpt2']};
+  const links = {version:1, accounts:[{id:accountId, login:'ernie', displayName:'Ernie',tokenHash:sha(secret),revoked:false}],defaultGenerators:['gpt2']};
   fs.writeFileSync(path.join(directory,'auth.json'), JSON.stringify(auth));
   fs.writeFileSync(path.join(directory,'links.json'), JSON.stringify(links));
   const settings = { LogFilePath:path.join(directory,'log.txt'), ImageDownloadBaseFolder:path.join(directory,'saves'),
