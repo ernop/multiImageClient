@@ -77,8 +77,8 @@ namespace MultiImageClient
         // grok-web path is workflow-level (--grok-web) and not a REPL slot.
         private static readonly string[] KnownGenerators =
             {
-                "gpt2", "gpt25-sunburst", "gpt25-flare", "grok-api", "grok-api-pro",
-                "ideogram-v45", "ideogram", "ideogram-v4", "ideogram-v3", "ideogram-v2",
+                "gpt26-sunburst", "gpt26-flare", "gpt2", "gpt25-sunburst", "gpt25-flare", "grok-api", "grok-api-pro",
+                "ideogram-v46", "ideogram-v45", "ideogram", "ideogram-v4", "ideogram-v3", "ideogram-v2",
                 "recraft", "bfl", "bfl-pro", "bfl-max", "bfl-flex", "bfl-klein4",
                 "bfl-klein9-preview", "bfl-klein9", "bfl-kontext-pro", "bfl-kontext-max",
                 "bfl-1.1-ultra", "bfl-1.1", "bfl-flux-pro", "bfl-dev",
@@ -111,11 +111,9 @@ namespace MultiImageClient
             _concurrency = options.ReplConcurrency < 1 ? 1 : options.ReplConcurrency;
             _concurrencyLimit = new SemaphoreSlim(_concurrency);
 
-            // Default active set: gpt-image-2 + grok-api (standard tier).
-            // Both fire in parallel for each dispatched prompt. Grok is only
-            // added if an API key is present so the REPL still works on
-            // gpt-only setups. Users can :gens add / remove at runtime.
-            _active["gpt2"] = BuildGpt2(_size, _quality, _moderation, _imageCount);
+            // Default active set: gpt-image-2.6 (sunburst + flare) + grok-api.
+            _active["gpt26-sunburst"] = BuildNamed("gpt26-sunburst");
+            _active["gpt26-flare"] = BuildNamed("gpt26-flare");
             if (!string.IsNullOrWhiteSpace(_settings.XAIGrokApiKey))
             {
                 _active["grok-api"] = BuildNamed("grok-api");
@@ -373,7 +371,8 @@ namespace MultiImageClient
 
                 case "reset":
                     _active.Clear();
-                    _active["gpt2"] = BuildGpt2(_size, _quality, _moderation, _imageCount);
+                    _active["gpt26-sunburst"] = BuildNamed("gpt26-sunburst");
+                    _active["gpt26-flare"] = BuildNamed("gpt26-flare");
                     if (!string.IsNullOrWhiteSpace(_settings.XAIGrokApiKey))
                     {
                         _active["grok-api"] = BuildNamed("grok-api");
@@ -682,7 +681,7 @@ namespace MultiImageClient
             {
                 _active["gpt2"] = BuildGpt2(_size, _quality, _moderation, _imageCount);
             }
-            foreach (var slot in new[] { "gpt25-sunburst", "gpt25-flare" })
+            foreach (var slot in new[] { "gpt26-sunburst", "gpt26-flare", "gpt25-sunburst", "gpt25-flare" })
             {
                 if (_active.ContainsKey(slot))
                 {
@@ -759,6 +758,18 @@ namespace MultiImageClient
         {
             switch (name.ToLowerInvariant())
             {
+                case "gpt26-sunburst":
+                    return BuildGptImageFamily(
+                        GptImage2Generator.Sunburst26ModelId,
+                        ImageGeneratorApiType.GptImage26Sunburst,
+                        _size, _quality, _moderation, _imageCount);
+
+                case "gpt26-flare":
+                    return BuildGptImageFamily(
+                        GptImage2Generator.Flare26ModelId,
+                        ImageGeneratorApiType.GptImage26Flare,
+                        _size, _quality, _moderation, _imageCount);
+
                 case "gpt2":
                     return BuildGpt2(_size, _quality, _moderation, _imageCount);
 
@@ -792,6 +803,14 @@ namespace MultiImageClient
                         aspectRatio: "1:1", quality: "medium", resolution: "2k", settings: _settings);
 
                 // "dalle3" removed: OpenAI retired dall-e-3 on 2026-05-12.
+
+                case "ideogram-v46":
+                    RequireKey(_settings.IdeogramApiKey, "IdeogramApiKey", "ideogram-v46");
+                    return new IdeogramV45Generator(
+                        _settings.IdeogramApiKey, _concurrency,
+                        "2048x2048", IdeogramV45Quality.high,
+                        _stats, "repl",
+                        apiType: ImageGeneratorApiType.IdeogramV46);
 
                 case "ideogram-v45":
                     RequireKey(_settings.IdeogramApiKey, "IdeogramApiKey", "ideogram-v45");

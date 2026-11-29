@@ -111,3 +111,13 @@ test("insertAtTag inserts compact @Name with word spacing", () => {
   assert.equal(res.text, "A photo of @Biscuit ");
   assert.equal(res.caret, res.text.length);
 });
+
+test("owner private character wins over a same-named public character from another account", () => {
+  const mixed = [
+    { id: "pub-1", name: "Biscuit", description: "shared Shiba Inu", visibility: "public", isOwner: false },
+    { id: "priv-1", name: "Biscuit", description: "my own brown terrier", visibility: "private", isOwner: true },
+  ];
+  const expanded = characters.expandAtTags("@Biscuit in a park", mixed);
+  assert.equal(expanded.text, "Biscuit (my own brown terrier) in a park");
+  assert.deepEqual(expanded.expanded.map((c) => c.id), ["priv-1"]);
+});

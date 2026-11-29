@@ -174,5 +174,114 @@ namespace MultiImageClient
             Assert.Null(links.Defaults());
             Assert.True(store.MigrationApplied(UiWorkflow.Ideogram45EnvironmentDefaultsMigration));
         }
+
+        [Fact]
+        public void CatalogMarksGpt26AndIdeogram46AsDefaultAndSotaAndRetiresPriorFromSota()
+        {
+            var defaultKeys = UiTargetCatalog.UiConfigTargets
+                .Where(t => t.DefaultSelected)
+                .Select(t => t.Key)
+                .ToHashSet(StringComparer.Ordinal);
+            Assert.Contains(UiJobRunner.KeyGpt26Sunburst, defaultKeys);
+            Assert.Contains(UiJobRunner.KeyGpt26Flare, defaultKeys);
+            Assert.Contains(UiJobRunner.KeyIdeogramV46, defaultKeys);
+            Assert.DoesNotContain(UiJobRunner.KeyGpt2, defaultKeys);
+            Assert.DoesNotContain(UiJobRunner.KeyGpt25Sunburst, defaultKeys);
+            Assert.DoesNotContain(UiJobRunner.KeyGpt25Flare, defaultKeys);
+            Assert.DoesNotContain(UiJobRunner.KeyIdeogramV45, defaultKeys);
+            Assert.DoesNotContain(UiJobRunner.KeyIdeogram, defaultKeys);
+
+            var sota = UiTargetCatalog.StandardGroups.Single(g => g.Id == "only-sota").GeneratorKeys;
+            Assert.Contains(UiJobRunner.KeyGpt26Sunburst, sota);
+            Assert.Contains(UiJobRunner.KeyGpt26Flare, sota);
+            Assert.Contains(UiJobRunner.KeyIdeogramV46, sota);
+            Assert.DoesNotContain(UiJobRunner.KeyGpt2, sota);
+            Assert.DoesNotContain(UiJobRunner.KeyGpt25Sunburst, sota);
+            Assert.DoesNotContain(UiJobRunner.KeyGpt25Flare, sota);
+            Assert.DoesNotContain(UiJobRunner.KeyIdeogramV45, sota);
+            Assert.DoesNotContain(UiJobRunner.KeyIdeogram, sota);
+        }
+
+        [Fact]
+        public void Gpt26AndIdeogram46AccountMigrationUpgradesOnceRespectsHiddenAndKeepsLaterRemovals()
+        {
+            var store = new UiCommunityStore(Settings());
+            store.SaveGeneratorPreferences(Preferences(
+                "austin",
+                new List<string> { "gpt2", "grok-web", "ideogram", "bfl", "google", "ideogram-v45" }));
+            store.SaveGeneratorPreferences(Preferences(
+                "ernie",
+                new List<string> { "grok-web", "ideogram", "google", "gpt25-flare", "gpt25-sunburst", "ideogram-v45" },
+                new List<string> { UiJobRunner.KeyGpt26Flare }));
+            store.SaveGeneratorPreferences(Preferences(
+                "already",
+                new List<string> { UiJobRunner.KeyGpt26Sunburst, UiJobRunner.KeyGpt26Flare, UiJobRunner.KeyIdeogramV46 }));
+
+            Assert.Equal(2, UiWorkflow.UpgradeGpt26AndIdeogram46AccountDefaultsOnce(store));
+            Assert.Equal(
+                new[] { UiJobRunner.KeyGpt26Sunburst, UiJobRunner.KeyGpt26Flare, "grok-web", UiJobRunner.KeyIdeogramV46, "bfl", "google" },
+                store.GetGeneratorPreferences("austin")!.DefaultSelectedKeys);
+            Assert.Equal(
+                new[] { "grok-web", UiJobRunner.KeyIdeogramV46, "google", UiJobRunner.KeyGpt26Sunburst },
+                store.GetGeneratorPreferences("ernie")!.DefaultSelectedKeys);
+            Assert.Equal(
+                new[] { UiJobRunner.KeyGpt26Sunburst, UiJobRunner.KeyGpt26Flare, UiJobRunner.KeyIdeogramV46 },
+                store.GetGeneratorPreferences("already")!.DefaultSelectedKeys);
+            Assert.True(store.MigrationApplied(UiWorkflow.Gpt26AndIdeogram46AccountDefaultsMigration));
+
+            // Later removal by the user stays removed on restart.
+            store.SaveGeneratorPreferences(Preferences("austin", new List<string> { "grok-web" }));
+            var restarted = new UiCommunityStore(Settings());
+            Assert.Equal(0, UiWorkflow.UpgradeGpt26AndIdeogram46AccountDefaultsOnce(restarted));
+            Assert.Equal(new[] { "grok-web" }, restarted.GetGeneratorPreferences("austin")!.DefaultSelectedKeys);
+        }
+
+        [Fact]
+        public void Gpt26AndIdeogram46EnvironmentMigrationUpgradesRegistryAndStandaloneOnce()
+        {
+            var settings = Settings(controller: true);
+            var store = new UiCommunityStore(settings);
+            var registry = Registry();
+
+            Assert.Equal(2, UiWorkflow.UpgradeGpt26AndIdeogram46EnvironmentDefaultsOnce(settings, store, registry, null));
+            Assert.Equal(
+                new[] { UiJobRunner.KeyGpt26Sunburst, UiJobRunner.KeyGpt26Flare, UiJobRunner.KeyIdeogramV46 },
+                registry.Get("original").DefaultGenerators);
+            Assert.Equal(
+                new[] { UiJobRunner.KeyGpt26Sunburst, UiJobRunner.KeyGpt26Flare, UiJobRunner.KeyIdeogramV46 },
+                registry.Get("vibecoders-ai-generation").DefaultGenerators);
+            Assert.Null(registry.Get("third").DefaultGenerators);
+            Assert.True(store.MigrationApplied(UiWorkflow.Gpt26AndIdeogram46EnvironmentDefaultsMigration));
+
+            var original = registry.Get("original");
+            original.DefaultGenerators = new List<string> { UiJobRunner.KeyGpt26Sunburst };
+            registry.Save(original);
+            Assert.Equal(0, UiWorkflow.UpgradeGpt26AndIdeogram46EnvironmentDefaultsOnce(settings, store, registry, null));
+            Assert.Equal(new[] { UiJobRunner.KeyGpt26Sunburst }, registry.Get("original").DefaultGenerators);
+
+            var standaloneRoot = Directory.CreateTempSubdirectory("mic-default-migration-standalone-").FullName;
+            try
+            {
+                var standaloneSettings = new Settings
+                {
+                    ImageDownloadBaseFolder = standaloneRoot,
+                    UiCommunityDbPath = Path.Combine(standaloneRoot, "community.sqlite3"),
+                };
+                var standaloneStore = new UiCommunityStore(standaloneSettings);
+                var linksPath = Path.Combine(standaloneRoot, "links.json");
+                File.WriteAllText(linksPath, "{\"version\":1,\"accounts\":[],\"defaultGenerators\":[\"gpt2\",\"ideogram-v45\"]}");
+                var links = new UiLoginLinks(linksPath);
+
+                Assert.Equal(1, UiWorkflow.UpgradeGpt26AndIdeogram46EnvironmentDefaultsOnce(standaloneSettings, standaloneStore, null, links));
+                Assert.Equal(
+                    new[] { UiJobRunner.KeyGpt26Sunburst, UiJobRunner.KeyGpt26Flare, UiJobRunner.KeyIdeogramV46 },
+                    links.Defaults());
+                Assert.Equal(0, UiWorkflow.UpgradeGpt26AndIdeogram46EnvironmentDefaultsOnce(standaloneSettings, standaloneStore, null, links));
+            }
+            finally
+            {
+                try { Directory.Delete(standaloneRoot, true); } catch (IOException) { }
+            }
+        }
     }
 }

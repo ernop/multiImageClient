@@ -9,11 +9,25 @@
   }
 })(typeof globalThis === "object" ? globalThis : this, function createPersonalConfigurationSchema() {
   const Format = "MultiImageClient personalized configuration";
-  const Version = 9;
+  const Version = 10;
   // Owner decision 2026-10-10: version 4 adds Ideogram 4.5 once to each saved
   // default list. The version records that the addition happened, so a later
   // removal stays removed. See docs/ideogram-45-support.md.
   const Version4DefaultKey = "ideogram-v45";
+  // Owner decision 2026-11-28: version 10 upgrades superseded GPT (gpt2,
+  // gpt25-*) and Ideogram (ideogram, ideogram-v45) defaults once to
+  // gpt26-sunburst, gpt26-flare, and ideogram-v46, skipping explicitly hidden
+  // keys so later removals stick. See docs/model-catalog-2026-11.md.
+  const Version10UpgradeGroups = Object.freeze([
+    Object.freeze({
+      removeKeys: Object.freeze(["gpt2", "gpt25-sunburst", "gpt25-flare"]),
+      addKeys: Object.freeze(["gpt26-sunburst", "gpt26-flare"]),
+    }),
+    Object.freeze({
+      removeKeys: Object.freeze(["ideogram", "ideogram-v45"]),
+      addKeys: Object.freeze(["ideogram-v46"]),
+    }),
+  ]);
   // Version 5 (2026-11-03) adds the split dialog's instruction and style
   // note. An empty instruction means the server's default instruction.
   // See docs/prompt-split-prd.md.
@@ -27,6 +41,9 @@
   // { name, text }, initially empty).
   // Version 9 (2026-11-28) adds uiSettings.darkMode (boolean, default false)
   // for the opt-in dark mode toggle across composer and companion pages.
+  // Version 10 (2026-11-28) upgrades saved defaultSelectedKeys once so GPT
+  // Image 2.6 (sunburst + flare) and Ideogram 4.6 supersede prior GPT 2/2.5
+  // and Ideogram 4.0/4.5 defaults.
   const PromptAssistantModelSlots = Object.freeze([
     "advice",
     "fleshOutPrimary",
@@ -132,6 +149,7 @@
     if (parsed.version === 6) parsed = migrateVersion6(parsed);
     if (parsed.version === 7) parsed = migrateVersion7(parsed);
     if (parsed.version === 8) parsed = migrateVersion8(parsed);
+    if (parsed.version === 9) parsed = migrateVersion9(parsed);
     if (parsed.version !== Version) {
       throw new Error(
         `stored personal configuration version ${String(parsed.version)} is unsupported; expected ${Version}`);
@@ -242,6 +260,69 @@
         ...raw.uiSettings,
         darkMode: false,
       },
+    };
+  }
+
+  function upgradeVersion10DefaultKeys(preferences) {
+    if (!preferences || typeof preferences !== "object" || Array.isArray(preferences) ||
+        !Array.isArray(preferences.defaultSelectedKeys) ||
+        !Array.isArray(preferences.hiddenGeneratorKeys)) {
+      throw new Error("saved generator preferences lack the default or hidden list");
+    }
+    const hidden = new Set(preferences.hiddenGeneratorKeys);
+    const result = [];
+    const emitted = new Set();
+    const groupEmitted = Version10UpgradeGroups.map(() => false);
+
+    function emitGroup(index) {
+      if (groupEmitted[index]) return;
+      groupEmitted[index] = true;
+      for (const addKey of Version10UpgradeGroups[index].addKeys) {
+        if (!hidden.has(addKey) && !emitted.has(addKey)) {
+          emitted.add(addKey);
+          result.push(addKey);
+        }
+      }
+    }
+
+    for (const key of preferences.defaultSelectedKeys) {
+      let matchedGroup = -1;
+      for (let i = 0; i < Version10UpgradeGroups.length; i++) {
+        if (Version10UpgradeGroups[i].removeKeys.includes(key)) {
+          matchedGroup = i;
+          break;
+        }
+      }
+      if (matchedGroup >= 0) {
+        emitGroup(matchedGroup);
+        continue;
+      }
+      if (!emitted.has(key)) {
+        emitted.add(key);
+        result.push(key);
+      }
+    }
+    for (let i = 0; i < Version10UpgradeGroups.length; i++) {
+      emitGroup(i);
+    }
+    if (result.length === preferences.defaultSelectedKeys.length &&
+        result.every((key, i) => key === preferences.defaultSelectedKeys[i])) {
+      return preferences;
+    }
+    return { ...preferences, defaultSelectedKeys: result };
+  }
+
+  function migrateVersion9(raw) {
+    if (raw?.format !== Format || raw?.version !== 9) {
+      throw new Error("invalid version 9 configuration");
+    }
+    if (!Object.hasOwn(raw, "generatorPreferences")) {
+      return { ...raw, version: 10 };
+    }
+    return {
+      ...raw,
+      version: 10,
+      generatorPreferences: upgradeVersion10DefaultKeys(raw.generatorPreferences),
     };
   }
 
@@ -363,7 +444,9 @@
     migrateVersion6,
     migrateVersion7,
     migrateVersion8,
+    migrateVersion9,
     addVersion4DefaultKey,
+    upgradeVersion10DefaultKeys,
     browserFields,
     saveGeneratorPreferences,
     readDarkMode,

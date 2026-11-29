@@ -71,3 +71,19 @@ Owner decision (2026-11-26): every internal text/manager default now uses **Gemi
 - Prompt advice (`DirectedPromptRewrite.DefaultAdviceKey`), primary flesh-out (`DefaultFleshOutPrimaryKey`), over-limit condense (`DefaultCondenseKey`), multi-page split (`PromptSplit.ModelKey`), and character writer (`PromptSubjectSynthesis.DefaultModelKey`): `manager-gemini-4-neon`.
 - Secondary flesh-out quick button (`DefaultFleshOutSecondaryKey`): `manager-claude-opus-5-5` so the two quick buttons offer distinct model families (`Gemini 4 Neon` and `Opus 5.5`).
 - Fixed `UiWorkflow.cs` `claudeAdviceProblem` to check `DirectedPromptRewrite.AvailabilityProblem(DirectedPromptRewrite.AdviceModel, settings)` instead of hardcoding `AnthropicApiKey`.
+
+## SOTA default image model upgrade — 2026-11-28
+
+Owner decision (2026-11-28): GPT Image 2.6 (`gpt26-sunburst`, `gpt26-flare`) and Ideogram 4.6 (`ideogram-v46`) replace prior GPT Image (`gpt2`, `gpt25-sunburst`, `gpt25-flare`) and Ideogram (`ideogram`, `ideogram-v45`) models as defaults and SOTA everywhere for everyone.
+
+- **Catalog (`UiTargetCatalog.cs`):**
+  - `DefaultSelected = true` on `gpt26-sunburst`, `gpt26-flare`, and `ideogram-v46`; cleared on `gpt2`, `ideogram-v45`, and `ideogram`.
+  - `only-sota` drops superseded `gpt25-sunburst`, `gpt25-flare`, `ideogram-v45`, and `ideogram`, leaving `google`, `gpt26-sunburst`, `gpt26-flare`, `grok-web`, `grok-api-pro`, `ideogram-v46`, and `bfl-flux3`. All prior models stay selectable under `All models`.
+- **One-time migrations (`UiWorkflow.DefaultSelectionMigration.cs`, `UiCommunity.cs`):**
+  - `2026-11-28-gpt26-ideogram46-account-defaults`: upgrades every saved account's `default_selected_keys_json` once in place, replacing superseded GPT/Ideogram keys with `gpt26-sunburst`, `gpt26-flare`, and `ideogram-v46` while skipping keys in `hidden_generator_keys_json`.
+  - `2026-11-28-gpt26-ideogram46-environment-defaults`: upgrades every environment default list in `registry.json` (on the controller) or standalone `links.json` once. Later manual edits stay intact because both migrations record their IDs in `ui_migrations`.
+- **Browser portable personal configuration (`personal-config.js` Version 10):**
+  - `migrateVersion9` applies the same one-time default replacement to stored Version 9 documents and imported configs while respecting `hiddenGeneratorKeys`.
+- **New environments, CLI, and REPL:**
+  - `admin.js` and `deploy/environment-controller.py` seed newly created environments with `["gpt26-sunburst", "gpt26-flare", "ideogram-v46", "google"]`.
+  - `GeneratorGroups.cs` (`GetAll`, `GetOnePerProviderCatalog`, `GetProviderSampleReviewSet`) and `ReplWorkflow.cs` (`_active` defaults and `:gens reset`) default to GPT Image 2.6 and Ideogram 4.6 while keeping older short names runnable.

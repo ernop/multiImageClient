@@ -60,7 +60,7 @@ def initialize():
          'members': [a['username'] for a in auth['accounts'] if a['username'] != 'ernieMultiZone']},
         {'id': 'vibecoders-ai-generation', 'slug': 'vibecoders-ai-generation', 'name': 'Vibecoders AI Generation',
          'original': False, 'goalLoops': True, 'video': True, 'promptRewrite': True, 'vibecodersSharing': False,
-         'members': [], 'defaultGenerators': ['gpt2', 'googlepro']}]}
+         'members': [], 'defaultGenerators': ['gpt26-sunburst', 'gpt26-flare', 'ideogram-v46', 'google']}]}
     private_json(ROOT / 'state/registry.json', registry, owner.pw_uid, group.gr_gid)
     backup = SETTINGS.with_name('settings.before-global-environments.json')
     provision.require(not backup.exists(), 'The settings backup already exists.')

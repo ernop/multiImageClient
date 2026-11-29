@@ -321,4 +321,22 @@ Owner request: add a toggleable dark mode for users who prefer dark surfaces whi
 Implementation: `personal-config.js`, `theme.js`, `style.css`, `goal.css`, `viewer.css`, `index.html`, `goal.html`, `recap.html`, `admin.html`, `prompt-archive.html`, `app.js`.
 Tests: `Ui/tests/personal-config.test.js`, `tools/test-dark-mode-browser.cjs`, `tools/test-phone-layout-browser.cjs`, `tools/test-global-append-preload.cjs`, `tools/test-mcphee-browser.cjs`.
 
+## Inline `{a|b|c}` pipe fanout — 2026-11-28
+
+Owner request (2026-11-28): allow pipe (`|`) prompt fanout inside the composer so users can run several phrasing, style, or character variations in one click.
+
+- **Syntax (`prompt-fanout.js`):**
+  - Any curly-brace group containing an unescaped `|` (`{red|blue|green}`) expands deterministically; multiple groups take the Cartesian product; nested groups expand recursively.
+  - Braces without `|` (`{name}`) and bare pipes outside braces (`OPEN | 24 HRS`) pass through unchanged so prose, signs, and JSON do not accidentally fan out.
+  - Escape literal syntax characters with `\{`, `\|`, or `\}`.
+  - Optional empty branches (`a {small|} fox` or `a {small |}fox`) preserve clean word spacing without double spaces or fused words.
+  - Unclosed fanout braces (`{a|b`), all-empty groups (`{|}`), and expansions exceeding **16 variants** (`MaxVariants = 16`) fail closed with an explicit error and submit zero jobs.
+- **Composer integration:**
+  - `#prompt-field-actions` includes a **`{a|b}`** button (`#prompt-fanout-insert`) that wraps selected text as `{selected|}` or inserts `{option A|option B}` for fast entry on desktop and phone keyboards.
+  - `#prompt-fanout-notice` appears under `#prompt` whenever fanout syntax or an error is active, showing exact variant/render counts, a **preview variants** toggle listing every expanded prompt, and updating `#send` to `Generate (N variants)`.
+  - At submit time, pipe expansion runs first, then `@Character` expansion and reference photo attachment run independently per variant (so `{@Ernie|@Austin}` sends each character's own description and reference photo to its own job). Prompt-length checks inspect the longest expanded variant for each selected model.
+
+Implementation: `prompt-fanout.js`, `index.html`, `app.js`, `style.css`.
+Tests: `Ui/tests/prompt-fanout.test.js`, `tools/test-pipe-fanout-browser.cjs`.
+
 

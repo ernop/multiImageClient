@@ -255,6 +255,77 @@ public sealed class SubjectTagTests
         Assert.Contains("vintage leather jacket", match.Prompt);
     }
 
+    [Fact]
+    public void PublicCharactersAreVisibleAcrossAccountsWhileEditAndDeleteStayRestricted()
+    {
+        using var temp = new TempFolder();
+        var store = new UiCommunityStore(temp.Settings());
+
+        var alicePrivate = store.SaveSubjectTag("login:alice", "Alice", null, "SecretCat", "character", "",
+            "manual", "a small tabby cat", "", null, "", 1_000, UiCommunityStore.SubjectVisibilityPrivate);
+        var alicePublic = store.SaveSubjectTag("login:alice", "Alice", null, "Biscuit", "character", "",
+            "manual", "a cream Shiba Inu with a red collar", "", null, "", 2_000, UiCommunityStore.SubjectVisibilityPublic);
+        Assert.Equal("private", alicePrivate.Visibility);
+        Assert.Equal("public", alicePublic.Visibility);
+
+        // Invalid visibility fails closed.
+        Assert.Throws<InvalidDataException>(() => store.SaveSubjectTag("login:alice", "Alice", null, "BadVis", "character", "",
+            "manual", "desc", "", null, "", 2_500, "team"));
+
+        // Bob sees Alice's public character (and can resolve it for image reads), but never Alice's private character.
+        var bobList = store.ListSubjectTags("login:bob");
+        Assert.Equal(new[] { "Biscuit" }, bobList.Select(t => t.Name));
+        Assert.NotNull(store.GetVisibleSubjectTagById("login:bob", alicePublic.Id));
+        Assert.Null(store.GetVisibleSubjectTagById("login:bob", alicePrivate.Id));
+
+        // Bob cannot publish a duplicate public name, but can create his own private character with the same name.
+        var publicCollision = Assert.Throws<InvalidDataException>(() => store.SaveSubjectTag(
+            "login:bob", "Bob", null, "biscuit", "character", "", "manual", "another dog", "", null, "", 3_000,
+            UiCommunityStore.SubjectVisibilityPublic));
+        Assert.Contains("public character named Biscuit already exists", publicCollision.Message);
+
+        var bobPrivate = store.SaveSubjectTag("login:bob", "Bob", null, "Biscuit", "character", "",
+            "manual", "Bob's own brown terrier", "", null, "", 3_500, UiCommunityStore.SubjectVisibilityPrivate);
+        var bobVisible = store.ListSubjectTags("login:bob");
+        Assert.Equal(2, bobVisible.Count);
+        Assert.Equal(bobPrivate.Id, bobVisible[0].Id); // Owner's own character sorts ahead of shared public duplicate.
+        Assert.Equal(alicePublic.Id, bobVisible[1].Id);
+
+        // Non-owner cannot edit, change photo, or delete a public character.
+        Assert.Throws<UnauthorizedAccessException>(() => store.SaveSubjectTag("login:bob", "Bob", alicePublic.Id, "Biscuit",
+            "character", "", "manual", "vandalized", "", null, "", 4_000, UiCommunityStore.SubjectVisibilityPublic));
+        Assert.Throws<UnauthorizedAccessException>(() => store.UpdateSubjectTagImage(
+            "login:bob", alicePublic.Id, "hijack.png", "image/png", 100, 100, 4_100));
+        Assert.Throws<UnauthorizedAccessException>(() => store.DeleteSubjectTag("login:bob", alicePublic.Id));
+
+        // Admin moderation of a public character preserves the original owner identity, while never touching private ones.
+        var moderated = store.SaveSubjectTag("login:ernieMultiZone", "ernieMultiZone", alicePublic.Id, "Biscuit",
+            "character", "", "manual", "a cream Shiba Inu with a bright red collar", "", null, "", 4_500,
+            UiCommunityStore.SubjectVisibilityPublic, allowAdminPublicEdit: true);
+        Assert.Equal("login:alice", moderated.IdentityKey);
+        Assert.Equal("Alice", moderated.ActorDisplay);
+        Assert.Throws<InvalidDataException>(() => store.SaveSubjectTag("login:ernieMultiZone", "ernieMultiZone",
+            alicePrivate.Id, "SecretCat", "character", "", "manual", "nope", "", null, "", 4_600,
+            UiCommunityStore.SubjectVisibilityPrivate, allowAdminPublicEdit: true));
+
+        // Owner can toggle visibility back to private; Bob immediately stops seeing it.
+        var madePrivate = store.SaveSubjectTag("login:alice", "Alice", alicePublic.Id, "Biscuit",
+            "character", "", "manual", "a cream Shiba Inu with a bright red collar", "", null, "", 5_000,
+            UiCommunityStore.SubjectVisibilityPrivate);
+        Assert.Equal("private", madePrivate.Visibility);
+        Assert.Equal(new[] { bobPrivate.Id }, store.ListSubjectTags("login:bob").Select(t => t.Id));
+    }
+
+    [Fact]
+    public void PhotoDescriptionNormalizationStripsWrappingAndFailsOnEmpty()
+    {
+        Assert.Equal("a cheerful Shiba Inu with a red collar",
+            PromptSubjectSynthesis.NormalizePhotoDescription("  (a cheerful   Shiba Inu\nwith a red collar)  "));
+        Assert.Equal("a blue ceramic teapot with brass trim",
+            PromptSubjectSynthesis.NormalizePhotoDescription("```text\n\"a blue ceramic teapot with brass trim\"\n```"));
+        Assert.Throws<InvalidDataException>(() => PromptSubjectSynthesis.NormalizePhotoDescription("   "));
+    }
+
     private sealed class FakeWriter : IManagerChatClient
     {
         private readonly string _reply;

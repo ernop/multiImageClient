@@ -71,7 +71,8 @@ namespace MultiImageClient
 
             return new List<IImageGenerator>
             {
-                GptImage2RandomMinimalSafety(),
+                GptImage26Sunburst_Square(),
+                GptImage26Flare_Square(),
                 // --- fixed gpt-image-2 variants, useful for targeted tests ---
                 // GptImage2HighSquare(),
                 // GptImage2MediumPortrait(),
@@ -135,9 +136,11 @@ namespace MultiImageClient
             var list = new List<ProviderPreset>
             {
                 new("workflow.mock.local", "Workflow Mock local PNG (free)", "Workflow", () => new MockWorkflowImageGenerator()),
+                new("openai.gpt-image-2.6-sunburst.square", "gpt-image-2.6 sunburst square", "OpenAI", GptImage26Sunburst_Square),
+                new("openai.gpt-image-2.6-flare.square", "gpt-image-2.6 flare square", "OpenAI", GptImage26Flare_Square),
                 new("openai.gpt-image-2.low.square", "gpt-image-2 low square", "OpenAI", GptImage2LowSquare),
-                new("openai.gpt-image-1.low.square", "gpt-image-1 low square", "OpenAI", GptImage1LowSquare),
                 new("openai.gpt-image-1-mini.low.square", "gpt-image-1-mini low square", "OpenAI", GptImageMiniLowSquare),
+                new("ideogram.v46.square", "Ideogram 4.6 square", "Ideogram", IdeogramV46_Square),
                 new("ideogram.v4.default.square", "Ideogram 4.0 DEFAULT square", "Ideogram", IdeogramV4_Square),
                 new("bfl.flux-2-pro-preview.square", "BFL Flux 2 Pro Preview square", "BFL", BFLFlux2ProPreview_Square),
                 new("krea.krea-2-medium.square", "Krea 2 Medium square", "Krea", Krea2Medium_Square),
@@ -245,14 +248,14 @@ namespace MultiImageClient
             return new List<IImageGenerator>
             {
                 GrokImagine_Square(),
-                IdeogramV4_Square(),
+                IdeogramV46_Square(),
                 RecraftV41AnyStyle(),
                 BFLFlux2ProPreview_Square(),
                 Krea2Medium_Square(),
                 LocalFlux2Klein_Custom(),
                 LocalZImageTurbo_Custom(),
                 GeminiNanoBananaPro(),
-                GptImage2LowSquare(),
+                GptImage26Sunburst_Square(),
             };
         }
 

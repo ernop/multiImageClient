@@ -667,24 +667,44 @@ namespace MultiImageClient
                 }
             }
 
-            static object SerializeSubjectTag(UiSubjectTagRecord record) => new
+            static object SerializeSubjectTag(
+                UiSubjectTagRecord record,
+                string callerIdentityKey,
+                bool callerIsAdmin,
+                UiProfileSnapshot profiles)
             {
-                id = record.Id,
-                name = record.Name,
-                kind = record.Kind,
-                searchQuery = record.SearchQuery,
-                model = record.Model,
-                description = record.Description,
-                sourceSummary = record.SourceSummary,
-                matchedPromptsCount = record.MatchedPromptsCount,
-                updatedAtUnixMs = record.UpdatedAtUnixMs,
-                hasImage = record.ImageFile.Length > 0,
-                imageUrl = record.ImageFile.Length > 0
-                    ? $"api/prompt/subjects/{Uri.EscapeDataString(record.Id)}/image?v={record.UpdatedAtUnixMs}"
-                    : "",
-                imageWidth = record.ImageWidth,
-                imageHeight = record.ImageHeight,
-            };
+                var isOwner = string.Equals(record.IdentityKey, callerIdentityKey, StringComparison.Ordinal);
+                var isPublic = string.Equals(record.Visibility, UiCommunityStore.SubjectVisibilityPublic, StringComparison.Ordinal);
+                var canEdit = isOwner || (callerIsAdmin && isPublic);
+                var ownerLogin = record.IdentityKey.StartsWith("login:", StringComparison.Ordinal)
+                    ? record.IdentityKey["login:".Length..]
+                    : "";
+                var ownerDisplay = ownerLogin.Length > 0
+                    ? profiles.ResolveDisplay(ownerLogin, record.ActorDisplay)
+                    : (string.Equals(record.ActorDisplay, "local", StringComparison.OrdinalIgnoreCase) ? "" : record.ActorDisplay);
+                return new
+                {
+                    id = record.Id,
+                    name = record.Name,
+                    kind = record.Kind,
+                    visibility = record.Visibility,
+                    isOwner,
+                    canEdit,
+                    ownerDisplay,
+                    searchQuery = isOwner ? record.SearchQuery : "",
+                    model = record.Model,
+                    description = record.Description,
+                    sourceSummary = isOwner ? record.SourceSummary : "",
+                    matchedPromptsCount = isOwner ? record.MatchedPromptsCount : 0,
+                    updatedAtUnixMs = record.UpdatedAtUnixMs,
+                    hasImage = record.ImageFile.Length > 0,
+                    imageUrl = record.ImageFile.Length > 0
+                        ? $"api/prompt/subjects/{Uri.EscapeDataString(record.Id)}/image?v={record.UpdatedAtUnixMs}"
+                        : "",
+                    imageWidth = record.ImageWidth,
+                    imageHeight = record.ImageHeight,
+                };
+            }
 
             static object SerializeMatchedPrompts(IEnumerable<UiSubjectTagMatchedPrompt> matches) => matches.Select(m => new
             {
@@ -694,24 +714,27 @@ namespace MultiImageClient
                 prompt = m.Prompt,
             }).ToList();
 
-            // Characters belong to the signed-in account. The auth-off local
-            // instance has one owner, so every "creating as" name shares one
-            // collection there.
-            (string IdentityKey, string Actor, PromptSubjectSearchScope Scope) CharacterIdentity(HttpContext ctx)
+            // Characters belong to the signed-in account and may be private
+            // (owner only) or public (shared with everyone in this environment).
+            // The auth-off local instance has one owner.
+            (string IdentityKey, string Actor, bool IsAdmin, PromptSubjectSearchScope Scope) CharacterIdentity(HttpContext ctx)
             {
                 var authUser = ctx.Items["micUser"] as string ?? "";
+                var isAdmin = authUser.Length == 0 || string.Equals(authUser, UiLoginLinks.OwnerLogin, StringComparison.Ordinal);
                 return authUser.Length > 0
-                    ? ("login:" + authUser, authUser, PromptSubjectSearchScope.ForAccount(authUser))
-                    : ("local", "local", PromptSubjectSearchScope.LocalOwner);
+                    ? ("login:" + authUser, authUser, isAdmin, PromptSubjectSearchScope.ForAccount(authUser))
+                    : ("local", "local", isAdmin, PromptSubjectSearchScope.LocalOwner);
             }
 
             app.MapGet("/api/prompt/subjects", (HttpContext ctx) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
                 var identity = CharacterIdentity(ctx);
+                var profiles = community.SnapshotProfiles();
                 return Results.Json(new
                 {
-                    subjects = community.ListSubjectTags(identity.IdentityKey).Select(SerializeSubjectTag),
+                    subjects = community.ListSubjectTags(identity.IdentityKey)
+                        .Select(record => SerializeSubjectTag(record, identity.IdentityKey, identity.IsAdmin, profiles)),
                 });
             });
 
@@ -738,10 +761,11 @@ namespace MultiImageClient
                 var form = await request.ReadFormAsync();
                 var identity = CharacterIdentity(request.HttpContext);
                 var archiveForCaller = IsPromptArchiveAdmin(request.HttpContext, auth) ? promptArchive : null;
-                var id = form["id"].ToString();
+                var id = form["id"].ToString().Trim();
                 var name = form["name"].ToString();
                 var kind = form["kind"].ToString();
                 var query = form["query"].ToString();
+                var requestedVisibility = form["visibility"].ToString().Trim();
                 using var lease = PromptSubjectSynthesis.TryBeginSynthesis(identity.IdentityKey);
                 if (lease == null)
                 {
@@ -751,13 +775,25 @@ namespace MultiImageClient
                 }
                 try
                 {
-                    // Check the save target before the paid model call.
+                    // Check target permissions and name collisions before the paid model call.
+                    var targetVisibility = requestedVisibility.Length > 0
+                        ? UiCommunityStore.NormalizeSubjectVisibility(requestedVisibility)
+                        : UiCommunityStore.SubjectVisibilityPrivate;
                     if (id.Length > 0)
                     {
-                        var target = community.GetSubjectTagById(identity.IdentityKey, id)
+                        var visibleTarget = community.GetVisibleSubjectTagById(identity.IdentityKey, id)
                             ?? throw new InvalidDataException("That character no longer exists.");
-                        var holder = community.GetSubjectTagByName(identity.IdentityKey, name);
-                        if (holder != null && holder.Id != target.Id)
+                        var isOwner = string.Equals(visibleTarget.IdentityKey, identity.IdentityKey, StringComparison.Ordinal);
+                        if (!isOwner && !(identity.IsAdmin && visibleTarget.Visibility == UiCommunityStore.SubjectVisibilityPublic))
+                        {
+                            throw new UnauthorizedAccessException("Only the creator of this character can edit it.");
+                        }
+                        if (requestedVisibility.Length == 0)
+                        {
+                            targetVisibility = visibleTarget.Visibility;
+                        }
+                        var holder = community.GetSubjectTagByName(visibleTarget.IdentityKey, name);
+                        if (holder != null && holder.Id != visibleTarget.Id)
                         {
                             throw new InvalidDataException($"You already have a character named {holder.Name}. Edit that one instead.");
                         }
@@ -765,6 +801,13 @@ namespace MultiImageClient
                     else if (community.GetSubjectTagByName(identity.IdentityKey, name) is { } existingByName)
                     {
                         throw new InvalidDataException($"You already have a character named {existingByName.Name}. Edit that one instead.");
+                    }
+                    if (targetVisibility == UiCommunityStore.SubjectVisibilityPublic
+                        && community.GetPublicSubjectTagByName(name) is { } publicHolder
+                        && publicHolder.Id != id)
+                    {
+                        throw new InvalidDataException(
+                            $"A public character named {publicHolder.Name} already exists on this site. Choose another name or keep yours private.");
                     }
                     var matches = PromptSubjectSynthesis.SearchAllHistory(
                         settings, name, query, jobs, community, visibility, identity.Scope, archiveForCaller);
@@ -776,14 +819,21 @@ namespace MultiImageClient
                         synthesized.Name, synthesized.Kind, query, synthesized.Model,
                         synthesized.Description, synthesized.SourceSummary,
                         synthesized.MatchedPrompts, synthesized.RawResponse,
-                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        targetVisibility,
+                        allowAdminPublicEdit: identity.IsAdmin);
+                    var profiles = community.SnapshotProfiles();
                     Logger.Log(
-                        $"UI character '{saved.Name}' ({saved.Kind}) written by {saved.Model} from {saved.MatchedPromptsCount} past prompt(s) for '{identity.Actor}'.");
+                        $"UI character '{saved.Name}' ({saved.Kind}, {saved.Visibility}) written by {saved.Model} from {saved.MatchedPromptsCount} past prompt(s) for '{identity.Actor}'.");
                     return Results.Json(new
                     {
-                        subject = SerializeSubjectTag(saved),
+                        subject = SerializeSubjectTag(saved, identity.IdentityKey, identity.IsAdmin, profiles),
                         matches = SerializeMatchedPrompts(synthesized.MatchedPrompts),
                     });
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    return Results.Json(new { error = ex.Message }, statusCode: 403);
                 }
                 catch (InvalidDataException ex)
                 {
@@ -804,19 +854,114 @@ namespace MultiImageClient
                 }
             });
 
+            app.MapPost("/api/prompt/subjects/describe-image", async (HttpRequest request) =>
+            {
+                var identity = CharacterIdentity(request.HttpContext);
+                if (string.IsNullOrWhiteSpace(settings.GoogleGeminiApiKey))
+                {
+                    return Results.BadRequest(new { error = "Set GoogleGeminiApiKey in settings.json to describe photos." });
+                }
+                if (!request.HasFormContentType)
+                {
+                    return Results.BadRequest(new { error = "Upload a photo as multipart form data under the 'image' field." });
+                }
+                var form = await request.ReadFormAsync();
+                var file = form.Files["image"];
+                if (file == null || file.Length == 0)
+                {
+                    return Results.BadRequest(new { error = "Attach or choose a photo first." });
+                }
+                if (file.Length > MaxCharacterImageBytes)
+                {
+                    return Results.BadRequest(new { error = $"Character photo must be {MaxCharacterImageBytes / (1024 * 1024)} MiB or smaller." });
+                }
+                byte[] bytes;
+                using (var ms = new MemoryStream((int)Math.Min(file.Length, MaxCharacterImageBytes)))
+                using (var stream = file.OpenReadStream())
+                {
+                    var buffer = new byte[64 * 1024];
+                    long total = 0;
+                    int read;
+                    while ((read = await stream.ReadAsync(buffer, request.HttpContext.RequestAborted)) > 0)
+                    {
+                        total += read;
+                        if (total > MaxCharacterImageBytes)
+                        {
+                            return Results.BadRequest(new { error = $"Character photo must be {MaxCharacterImageBytes / (1024 * 1024)} MiB or smaller." });
+                        }
+                        ms.Write(buffer, 0, read);
+                    }
+                    bytes = ms.ToArray();
+                }
+                try
+                {
+                    Raster.Identify(bytes);
+                }
+                catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or ArgumentException)
+                {
+                    return Results.BadRequest(new { error = $"Could not read that image: {ex.Message}" });
+                }
+                using var lease = PromptSubjectSynthesis.TryBeginSynthesis(identity.IdentityKey);
+                if (lease == null)
+                {
+                    return Results.Json(
+                        new { error = "A description is already being written for your account. Wait for it to finish." },
+                        statusCode: 409);
+                }
+                try
+                {
+                    var prompt = PromptSubjectSynthesis.BuildPhotoDescriptionPrompt(
+                        form["name"].ToString(),
+                        form["kind"].ToString());
+                    var describer = new GeminiVisionDescriber(settings.GoogleGeminiApiKey, GeminiVisionDescriber.DefaultModel);
+                    var raw = await describer.DescribeImageAsync(bytes, prompt, maxTokens: 320, temperature: 0.2f);
+                    var description = PromptSubjectSynthesis.NormalizePhotoDescription(raw);
+                    Logger.Log($"UI character photo described with {GeminiVisionDescriber.DefaultModel} for '{identity.Actor}'.");
+                    return Results.Json(new
+                    {
+                        description,
+                        model = GeminiVisionDescriber.DefaultModel,
+                    });
+                }
+                catch (InvalidDataException ex)
+                {
+                    return Results.BadRequest(new { error = ex.Message });
+                }
+                catch (OperationCanceledException) when (request.HttpContext.RequestAborted.IsCancellationRequested)
+                {
+                    return Results.Empty;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Log($"UI character photo describe failed for '{identity.Actor}': {ex.Message}");
+                    return Results.Json(new { error = ex.Message }, statusCode: 502);
+                }
+            });
+
             app.MapPost("/api/prompt/subjects", async (HttpRequest request) =>
             {
                 var form = await request.ReadFormAsync();
                 var identity = CharacterIdentity(request.HttpContext);
-                var id = form["id"].ToString();
+                var id = form["id"].ToString().Trim();
+                var requestedVisibility = form["visibility"].ToString().Trim();
                 try
                 {
                     // A hand edit keeps the record's sources but is no longer
                     // the model's text, so the model becomes "manual".
-                    var existing = id.Length > 0
-                        ? community.GetSubjectTagById(identity.IdentityKey, id)
-                            ?? throw new InvalidDataException("That character no longer exists.")
-                        : null;
+                    UiSubjectTagRecord? existing = null;
+                    if (id.Length > 0)
+                    {
+                        existing = community.GetVisibleSubjectTagById(identity.IdentityKey, id)
+                            ?? throw new InvalidDataException("That character no longer exists.");
+                        var isOwner = string.Equals(existing.IdentityKey, identity.IdentityKey, StringComparison.Ordinal);
+                        if (!isOwner && !(identity.IsAdmin && existing.Visibility == UiCommunityStore.SubjectVisibilityPublic))
+                        {
+                            throw new UnauthorizedAccessException("Only the creator of this character can edit it.");
+                        }
+                    }
+                    var targetVisibility = requestedVisibility.Length > 0
+                        ? UiCommunityStore.NormalizeSubjectVisibility(requestedVisibility)
+                        : (existing?.Visibility ?? UiCommunityStore.SubjectVisibilityPrivate);
                     var description = form["description"].ToString().Trim();
                     var unchanged = existing != null && existing.Description == description;
                     var saved = community.SaveSubjectTag(
@@ -827,9 +972,19 @@ namespace MultiImageClient
                         existing?.SourceSummary ?? "",
                         existing?.MatchedPrompts,
                         unchanged ? existing!.RawResponse : "",
-                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                    Logger.Log($"UI character '{saved.Name}' ({saved.Kind}) saved for '{identity.Actor}'.");
-                    return Results.Json(new { subject = SerializeSubjectTag(saved) });
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        targetVisibility,
+                        allowAdminPublicEdit: identity.IsAdmin);
+                    var profiles = community.SnapshotProfiles();
+                    Logger.Log($"UI character '{saved.Name}' ({saved.Kind}, {saved.Visibility}) saved for '{identity.Actor}'.");
+                    return Results.Json(new
+                    {
+                        subject = SerializeSubjectTag(saved, identity.IdentityKey, identity.IsAdmin, profiles),
+                    });
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    return Results.Json(new { error = ex.Message }, statusCode: 403);
                 }
                 catch (InvalidDataException ex)
                 {
@@ -840,7 +995,7 @@ namespace MultiImageClient
             app.MapGet("/api/prompt/subjects/{id}/image", (string id, HttpContext ctx) =>
             {
                 var identity = CharacterIdentity(ctx);
-                var record = community.GetSubjectTagById(identity.IdentityKey, id);
+                var record = community.GetVisibleSubjectTagById(identity.IdentityKey, id);
                 if (record == null || record.ImageFile.Length == 0)
                 {
                     return Results.NotFound(new { error = "This character has no reference photo." });
@@ -863,10 +1018,15 @@ namespace MultiImageClient
             app.MapPost("/api/prompt/subjects/{id}/image", async (string id, HttpRequest request) =>
             {
                 var identity = CharacterIdentity(request.HttpContext);
-                var existing = community.GetSubjectTagById(identity.IdentityKey, id);
+                var existing = community.GetVisibleSubjectTagById(identity.IdentityKey, id);
                 if (existing == null)
                 {
                     return Results.NotFound(new { error = "That character no longer exists." });
+                }
+                var isOwner = string.Equals(existing.IdentityKey, identity.IdentityKey, StringComparison.Ordinal);
+                if (!isOwner && !(identity.IsAdmin && existing.Visibility == UiCommunityStore.SubjectVisibilityPublic))
+                {
+                    return Results.Json(new { error = "Only the creator of this character can change its photo." }, statusCode: 403);
                 }
                 if (!request.HasFormContentType)
                 {
@@ -947,13 +1107,23 @@ namespace MultiImageClient
                         info.MimeType,
                         info.Width,
                         info.Height,
-                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        allowAdminPublicEdit: identity.IsAdmin);
                     if (previousFile.Length > 0 && !string.Equals(previousFile, newFileName, StringComparison.Ordinal))
                     {
                         TryDeleteCharacterImageFile(characterImagesDir, previousFile);
                     }
+                    var profiles = community.SnapshotProfiles();
                     Logger.Log($"UI character '{updated.Name}' reference photo updated ({info.Width}x{info.Height} {info.MimeType}) for '{identity.Actor}'.");
-                    return Results.Json(new { subject = SerializeSubjectTag(updated) });
+                    return Results.Json(new
+                    {
+                        subject = SerializeSubjectTag(updated, identity.IdentityKey, identity.IsAdmin, profiles),
+                    });
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    TryDeleteCharacterImageFile(characterImagesDir, newFileName);
+                    return Results.Json(new { error = ex.Message }, statusCode: 403);
                 }
                 catch (InvalidDataException ex)
                 {
@@ -979,10 +1149,19 @@ namespace MultiImageClient
                         "",
                         0,
                         0,
-                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        allowAdminPublicEdit: identity.IsAdmin);
                     TryDeleteCharacterImageFile(characterImagesDir, previousFile);
+                    var profiles = community.SnapshotProfiles();
                     Logger.Log($"UI character '{updated.Name}' reference photo removed for '{identity.Actor}'.");
-                    return Results.Json(new { subject = SerializeSubjectTag(updated) });
+                    return Results.Json(new
+                    {
+                        subject = SerializeSubjectTag(updated, identity.IdentityKey, identity.IsAdmin, profiles),
+                    });
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    return Results.Json(new { error = ex.Message }, statusCode: 403);
                 }
                 catch (InvalidDataException ex)
                 {
@@ -996,13 +1175,21 @@ namespace MultiImageClient
                 var identity = CharacterIdentity(request.HttpContext);
                 try
                 {
-                    if (!community.DeleteSubjectTagReturningImage(identity.IdentityKey, form["id"].ToString(), out var previousFile))
+                    if (!community.DeleteSubjectTagReturningImage(
+                        identity.IdentityKey,
+                        form["id"].ToString(),
+                        out var previousFile,
+                        allowAdminPublicEdit: identity.IsAdmin))
                     {
                         return Results.NotFound(new { error = "That character no longer exists." });
                     }
                     TryDeleteCharacterImageFile(characterImagesDir, previousFile);
                     Logger.Log($"UI character {form["id"]} deleted by '{identity.Actor}'.");
                     return Results.Json(new { deleted = true });
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    return Results.Json(new { error = ex.Message }, statusCode: 403);
                 }
                 catch (InvalidDataException ex)
                 {

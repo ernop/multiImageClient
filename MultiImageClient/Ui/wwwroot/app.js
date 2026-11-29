@@ -291,6 +291,8 @@ if (startsAtDefaultView) {
 }
 const pasteZone = el("paste-zone");
 const pasteHint = el("paste-hint");
+const pasteZoneActions = el("paste-zone-actions");
+const pasteSaveCharacterBtn = el("paste-save-character");
 const clearBtn = el("clear-image");
 const fileInput = el("file-input");
 const promptBox = el("prompt");
@@ -299,6 +301,7 @@ const promptCopyBtn = el("prompt-copy");
 const promptPasteBtn = el("prompt-paste");
 const promptSelectAllBtn = el("prompt-select-all");
 const promptClearBtn = el("prompt-clear");
+const promptFanoutInsertBtn = el("prompt-fanout-insert");
 const promptFieldUndoBtn = el("prompt-field-undo");
 const promptFieldStatus = el("prompt-field-status");
 const promptFieldUndoStack = [];
@@ -334,6 +337,7 @@ const imageViewerActiveActions = el("image-viewer-active-actions");
 const imageViewerSetImage = el("image-viewer-set-image");
 const imageViewerSetImagePrompt = el("image-viewer-set-image-prompt");
 const imageViewerSetPrompt = el("image-viewer-set-prompt");
+const imageViewerSaveCharacter = el("image-viewer-save-character");
 const imageViewerDescribe = el("image-viewer-describe");
 const imageViewerGuidance = el("image-viewer-guidance");
 const imageViewerGenerator = el("image-viewer-generator");
@@ -837,6 +841,84 @@ function updateGeneratorCount() {
 // available: the server fails an over-limit target without sending it, and
 // grok-web alone gets a truncated prompt. This notice names both before the fact.
 const promptLimitNotice = el("prompt-limit-notice");
+const promptFanoutNotice = el("prompt-fanout-notice");
+const PromptFanout = window.MultiImagePromptFanout;
+let promptFanoutPreviewOpen = false;
+let sendSubmitting = false;
+
+function currentPromptFanout(raw = promptBox.value) {
+  if (!PromptFanout?.expand) {
+    return { active: false, variants: [String(raw || "").trim()], count: 1, groups: 0, error: "" };
+  }
+  return PromptFanout.expand(String(raw || ""));
+}
+
+function updateSendButtonLabel(fanout = currentPromptFanout()) {
+  if (!sendBtn || sendSubmitting) return;
+  if (fanout.active && !fanout.error && fanout.count > 1) {
+    sendBtn.textContent = `Generate (${fanout.count} variants)`;
+  } else {
+    sendBtn.textContent = "Generate";
+  }
+}
+
+function updatePromptFanoutNotice(fanout = currentPromptFanout()) {
+  updateSendButtonLabel(fanout);
+  if (!promptFanoutNotice) return;
+  if (!fanout.active && !fanout.error) {
+    promptFanoutNotice.hidden = true;
+    promptFanoutNotice.classList.remove("err");
+    promptFanoutNotice.replaceChildren();
+    return;
+  }
+  if (fanout.error) {
+    promptFanoutNotice.classList.add("err");
+    promptFanoutNotice.replaceChildren(document.createTextNode(fanout.error));
+    promptFanoutNotice.hidden = false;
+    return;
+  }
+  promptFanoutNotice.classList.remove("err");
+  const head = document.createElement("div");
+  head.className = "prompt-fanout-head";
+  const summary = document.createElement("span");
+  summary.className = "prompt-fanout-summary";
+  const genCount = checkedGeneratorKeys().length;
+  const nVal = Math.max(1, Number(el("opt-n")?.value) || 1);
+  const parts = [`Pipe fanout: ${fanout.count} variants`];
+  if (genCount > 0) {
+    const jobsWord = fanout.count === 1 ? "job" : "jobs";
+    if (nVal > 1) {
+      parts.push(`× ${genCount} model${genCount === 1 ? "" : "s"} × ${nVal} = ${fanout.count * genCount * nVal} renders (${fanout.count} ${jobsWord})`);
+    } else {
+      parts.push(`× ${genCount} model${genCount === 1 ? "" : "s"} = ${fanout.count * genCount} renders`);
+    }
+  }
+  summary.textContent = parts.join(" ");
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "prompt-fanout-toggle";
+  toggle.setAttribute("aria-expanded", String(promptFanoutPreviewOpen));
+  toggle.textContent = promptFanoutPreviewOpen ? "hide variants" : `preview ${fanout.count} variants`;
+  toggle.addEventListener("click", () => {
+    promptFanoutPreviewOpen = !promptFanoutPreviewOpen;
+    updatePromptFanoutNotice();
+  });
+  head.append(summary, toggle);
+
+  const children = [head];
+  if (promptFanoutPreviewOpen) {
+    const list = document.createElement("ol");
+    list.className = "prompt-fanout-list";
+    for (const variant of fanout.variants) {
+      const li = document.createElement("li");
+      li.textContent = variant || "(empty)";
+      list.appendChild(li);
+    }
+    children.push(list);
+  }
+  promptFanoutNotice.replaceChildren(...children);
+  promptFanoutNotice.hidden = false;
+}
 const globalAppendText = el("global-append-text");
 globalAppendText.value = storedPersonalField("promptTools")?.globalAppendText ?? "";
 // The split dialog's saved text and Stage-1 auto-render preference.
@@ -1035,29 +1117,49 @@ function condensationFor(generator, prompt, extraText, imageAttached) {
 }
 
 function updatePromptLimitNotice() {
-  const effectivePrompt = typeof effectiveComposerPromptText === "function"
-    ? effectiveComposerPromptText(promptBox.value)
-    : promptBox.value;
-  const imageAttached = typeof effectiveHasInputImages === "function"
-    ? effectiveHasInputImages(promptBox.value)
-    : hasInputImages();
+  const fanout = currentPromptFanout(promptBox.value);
+  updatePromptFanoutNotice(fanout);
+  const rawVariants = fanout.active && !fanout.error && fanout.variants.length > 0
+    ? fanout.variants
+    : [promptBox.value];
+  const effectiveVariants = rawVariants.map((raw) => (
+    typeof effectiveComposerPromptText === "function"
+      ? effectiveComposerPromptText(raw)
+      : raw
+  ));
+  const variantHasImage = rawVariants.map((raw) => (
+    typeof effectiveHasInputImages === "function"
+      ? effectiveHasInputImages(raw)
+      : hasInputImages()
+  ));
   const groups = new Map();
   for (const cb of gensRow.querySelectorAll("input:checked")) {
     const generator = generators.find((g) => g.key === cb.value);
     if (!generator) continue;
     const extraText = combinedEndpointExtraText(generator.key);
-    const imageSent = imageAttached && generator.imageCapable;
-    const full = MultiImagePromptLimits.check(generator, effectivePrompt, extraText, imageSent);
-    if (!full) continue;
-    const used = condensationFor(generator, effectivePrompt, extraText, imageAttached);
-    const status = used ? { action: "condensed", unit: "characters", ...used.condensed } : full;
+    let worst = null;
+    for (let i = 0; i < effectiveVariants.length; i++) {
+      const effectivePrompt = effectiveVariants[i];
+      const imageAttached = variantHasImage[i];
+      const imageSent = imageAttached && generator.imageCapable;
+      const full = MultiImagePromptLimits.check(generator, effectivePrompt, extraText, imageSent);
+      if (!full) continue;
+      if (!worst || full.count > worst.full.count) {
+        worst = { effectivePrompt, imageAttached, imageSent, full };
+      }
+    }
+    if (!worst) continue;
+    const used = !fanout.active
+      ? condensationFor(generator, worst.effectivePrompt, extraText, worst.imageAttached)
+      : null;
+    const status = used ? { action: "condensed", unit: "characters", ...used.condensed } : worst.full;
     const id = used
       ? `condensed ${used.condensation.exchangeId} ${status.max} ${status.count}`
       : `${status.action} ${status.unit} ${status.max} ${status.count}`;
     const group = groups.get(id) ?? {
       status,
       condensation: used?.condensation ?? null,
-      budget: MultiImagePromptLimits.condenseBudget(generator, extraText, imageSent),
+      budget: MultiImagePromptLimits.condenseBudget(generator, extraText, worst.imageSent),
       generators: [],
       hasExtraText: false,
     };
@@ -1868,27 +1970,31 @@ function migratePersonalConfiguration(raw, targetVersion) {
     migrateVersion6,
     migrateVersion7,
     migrateVersion8,
+    migrateVersion9,
   } = PersonalConfigurationSchema;
+  if (raw?.version === 9 && targetVersion === ConfigTransferVersion) {
+    return migrateVersion9(raw);
+  }
   if (raw?.version === 8 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion8(raw);
+    return migrateVersion9(migrateVersion8(raw));
   }
   if (raw?.version === 7 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion8(migrateVersion7(raw));
+    return migrateVersion9(migrateVersion8(migrateVersion7(raw)));
   }
   if (raw?.version === 6 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion8(migrateVersion7(migrateVersion6(raw)));
+    return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(raw))));
   }
   if (raw?.version === 5 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(raw))));
+    return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(raw)))));
   }
   if (raw?.version === 4 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(raw)))));
+    return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(raw))))));
   }
   if (raw?.version === 3 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(raw))))));
+    return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(raw)))))));
   }
   if (raw?.version === 2 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(migrateVersion2(raw)))))));
+    return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(migrateVersion2(raw))))))));
   }
   if (raw?.version !== 1 || targetVersion !== ConfigTransferVersion) {
     throw new Error(
@@ -1925,12 +2031,12 @@ function migratePersonalConfiguration(raw, targetVersion) {
   const portable = { ...raw };
   delete portable.gptImage2Guidance;
   delete portable.version;
-  return migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3({
+  return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3({
     ...portable,
     version: 3,
     generatorPreferences: preferences,
     promptTools: { ...raw.promptTools, globalAppendText: "" },
-  }))))));
+  })))))));
 }
 
 function normalizeImportedPersonalConfiguration(raw) {
@@ -2370,6 +2476,7 @@ function renderInputThumbs() {
   const hasImage = hasInputImages();
   inputThumbs.hidden = !hasImage;
   pasteHint.hidden = hasImage;
+  if (pasteZoneActions) pasteZoneActions.hidden = !hasImage;
   clearBtn.hidden = !hasImage;
   multiInputHint.hidden = inputImageItems.length < 2;
   pasteZone.classList.toggle("has-image", hasImage);
@@ -2466,12 +2573,24 @@ document.addEventListener("paste", (e) => {
 });
 
 pasteZone.addEventListener("click", (e) => {
-  if (e.target.closest("#clear-image, .input-thumb-remove, #input-add-slot")) return;
+  if (e.target.closest("#clear-image, #paste-save-character, #paste-zone-actions, .input-thumb-remove, #input-add-slot")) return;
   if (inputImageItems.length >= maxInputImages) {
     sendError.textContent = `At most ${maxInputImages} input images. Remove one to add another.`;
     return;
   }
   fileInput.click();
+});
+pasteSaveCharacterBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (!inputImageItems.length) return;
+  const first = inputImageItems[0];
+  if (typeof openCharacterCreatorFromImage === "function") {
+    openCharacterCreatorFromImage(first.file, {
+      filename: first.file?.name || "composer-ref.png",
+      sourcePrompt: promptBox.value,
+      source: "composer",
+    });
+  }
 });
 clearBtn.addEventListener("click", (e) => {
   e.stopPropagation();
@@ -4288,37 +4407,13 @@ async function submit(via = "click") {
     return;
   }
 
-  let resolved;
-  try {
-    resolved = await resolveComposerSubmission(promptBox.value);
-  } catch (err) {
-    sendError.textContent = err instanceof Error ? err.message : String(err);
+  const fanout = currentPromptFanout(promptBox.value);
+  if (fanout.error) {
+    sendError.textContent = fanout.error;
     return;
   }
-  // A describe-only job may omit the prompt: the standard describe instruction
-  // is used instead (the server enforces the same substitution), so the card
-  // shows exactly the instruction that went out.
-  let effectivePrompt = resolved.prompt;
-  const submissionImages = resolved.images;
-  if (!effectivePrompt) {
-    if (!describeOnly) { sendError.textContent = "prompt is empty"; return; }
-    effectivePrompt = describeConfig.defaultInstruction;
-    if (!effectivePrompt) { sendError.textContent = "prompt is empty"; return; }
-  }
-  if (gens.some(isDescribeGenKey) && submissionImages.length === 0) {
-    sendError.textContent = "describe endpoints need an attached image";
-    return;
-  }
+  const rawVariants = fanout.active ? fanout.variants : [promptBox.value];
 
-  const form = new FormData();
-  form.append("prompt", effectivePrompt);
-  form.append("user", user);
-  form.append("generators", gens.join(","));
-  form.append("shape", el("opt-shape").value);
-  form.append("detail", el("opt-detail").value);
-  form.append("quality", el("opt-quality").value);
-  form.append("moderation", el("opt-moderation").value);
-  form.append("n", el("opt-n").value);
   let generatorExtraTexts;
   try {
     generatorExtraTexts = generatorExtraTextsFor(gens);
@@ -4326,66 +4421,135 @@ async function submit(via = "click") {
     sendError.textContent = error.message;
     return;
   }
-  form.append("generatorExtraTexts", JSON.stringify(generatorExtraTexts));
-  // The same check as the notice's condensed lines decides which targets
-  // receive a condensed prompt.
-  const condensedPrompts = {};
-  for (const key of gens) {
-    const generator = generators.find((g) => g.key === key);
-    const used = generator &&
-      condensationFor(generator, effectivePrompt, generatorExtraTexts[key] || "", submissionImages.length > 0);
-    if (used) condensedPrompts[key] = used.condensation.exchangeId;
-  }
-  if (Object.keys(condensedPrompts).length > 0) {
-    form.append("condensedPrompts", JSON.stringify(condensedPrompts));
-  }
-  const sketchComposer = attachedSketchSubmission();
-  if (sketchComposer) {
-    form.append("sketchComposer", JSON.stringify(sketchComposer));
-  }
-  appendInputImages(form, submissionImages);
 
+  // Resolve every variant upfront before starting any job so syntax, photo
+  // count, or character fetch errors fail closed with zero partial starts.
+  const preparedVariants = [];
+  for (let i = 0; i < rawVariants.length; i++) {
+    let resolved;
+    try {
+      resolved = await resolveComposerSubmission(rawVariants[i]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendError.textContent = rawVariants.length > 1 ? `Variant ${i + 1}: ${msg}` : msg;
+      return;
+    }
+    let effectivePrompt = resolved.prompt;
+    const submissionImages = resolved.images;
+    if (!effectivePrompt) {
+      if (!describeOnly) {
+        sendError.textContent = rawVariants.length > 1
+          ? `Variant ${i + 1} is empty`
+          : "prompt is empty";
+        return;
+      }
+      effectivePrompt = describeConfig.defaultInstruction;
+      if (!effectivePrompt) { sendError.textContent = "prompt is empty"; return; }
+    }
+    if (gens.some(isDescribeGenKey) && submissionImages.length === 0) {
+      sendError.textContent = "describe endpoints need an attached image";
+      return;
+    }
+    const condensedPrompts = {};
+    if (!fanout.active) {
+      for (const key of gens) {
+        const generator = generators.find((g) => g.key === key);
+        const used = generator &&
+          condensationFor(generator, effectivePrompt, generatorExtraTexts[key] || "", submissionImages.length > 0);
+        if (used) condensedPrompts[key] = used.condensation.exchangeId;
+      }
+    }
+    preparedVariants.push({ resolved, effectivePrompt, submissionImages, condensedPrompts });
+  }
+
+  const shape = el("opt-shape").value;
+  const detail = el("opt-detail").value;
+  const quality = el("opt-quality").value;
+  const moderation = el("opt-moderation").value;
+  const nValue = el("opt-n").value;
+  const sketchComposer = attachedSketchSubmission();
+
+  sendSubmitting = true;
   sendBtn.disabled = true;
+  let started = 0;
   try {
-    const resp = await fetch(apiUrl("api/jobs"), { method: "POST", body: form });
-    const body = await resp.json();
-    if (!resp.ok) { sendError.textContent = body.error || `HTTP ${resp.status}`; return; }
+    for (let i = 0; i < preparedVariants.length; i++) {
+      const variant = preparedVariants[i];
+      if (preparedVariants.length > 1) {
+        sendBtn.textContent = `Starting ${i + 1}/${preparedVariants.length}…`;
+      }
+      const form = new FormData();
+      form.append("prompt", variant.effectivePrompt);
+      form.append("user", user);
+      form.append("generators", gens.join(","));
+      form.append("shape", shape);
+      form.append("detail", detail);
+      form.append("quality", quality);
+      form.append("moderation", moderation);
+      form.append("n", nValue);
+      form.append("generatorExtraTexts", JSON.stringify(generatorExtraTexts));
+      if (Object.keys(variant.condensedPrompts).length > 0) {
+        form.append("condensedPrompts", JSON.stringify(variant.condensedPrompts));
+      }
+      if (sketchComposer) {
+        form.append("sketchComposer", JSON.stringify(sketchComposer));
+      }
+      appendInputImages(form, variant.submissionImages);
+
+      const resp = await fetch(apiUrl("api/jobs"), { method: "POST", body: form });
+      const body = await resp.json();
+      if (!resp.ok) {
+        const errMsg = body.error || `HTTP ${resp.status}`;
+        sendError.textContent = preparedVariants.length > 1 && started > 0
+          ? `Started ${started} of ${preparedVariants.length} variants; variant ${i + 1} failed: ${errMsg}`
+          : errMsg;
+        return;
+      }
+      started += 1;
+      ownedJobIds.add(body.id);
+      addJobCard(
+        body.id,
+        variant.effectivePrompt,
+        gens,
+        variant.submissionImages.length > 0,
+        Date.now(),
+        variant.submissionImages.length,
+        {
+          user: body.user || user,
+          originalUser: body.originalUser || body.user || user,
+          ownerId: body.ownerId || "",
+          canHide: authInfo.localVisibilityManagement === true || !!authInfo.user,
+        });
+    }
     if (!describeOnly && user === currentUsername()) promptRewrites.submitted(prompt, promptRevision);
+    const totalCharTags = preparedVariants.reduce((sum, v) => sum + v.resolved.expandedCharacters.length, 0);
+    const totalCharPhotos = preparedVariants.reduce((sum, v) => sum + v.resolved.attachedCharacterPhotos, 0);
     trackTelemetry("composer.generate", {
       via,
       genCount: gens.length,
       describeOnly,
-      hasImage: submissionImages.length > 0,
-      imgCount: submissionImages.length,
-      charTags: resolved.expandedCharacters.length,
-      charPhotos: resolved.attachedCharacterPhotos,
-      shape: el("opt-shape").value,
-      detail: el("opt-detail").value,
-      quality: el("opt-quality").value,
-      n: Number(el("opt-n").value) || 1,
-      chars: effectivePrompt.length,
+      hasImage: preparedVariants.some((v) => v.submissionImages.length > 0),
+      imgCount: preparedVariants[0].submissionImages.length,
+      charTags: totalCharTags,
+      charPhotos: totalCharPhotos,
+      fanoutVariants: preparedVariants.length,
+      shape,
+      detail,
+      quality,
+      n: Number(nValue) || 1,
+      chars: preparedVariants[0].effectivePrompt.length,
       hasSketch: Boolean(sketchComposer),
-      condensed: Object.keys(condensedPrompts).length,
+      condensed: Object.keys(preparedVariants[0].condensedPrompts).length,
       stage1Mode: typeof stage1Mode === "string" ? stage1Mode : "direct",
     });
-    ownedJobIds.add(body.id);
-    addJobCard(
-      body.id,
-      effectivePrompt,
-      gens,
-      submissionImages.length > 0,
-      Date.now(),
-      submissionImages.length,
-      {
-        user: body.user || user,
-        originalUser: body.originalUser || body.user || user,
-        ownerId: body.ownerId || "",
-        canHide: authInfo.localVisibilityManagement === true || !!authInfo.user,
-      });
   } catch (err) {
-    sendError.textContent = String(err);
+    sendError.textContent = preparedVariants.length > 1 && started > 0
+      ? `Started ${started} of ${preparedVariants.length} variants; next variant failed: ${String(err)}`
+      : String(err);
   } finally {
+    sendSubmitting = false;
     sendBtn.disabled = false;
+    updateSendButtonLabel();
   }
 }
 
@@ -4581,6 +4745,22 @@ if (promptClearBtn) {
     flashPromptFieldStatus("cleared");
   });
 }
+
+if (promptFanoutInsertBtn && PromptFanout?.insertTemplate) {
+  promptFanoutInsertBtn.addEventListener("click", () => {
+    const start = promptBox.selectionStart ?? promptBox.value.length;
+    const end = promptBox.selectionEnd ?? start;
+    const inserted = PromptFanout.insertTemplate(promptBox.value, start, end);
+    MultiImageTextEntry.replace(promptBox, inserted.text);
+    refreshPromptAfterFieldEdit();
+    promptBox.focus({ preventScroll: true });
+    promptBox.setSelectionRange(inserted.selectionStart, inserted.selectionEnd);
+    trackTelemetry("composer.prompt_action", { action: "fanout_insert" });
+  });
+}
+
+el("opt-n")?.addEventListener("input", () => updatePromptFanoutNotice());
+el("opt-n")?.addEventListener("change", () => updatePromptFanoutNotice());
 
 if (promptPasteBtn) {
   promptPasteBtn.addEventListener("click", async () => {
@@ -4855,13 +5035,16 @@ promptAdviceUndoBtn.addEventListener("click", async () => {
 // See docs/prompt-subject-tags-prd.md.
 const PromptCharacters = window.MultiImagePromptCharacters;
 const characterAutocomplete = el("character-autocomplete");
+const characterDock = el("character-dock");
 const characterStrip = el("character-strip");
 const charactersToggleBtn = el("characters-toggle");
 const charactersPanel = el("characters-panel");
 const charactersCount = el("characters-count");
+const characterFilterTabs = el("character-filter-tabs");
 const charactersListEl = el("characters-list");
 const characterQuickForm = el("character-quick-form");
 const characterQuickNameInput = el("character-quick-name");
+const characterQuickVisibilitySelect = el("character-quick-visibility");
 const characterQuickBtn = el("character-quick-btn");
 const characterQuickStatus = el("character-quick-status");
 const characterNewBtn = el("character-new");
@@ -4869,6 +5052,7 @@ const characterForm = el("character-form");
 const characterFormTitle = el("character-form-title");
 const characterNameInput = el("character-name");
 const characterKindSelect = el("character-kind");
+const characterVisibilitySelect = el("character-visibility");
 const characterQueryInput = el("character-query");
 const characterDescriptionInput = el("character-description");
 const characterNotesInput = el("character-notes");
@@ -4877,6 +5061,7 @@ const characterPhotoPreview = el("character-photo-preview");
 const characterPhotoFileInput = el("character-photo-file");
 const characterPhotoUploadBtn = el("character-photo-upload");
 const characterPhotoFromComposerBtn = el("character-photo-from-composer");
+const characterPhotoDescribeBtn = el("character-photo-describe");
 const characterPhotoRemoveBtn = el("character-photo-remove");
 const characterPhotoMeta = el("character-photo-meta");
 const characterFindBtn = el("character-find");
@@ -4891,9 +5076,10 @@ const characterMatchesList = el("character-matches-list");
 const CharacterKindLabels = { character: "character", location: "place", object: "thing", general: "other" };
 const MaxCharacterPhotoCacheEntries = 16;
 
-let charactersCatalog = { defaultModel: "", models: [] };
+let charactersCatalog = { defaultModel: "", models: [], describePhotoAvailable: false, describePhotoProblem: "" };
 let characters = [];
 let charactersLoaded = false;
+let characterGalleryFilter = "all";
 let editingCharacterId = "";
 let characterFormSnapshot = "";
 let characterBusy = false;
@@ -4998,12 +5184,15 @@ function refreshCharacterPhotoComposerButton() {
 
 function renderCharacterPhotoState(character) {
   if (!characterPhotoPreview) return;
+  let hasPhoto = false;
   if (pendingCharacterPhoto) {
+    hasPhoto = true;
     characterPhotoPreview.src = pendingCharacterPhoto.previewUrl;
     characterPhotoPreview.hidden = false;
     characterPhotoRemoveBtn.hidden = false;
     characterPhotoMeta.textContent = "Ready — will attach when you save.";
   } else if (character?.hasImage && character.imageUrl) {
+    hasPhoto = true;
     characterPhotoPreview.src = apiUrl(character.imageUrl);
     characterPhotoPreview.hidden = false;
     characterPhotoRemoveBtn.hidden = false;
@@ -5015,6 +5204,14 @@ function renderCharacterPhotoState(character) {
     characterPhotoPreview.hidden = true;
     characterPhotoRemoveBtn.hidden = true;
     characterPhotoMeta.textContent = "None";
+  }
+  if (characterPhotoDescribeBtn) {
+    characterPhotoDescribeBtn.hidden = !hasPhoto;
+    const available = Boolean(charactersCatalog.describePhotoAvailable);
+    characterPhotoDescribeBtn.disabled = characterBusy || !hasPhoto || !available;
+    characterPhotoDescribeBtn.title = available
+      ? `Write a reusable description from this photo with ${charactersCatalog.describePhotoModel || "Gemini vision"}`
+      : (charactersCatalog.describePhotoProblem || "Photo description is not configured");
   }
   refreshCharacterPhotoComposerButton();
 }
@@ -5159,6 +5356,7 @@ function insertAtTagInPrompt(id) {
   if (result.changed) {
     trackTelemetry("character.action", { action: "insert_at_tag" });
     setPromptFromCharacters(result.text, result.caret);
+    closeCharacterAutocomplete();
   }
 }
 
@@ -5209,6 +5407,12 @@ function paintCharacterAutocompleteItems() {
     desc.className = "character-ac-desc";
     desc.textContent = character.description;
     btn.append(name, desc);
+    if (character.visibility === "public") {
+      const pubBadge = document.createElement("span");
+      pubBadge.className = "character-ac-public-badge";
+      pubBadge.textContent = "public";
+      btn.appendChild(pubBadge);
+    }
     if (character.hasImage) {
       const badge = document.createElement("span");
       badge.className = "character-ac-photo-badge";
@@ -5221,6 +5425,8 @@ function paintCharacterAutocompleteItems() {
     });
     characterAutocomplete.appendChild(btn);
   });
+  const host = promptBox.closest(".mcphee-host") || promptBox;
+  characterAutocomplete.style.top = `${host.offsetTop + host.offsetHeight + 2}px`;
   characterAutocomplete.hidden = visible.length === 0;
 }
 
@@ -5308,10 +5514,13 @@ function renderCharacterStrip() {
   for (const entry of entries) {
     const name = entry.character.name;
     if (entry.hasAtTag) {
+      const canEdit = entry.character.canEdit !== false;
       characterStrip.appendChild(stripButton(
         `@${name} ✓ auto-expands`,
-        `Sends "${name} (${entry.character.description})". Select to edit ${name}.`,
-        () => openCharacterEditor(entry.characterId),
+        canEdit
+          ? `Sends "${name} (${entry.character.description})". Select to edit ${name}.`
+          : `Public character (${name}). Sends "${name} (${entry.character.description})". Select to view in gallery.`,
+        () => (canEdit ? openCharacterEditor(entry.characterId) : setCharactersPanelOpen(true)),
         "character-chip at-active"));
       if (entry.character.hasImage) {
         const photoEnabled = !disabledCharacterPhotos.has(entry.characterId);
@@ -5340,9 +5549,13 @@ function renderCharacterStrip() {
           "character-chip expand-inline"));
       }
     } else if (entry.described) {
+      const canEdit = entry.character.canEdit !== false;
       characterStrip.appendChild(stripButton(`${name} ✓`,
-        `This prompt already describes ${name}. Select to open ${name} in your characters.`,
-        () => openCharacterEditor(entry.characterId), "character-chip described"));
+        canEdit
+          ? `This prompt already describes ${name}. Select to open ${name} in your characters.`
+          : `This prompt already describes ${name}. Select to view ${name} in the gallery.`,
+        () => (canEdit ? openCharacterEditor(entry.characterId) : setCharactersPanelOpen(true)),
+        "character-chip described"));
     } else {
       characterStrip.appendChild(stripButton(`describe ${name}`,
         `Add after the first "${entry.first.text}": (${entry.character.description})`,
@@ -5371,48 +5584,195 @@ function renderCharacterStrip() {
   characterStrip.hidden = false;
 }
 
+function characterInitials(name) {
+  const words = String(name || "").trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return "?";
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return (words[0][0] + words[1][0]).toUpperCase();
+}
+
+function renderCharacterDock() {
+  if (!characterDock) return;
+  if (!characters.length || !charactersPanel.hidden) {
+    characterDock.hidden = true;
+    characterDock.replaceChildren();
+    return;
+  }
+  const label = document.createElement("span");
+  label.className = "character-dock-label";
+  label.textContent = "Characters:";
+  const chips = document.createElement("div");
+  chips.className = "character-dock-chips";
+  for (const character of characters.slice(0, 12)) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "character-dock-chip";
+    chip.title = `Insert @${character.name}${character.visibility === "public" ? " (public)" : ""}: ${character.description}`;
+    if (character.hasImage && character.imageUrl) {
+      const img = document.createElement("img");
+      img.className = "character-dock-avatar";
+      img.src = apiUrl(character.imageUrl);
+      img.alt = "";
+      chip.appendChild(img);
+    } else {
+      const mono = document.createElement("span");
+      mono.className = "character-dock-mono";
+      mono.textContent = characterInitials(character.name);
+      chip.appendChild(mono);
+    }
+    const nameEl = document.createElement("span");
+    nameEl.className = "character-dock-name";
+    nameEl.textContent = `@${character.name}`;
+    chip.appendChild(nameEl);
+    if (character.visibility === "public") {
+      const dot = document.createElement("span");
+      dot.className = "character-dock-pub";
+      dot.textContent = "public";
+      chip.appendChild(dot);
+    }
+    chip.addEventListener("click", () => {
+      insertAtTagInPrompt(character.id);
+      flashPromptFieldStatus(`inserted @${character.name}`);
+    });
+    chips.appendChild(chip);
+  }
+  const openGalleryBtn = document.createElement("button");
+  openGalleryBtn.type = "button";
+  openGalleryBtn.className = "character-dock-more";
+  openGalleryBtn.textContent = characters.length > 12 ? `gallery (${characters.length})` : "gallery";
+  openGalleryBtn.title = "Open the full visual character gallery";
+  openGalleryBtn.addEventListener("click", () => setCharactersPanelOpen(true));
+  characterDock.replaceChildren(label, chips, openGalleryBtn);
+  characterDock.hidden = false;
+}
+
+function renderCharacterFilterTabs() {
+  if (!characterFilterTabs) return;
+  const mineCount = characters.filter((c) => c.isOwner !== false).length;
+  const publicCount = characters.filter((c) => c.visibility === "public").length;
+  const counts = { all: characters.length, mine: mineCount, public: publicCount };
+  const labels = { all: "All", mine: "Mine", public: "Public" };
+  for (const tab of characterFilterTabs.querySelectorAll("[data-character-filter]")) {
+    const key = tab.dataset.characterFilter;
+    const active = key === characterGalleryFilter;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+    tab.textContent = `${labels[key] || key} (${counts[key] ?? 0})`;
+  }
+}
+
 function renderCharacterList() {
-  charactersCount.textContent = charactersLoaded ? ` (${characters.length})` : "";
+  const publicCount = characters.filter((c) => c.visibility === "public").length;
+  if (!charactersLoaded) {
+    charactersCount.textContent = "";
+  } else if (publicCount > 0) {
+    charactersCount.textContent = ` (${characters.length} · ${publicCount} public)`;
+  } else {
+    charactersCount.textContent = ` (${characters.length})`;
+  }
+  renderCharacterFilterTabs();
+  renderCharacterDock();
   charactersListEl.replaceChildren();
-  if (!characters.length) {
+  const filtered = characters.filter((character) => {
+    if (characterGalleryFilter === "mine") return character.isOwner !== false;
+    if (characterGalleryFilter === "public") return character.visibility === "public";
+    return true;
+  });
+  if (!filtered.length) {
     const empty = document.createElement("p");
     empty.className = "characters-empty";
-    empty.textContent = "No characters yet. Type a name above to create one from your history, or select new character.";
+    if (!characters.length) {
+      empty.textContent = "No characters yet. Save one from any image, type a name above, or select + new character.";
+    } else if (characterGalleryFilter === "public") {
+      empty.textContent = "No public characters on this site yet. Set any character's visibility to Public to share it here.";
+    } else {
+      empty.textContent = "You have no personal characters yet. Select + new character or save one from an image.";
+    }
     charactersListEl.appendChild(empty);
     return;
   }
-  for (const character of characters) {
-    const row = document.createElement("div");
-    row.className = "character-row";
-    if (character.id === editingCharacterId) row.classList.add("editing");
+  for (const character of filtered) {
+    const isPublic = character.visibility === "public";
+    const canEdit = character.canEdit !== false;
+    const card = document.createElement("article");
+    card.className = "character-card";
+    if (character.id === editingCharacterId) card.classList.add("editing");
+
+    const media = document.createElement("button");
+    media.type = "button";
+    media.className = "character-card-media";
+    media.title = `Insert @${character.name} into the prompt`;
+    media.addEventListener("click", () => {
+      insertAtTagInPrompt(character.id);
+      flashPromptFieldStatus(`inserted @${character.name}`);
+    });
     if (character.hasImage && character.imageUrl) {
-      const thumb = document.createElement("img");
-      thumb.className = "character-row-thumb";
-      thumb.src = apiUrl(character.imageUrl);
-      thumb.alt = "";
-      row.appendChild(thumb);
+      const img = document.createElement("img");
+      img.className = "character-card-img";
+      img.src = apiUrl(character.imageUrl);
+      img.alt = character.name;
+      img.loading = "lazy";
+      media.appendChild(img);
+    } else {
+      const mono = document.createElement("div");
+      mono.className = "character-card-monogram";
+      const letters = document.createElement("span");
+      letters.className = "character-card-initials";
+      letters.textContent = characterInitials(character.name);
+      const kindTag = document.createElement("span");
+      kindTag.className = "character-card-mono-kind";
+      kindTag.textContent = CharacterKindLabels[character.kind] || character.kind;
+      mono.append(letters, kindTag);
+      media.appendChild(mono);
     }
+    const visBadge = document.createElement("span");
+    visBadge.className = isPublic ? "character-vis-badge public" : "character-vis-badge private";
+    visBadge.textContent = isPublic ? "public" : "private";
+    media.appendChild(visBadge);
+
+    const body = document.createElement("div");
+    body.className = "character-card-body";
     const name = document.createElement("strong");
-    name.className = "character-row-name";
+    name.className = "character-card-name";
     name.textContent = `@${character.name}`;
-    const kind = document.createElement("span");
-    kind.className = "character-row-kind";
-    kind.textContent = CharacterKindLabels[character.kind];
-    const desc = document.createElement("span");
-    desc.className = "character-row-desc";
+    const meta = document.createElement("div");
+    meta.className = "character-card-meta";
+    const metaParts = [CharacterKindLabels[character.kind] || character.kind];
+    if (isPublic && character.isOwner === false && character.ownerDisplay) {
+      metaParts.push(`by ${character.ownerDisplay}`);
+    } else if (isPublic && character.isOwner !== false) {
+      metaParts.push("yours");
+    }
+    meta.textContent = metaParts.join(" · ");
+    const desc = document.createElement("p");
+    desc.className = "character-card-desc";
     desc.textContent = character.description;
     desc.title = character.description;
-    row.append(name, kind, desc,
-      stripButton("insert @tag", `Insert @${character.name} at the cursor (auto-expands on send)`,
-        () => insertAtTagInPrompt(character.id)),
-      stripButton("edit", `Edit ${character.name}`, () => openCharacterEditor(character.id)));
-    charactersListEl.appendChild(row);
+    body.append(name, meta, desc);
+
+    const actions = document.createElement("div");
+    actions.className = "character-card-actions";
+    actions.appendChild(stripButton(
+      "insert @tag",
+      `Insert @${character.name} at the cursor (auto-expands on send)`,
+      () => {
+        insertAtTagInPrompt(character.id);
+        flashPromptFieldStatus(`inserted @${character.name}`);
+      },
+      "primary"));
+    if (canEdit) {
+      actions.appendChild(stripButton("edit", `Edit ${character.name}`, () => openCharacterEditor(character.id)));
+    }
+    card.append(media, body, actions);
+    charactersListEl.appendChild(card);
   }
 }
 
 function characterFormValues() {
   return JSON.stringify([
-    characterNameInput.value, characterKindSelect.value, characterQueryInput.value,
+    characterNameInput.value, characterKindSelect.value,
+    characterVisibilitySelect ? characterVisibilitySelect.value : "private",
+    characterQueryInput.value,
     characterDescriptionInput.value, characterNotesInput.value, Boolean(pendingCharacterPhoto),
   ]);
 }
@@ -5439,6 +5799,9 @@ function fillCharacterForm(character) {
   characterFormTitle.textContent = character ? `Edit @${character.name}` : "New character";
   characterNameInput.value = character ? character.name : "";
   characterKindSelect.value = character ? character.kind : "character";
+  if (characterVisibilitySelect) {
+    characterVisibilitySelect.value = character?.visibility === "public" ? "public" : "private";
+  }
   characterQueryInput.value = character ? character.searchQuery : "";
   characterDescriptionInput.value = character ? character.description : "";
   characterNotesInput.value = "";
@@ -5452,6 +5815,7 @@ function fillCharacterForm(character) {
 function setCharactersPanelOpen(open) {
   charactersPanel.hidden = !open;
   charactersToggleBtn.setAttribute("aria-expanded", String(open));
+  renderCharacterDock();
   if (open) {
     loadCharacters().catch(showCharactersLoadError);
     refreshCharacterPhotoComposerButton();
@@ -5459,14 +5823,45 @@ function setCharactersPanelOpen(open) {
 }
 
 function openCharacterEditor(id) {
+  const target = id ? characterById(id) : null;
+  if (target && target.canEdit === false) {
+    setCharactersPanelOpen(true);
+    return;
+  }
   if (!confirmDiscardCharacterForm()) return;
   setCharactersPanelOpen(true);
-  fillCharacterForm(id ? characterById(id) : null);
+  fillCharacterForm(target);
   characterForm.hidden = false;
   setCharacterStatus("");
   renderCharacterList();
   characterNameInput.focus();
   charactersPanel.scrollIntoView({ block: "nearest" });
+}
+
+function openCharacterCreatorFromImage(blob, { filename = "reference.png", sourcePrompt = "", source = "composer" } = {}) {
+  if (!blob) return;
+  if (!confirmDiscardCharacterForm()) return;
+  setCharactersPanelOpen(true);
+  fillCharacterForm(null);
+  pendingCharacterPhoto = {
+    blob,
+    name: filename || "reference.png",
+    previewUrl: URL.createObjectURL(blob),
+  };
+  if (sourcePrompt && sourcePrompt.trim()) {
+    characterNotesInput.value = sourcePrompt.trim().slice(0, charactersCatalog.maxNotesChars || 2000);
+  }
+  characterForm.hidden = false;
+  renderCharacterPhotoState(null);
+  characterFormSnapshot = characterFormValues();
+  const describeHint = charactersCatalog.describePhotoAvailable
+    ? "Photo staged. Give this character a name and select describe photo, or write a description."
+    : "Photo staged. Give this character a name and a short description, then select save.";
+  setCharacterStatus(describeHint, "ok");
+  renderCharacterList();
+  trackTelemetry("character.action", { action: source === "viewer" ? "open_from_viewer" : "open_from_composer" });
+  characterForm.scrollIntoView({ block: "nearest" });
+  characterNameInput.focus();
 }
 
 function closeCharacterEditor() {
@@ -5485,6 +5880,10 @@ function setCharacterBusy(busy) {
   }
   characterWriteBtn.disabled = busy || !hasWriter;
   if (characterQuickBtn) characterQuickBtn.disabled = busy || !hasWriter;
+  if (characterPhotoDescribeBtn) {
+    const hasPhoto = Boolean(pendingCharacterPhoto || (editingCharacterId && characterById(editingCharacterId)?.hasImage));
+    characterPhotoDescribeBtn.disabled = busy || !hasPhoto || !charactersCatalog.describePhotoAvailable;
+  }
   refreshCharacterPhotoComposerButton();
 }
 
@@ -5539,9 +5938,48 @@ async function applyCharacterPhotoBlob(blob, filename, telemetryAction) {
 }
 
 charactersToggleBtn.addEventListener("click", () => setCharactersPanelOpen(charactersPanel.hidden));
+characterFilterTabs?.addEventListener("click", (event) => {
+  const tab = event.target instanceof Element ? event.target.closest("[data-character-filter]") : null;
+  if (!tab) return;
+  characterGalleryFilter = tab.dataset.characterFilter || "all";
+  renderCharacterList();
+});
 characterNewBtn.addEventListener("click", () => openCharacterEditor(""));
 characterCancelBtn.addEventListener("click", () => {
   if (confirmDiscardCharacterForm()) closeCharacterEditor();
+});
+
+characterPhotoDescribeBtn?.addEventListener("click", async () => {
+  if (characterBusy) return;
+  const existing = editingCharacterId ? characterById(editingCharacterId) : null;
+  setCharacterBusy(true);
+  characterPhotoDescribeBtn.textContent = "describing…";
+  setCharacterStatus("Describing reference photo…");
+  try {
+    let blob = pendingCharacterPhoto?.blob || null;
+    let filename = pendingCharacterPhoto?.name || "reference.png";
+    if (!blob && existing?.hasImage && existing.imageUrl) {
+      blob = await fetchCharacterPhotoBlob(existing);
+    }
+    if (!blob) throw new Error("Attach or upload a reference photo first.");
+    const form = new FormData();
+    form.append("image", blob, filename);
+    form.append("name", characterNameInput.value.trim());
+    form.append("kind", characterKindSelect.value);
+    const resp = await fetch(apiUrl("api/prompt/subjects/describe-image"), { method: "POST", body: form });
+    if (resp.status === 401) { location.reload(); return; }
+    const body = await resp.json();
+    if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+    characterDescriptionInput.value = body.description;
+    characterDescriptionInput.dispatchEvent(new Event("input", { bubbles: true }));
+    trackTelemetry("character.action", { action: "describe_photo" });
+    setCharacterStatus(`Photo described (${body.model}). Review and select save.`, "ok");
+  } catch (err) {
+    setCharacterStatus(err.message || String(err), "error");
+  } finally {
+    characterPhotoDescribeBtn.textContent = "describe photo";
+    setCharacterBusy(false);
+  }
 });
 
 characterPhotoUploadBtn?.addEventListener("click", () => {
@@ -5600,11 +6038,13 @@ characterQuickForm?.addEventListener("submit", async (event) => {
   const modelLabel = characterModelSelect.selectedOptions[0]?.textContent || "The writer";
   setCharacterBusy(true);
   setCharacterQuickStatus(`${modelLabel} is searching your history for ${name}…`);
+  const visibility = characterQuickVisibilitySelect ? characterQuickVisibilitySelect.value : "private";
   try {
     const body = await charactersRequest("api/prompt/subjects/synthesize", {
       id: "",
       name,
       kind: "character",
+      visibility,
       query: "",
       model: modelKey,
       notes: "",
@@ -5668,6 +6108,7 @@ characterWriteBtn.addEventListener("click", async () => {
       id: editingCharacterId,
       name,
       kind: characterKindSelect.value,
+      visibility: characterVisibilitySelect ? characterVisibilitySelect.value : "private",
       query: characterQueryInput.value,
       model: characterModelSelect.value,
       notes: characterNotesInput.value,
@@ -5703,8 +6144,12 @@ characterForm.addEventListener("submit", async (event) => {
   setCharacterBusy(true);
   try {
     const body = await charactersRequest("api/prompt/subjects", {
-      id: editingCharacterId, name, kind: characterKindSelect.value,
-      query: characterQueryInput.value, description,
+      id: editingCharacterId,
+      name,
+      kind: characterKindSelect.value,
+      visibility: characterVisibilitySelect ? characterVisibilitySelect.value : "private",
+      query: characterQueryInput.value,
+      description,
     });
     if (stagedPhoto) {
       await uploadCharacterPhotoBlob(body.subject.id, stagedPhoto.blob, stagedPhoto.name);

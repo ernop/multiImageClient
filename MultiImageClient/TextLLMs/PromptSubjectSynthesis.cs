@@ -83,6 +83,7 @@ namespace MultiImageClient
 
         public static object BuildCatalogPayload(Settings settings)
         {
+            var hasGoogle = !string.IsNullOrWhiteSpace(settings.GoogleGeminiApiKey);
             return new
             {
                 defaultModel = DefaultModelKey,
@@ -90,6 +91,9 @@ namespace MultiImageClient
                 maxQueryChars = UiCommunityStore.MaxSubjectTagQueryChars,
                 maxDescriptionChars = UiCommunityStore.MaxSubjectTagDescriptionChars,
                 maxNotesChars = MaxNotesChars,
+                describePhotoAvailable = hasGoogle,
+                describePhotoProblem = hasGoogle ? "" : "Set GoogleGeminiApiKey in settings.json to describe photos.",
+                describePhotoModel = GeminiVisionDescriber.DefaultModel,
                 models = ManagerCatalog.All.Select(entry => new
                 {
                     key = entry.Key,
@@ -97,6 +101,49 @@ namespace MultiImageClient
                     availabilityProblem = ManagerCatalog.DescribeAvailabilityProblem(entry, settings),
                 }).ToList(),
             };
+        }
+
+        public static string BuildPhotoDescriptionPrompt(string? name, string? kind)
+        {
+            var kindWord = (kind ?? "").Trim().ToLowerInvariant() switch
+            {
+                "location" => "place or setting",
+                "object" => "object or prop",
+                "general" => "subject",
+                _ => "character (person, creature, or animal)",
+            };
+            var nameHint = string.IsNullOrWhiteSpace(name)
+                ? ""
+                : $" The user calls this subject \"{name.Trim()}\". Do not start with or repeat that name.";
+            return
+                $"Write one concise reusable visual description of the main {kindWord} in this image.{nameHint} " +
+                "The application puts your reply inside parentheses right after the name: \"Name (<your text>)\". " +
+                "Return ONLY that plain noun phrase (20 to 65 words, single paragraph, no quotes, no surrounding parentheses, no markdown). " +
+                "Describe enduring visible traits an image model can draw (apparent age, face, hair/fur, eyes, build, signature clothing or colors, shape, materials). " +
+                "Omit one-off background actions, camera framing, or art-style labels unless they define the subject itself.";
+        }
+
+        public static string NormalizePhotoDescription(string raw)
+        {
+            var text = (raw ?? "").Trim();
+            if (text.StartsWith("```", StringComparison.Ordinal))
+            {
+                text = Regex.Replace(text, @"^```[a-zA-Z0-9_-]*\s*|\s*```$", "", RegexOptions.Singleline).Trim();
+            }
+            text = Regex.Replace(text, @"\s+", " ").Trim();
+            if (text.Length >= 2 && ((text[0] == '"' && text[^1] == '"') || (text[0] == '(' && text[^1] == ')')))
+            {
+                text = text[1..^1].Trim();
+            }
+            if (text.Length == 0)
+            {
+                throw new InvalidDataException("The vision model returned an empty description.");
+            }
+            if (text.Length > UiCommunityStore.MaxSubjectTagDescriptionChars)
+            {
+                text = text[..UiCommunityStore.MaxSubjectTagDescriptionChars].TrimEnd();
+            }
+            return text;
         }
 
         public static ManagerDefinition ResolveModelDefinition(string? modelKey)

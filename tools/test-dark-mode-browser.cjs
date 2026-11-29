@@ -79,7 +79,7 @@ if (shotsDir) fs.mkdirSync(shotsDir, { recursive: true });
     // 4. Personal config export/import round-trip + invalid darkMode rejection.
     await page.evaluate(() => {
       const config = buildPersonalConfiguration();
-      if (config.version !== 9) throw Error('expected version 9, got ' + config.version);
+      if (config.version !== PersonalConfigurationSchema.Version) throw Error('expected version ' + PersonalConfigurationSchema.Version + ', got ' + config.version);
       if (config.uiSettings.darkMode !== true) throw Error('expected exported darkMode=true');
       const roundTripped = normalizeImportedPersonalConfiguration(config);
       if (roundTripped.uiSettings.darkMode !== true) throw Error('round-trip lost darkMode');

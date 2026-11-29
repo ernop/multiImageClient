@@ -111,6 +111,11 @@ namespace MultiImageClient
                 {
                     Logger.Log($"UI defaults: added Ideogram 4.5 to {accountLists} saved account default lists.");
                 }
+                var sotaAccountLists = UpgradeGpt26AndIdeogram46AccountDefaultsOnce(community);
+                if (sotaAccountLists > 0)
+                {
+                    Logger.Log($"UI defaults: upgraded {sotaAccountLists} saved account default lists to GPT Image 2.6 and Ideogram 4.6.");
+                }
                 vibecoders = new UiDiscordVibecodersStore(settings);
                 if (auth != null)
                 {
@@ -229,6 +234,11 @@ namespace MultiImageClient
                 {
                     Logger.Log($"UI defaults: added Ideogram 4.5 to {environmentLists} environment default lists.");
                 }
+                var sotaEnvironmentLists = UpgradeGpt26AndIdeogram46EnvironmentDefaultsOnce(settings, community, environments, auth?.LoginLinks);
+                if (sotaEnvironmentLists > 0)
+                {
+                    Logger.Log($"UI defaults: upgraded {sotaEnvironmentLists} environment default lists to GPT Image 2.6 and Ideogram 4.6.");
+                }
             }
             catch (Exception ex)
             {
@@ -317,6 +327,7 @@ namespace MultiImageClient
                                 || (!policy.PromptRewrite && path.StartsWith("/api/prompt/split", StringComparison.OrdinalIgnoreCase))
                                 || (!policy.PromptRewrite && path.StartsWith("/api/prompt/exchange/", StringComparison.OrdinalIgnoreCase))
                                 || (!policy.PromptRewrite && path.StartsWith("/api/prompt/subjects/synthesize", StringComparison.OrdinalIgnoreCase))
+                                || (!policy.PromptRewrite && path.StartsWith("/api/prompt/subjects/describe-image", StringComparison.OrdinalIgnoreCase))
                                 || (!policy.AllowVibecoders && path.StartsWith("/api/discord/vibecoders", StringComparison.OrdinalIgnoreCase)))))
                         {
                             ctx.Response.StatusCode = 403;

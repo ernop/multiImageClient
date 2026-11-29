@@ -701,7 +701,7 @@ function imageViewerIdentityMatches(item) {
 }
 
 function imageViewerActivationButtons() {
-  return [imageViewerSetImage, imageViewerSetImagePrompt, imageViewerSetPrompt];
+  return [imageViewerSetImage, imageViewerSetImagePrompt, imageViewerSetPrompt, imageViewerSaveCharacter].filter(Boolean);
 }
 
 function hideImageViewerCopyNote() {
@@ -734,6 +734,12 @@ function renderImageViewerActiveActions(target) {
   imageViewerSetPrompt.title =
     "Replace the composer prompt with this image's prompt; keep the current composer attachments";
   imageViewerSetPrompt.disabled = !prompt;
+  if (imageViewerSaveCharacter) {
+    imageViewerSaveCharacter.textContent = "save as character";
+    imageViewerSaveCharacter.title =
+      "Save this image as a reusable private or public character with @Name";
+    imageViewerSaveCharacter.disabled = !item;
+  }
 }
 
 function applyViewedPromptToComposer(prompt) {
@@ -891,10 +897,83 @@ function setViewedPromptActive() {
   }, 1800);
 }
 
+async function fetchViewedImageBlob(item, signal) {
+  const originalUrl = apiUrl(item.url);
+  try {
+    const entry = loadImageViewerEntry(originalUrl, 0);
+    await entry.promise;
+    const blobResponse = await fetch(entry.blobUrl, { signal });
+    return await blobResponse.blob();
+  } catch (error) {
+    if (signal?.aborted || error?.name !== "AbortError") throw error;
+    const response = await fetch(originalUrl, { signal, cache: "force-cache" });
+    if (!response.ok) throw new Error(`image fetch returned HTTP ${response.status}`);
+    const blob = await response.blob();
+    if (!blob.type.startsWith("image/")) {
+      throw new Error(`image fetch returned ${blob.type || "an unknown content type"}`);
+    }
+    return blob;
+  }
+}
+
+async function saveViewedImageAsCharacter() {
+  const current = locateImageViewerState(getImageViewerPrompts());
+  if (!current || !imageViewerSaveCharacter) return;
+  const item = { ...current.item };
+  const prompt = current.prompt.prompt || "";
+  const operationVersion = ++imageViewerActivationVersion;
+  if (imageViewerActivationController) imageViewerActivationController.abort();
+  const controller = new AbortController();
+  imageViewerActivationController = controller;
+
+  for (const button of imageViewerActivationButtons()) {
+    button.disabled = true;
+    button.classList.remove("error", "success");
+    button.classList.add("pending");
+  }
+  imageViewerSaveCharacter.textContent = "loading…";
+
+  try {
+    const blob = await fetchViewedImageBlob(item, controller.signal);
+    if (operationVersion !== imageViewerActivationVersion) return;
+    const ext = blob.type === "image/jpeg" ? ".jpg"
+      : blob.type === "image/webp" ? ".webp"
+      : blob.type === "image/gif" ? ".gif"
+      : ".png";
+    const filename = `${item.generator || "character"}-${(item.imageIndex ?? 0) + 1}${ext}`;
+    closeImageViewer();
+    if (typeof openCharacterCreatorFromImage === "function") {
+      openCharacterCreatorFromImage(blob, {
+        filename,
+        sourcePrompt: prompt,
+        source: "viewer",
+      });
+    }
+  } catch (error) {
+    if (error && error.name === "AbortError") return;
+    if (operationVersion !== imageViewerActivationVersion) return;
+    if (imageViewerIdentityMatches(item)) {
+      imageViewerSaveCharacter.classList.remove("pending");
+      imageViewerSaveCharacter.classList.add("error");
+      imageViewerSaveCharacter.textContent = "save failed";
+      imageViewerSaveCharacter.title = String(error);
+    }
+  } finally {
+    if (operationVersion !== imageViewerActivationVersion) return;
+    imageViewerActivationController = null;
+    if (!imageViewerIdentityMatches(item)) return;
+    for (const button of imageViewerActivationButtons()) {
+      button.disabled = false;
+      button.classList.remove("pending");
+    }
+  }
+}
+
 imageViewerCopyPrompt.addEventListener("click", () => copyImageViewerPrompt());
 imageViewerSetImage.addEventListener("click", () => setViewedImageActive(false));
 imageViewerSetImagePrompt.addEventListener("click", () => setViewedImageActive(true));
 imageViewerSetPrompt.addEventListener("click", () => setViewedPromptActive());
+imageViewerSaveCharacter?.addEventListener("click", () => saveViewedImageAsCharacter());
 
 // Item-specific chrome (prompt, guidance, describe panel, generator name).
 // Callers pair this with same-item stage pixels only — never with another

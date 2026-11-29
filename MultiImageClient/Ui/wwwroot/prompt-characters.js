@@ -56,7 +56,13 @@
   function orderedCharacters(characters) {
     return [...(characters || [])]
       .filter((c) => c && typeof c.name === "string" && c.name.trim())
-      .sort((a, b) => b.name.trim().length - a.name.trim().length);
+      .sort((a, b) => {
+        const lenDiff = b.name.trim().length - a.name.trim().length;
+        if (lenDiff !== 0) return lenDiff;
+        const aOwn = a.isOwner === false ? 1 : 0;
+        const bOwn = b.isOwner === false ? 1 : 0;
+        return aOwn - bOwn;
+      });
   }
 
   // Longer names win, so "Jing Li" is one mention, not "Jing" plus "Li".

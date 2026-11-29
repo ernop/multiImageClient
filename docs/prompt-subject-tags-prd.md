@@ -150,10 +150,28 @@ All routes are scoped to the caller's identity.
 
 ## Files
 
-- `MultiImageClient/TextLLMs/PromptSubjectSynthesis.cs` — search, writer call, strict reply parser, single-flight lease
-- `MultiImageClient/Implementation/UiCommunity.cs` — `ui_subject_tags` storage
+- `MultiImageClient/TextLLMs/PromptSubjectSynthesis.cs` — search, writer call, strict reply parser, photo-describe prompt/normalizer, single-flight lease
+- `MultiImageClient/Implementation/UiCommunity.cs` — `ui_subject_tags` storage (including `visibility` and photo metadata)
 - `MultiImageClient/Implementation/UiJobs.cs` — `UiJobRegistry.SearchPrompts` filtered by `CreatorLogin`
-- `MultiImageClient/Workflows/UiWorkflow.cs` — routes and rewrite-switch gate
-- `MultiImageClient/Ui/wwwroot/prompt-characters.js` — mention matching and text edits
-- `MultiImageClient/Ui/wwwroot/app.js`, `index.html`, `style.css` — composer strip and panel
-- `MultiImageClient.Tests/SubjectTagTests.cs`, `MultiImageClient/Ui/tests/prompt-characters.test.js`, `tools/test-characters-browser.cjs` (local server; never calls the writer)
+- `MultiImageClient/Workflows/UiWorkflow.PromptTools.cs` — `/api/prompt/subjects*` routes, visibility checks, photo upload/read/describe
+- `MultiImageClient/Ui/wwwroot/prompt-characters.js` — mention matching, `@Name` expansion, owner-first name tie-breaking
+- `MultiImageClient/Ui/wwwroot/app.js`, `image-viewer.js`, `index.html`, `style.css` — visual gallery, dock, private/public form, viewer and composer save-as-character entry points
+- `MultiImageClient.Tests/SubjectTagTests.cs`, `MultiImageClient/Ui/tests/prompt-characters.test.js`, `tools/test-characters-browser.cjs` (local server; never calls paid models)
+
+## Visual gallery, private/public sharing, and image-to-character flows — 2026-11-28
+
+Owner request (2026-11-28): let users create either private or public characters, discover and insert them through a visual gallery, and offer saving characters from images when appropriate.
+
+- **Visibility (`private` | `public`):**
+  - `ui_subject_tags.visibility` (`TEXT NOT NULL DEFAULT 'private'`, indexed on `(visibility, normalized_name)`) separates account-only characters (`private`) from environment-shared characters (`public`).
+  - `GET /api/prompt/subjects` returns the caller's own characters plus every `public` character in that environment, annotated with `visibility`, `isOwner`, `canEdit`, and `ownerDisplay`. Non-owner public records omit `searchQuery`, `sourceSummary`, and `matchedPromptsCount`.
+  - Uniqueness fails closed: an account cannot duplicate its own character names, and no two `public` characters in the same environment may share a normalized name. A user's private character may share a name with another user's public character; `@Name` expansion prefers the caller's own character first.
+  - Only the creator (or the site owner moderating a `public` character) may edit, replace/remove photos, or delete a character. Non-owners attempting to alter a `public` character receive HTTP 403; another account's `private` character IDs return HTTP 404 without confirming existence.
+  - `GET /api/prompt/subjects/{id}/image` serves photos for both owned characters and `public` characters in that environment.
+- **Visual gallery and composer dock:**
+  - `#characters-panel` renders a responsive visual card grid (`.character-gallery`) with reference photos or crisp monogram tiles, `private` / `public` badges, creator attribution on shared cards, `All` / `Mine` / `Public` filter tabs with live counts, one-click `insert @tag`, and `edit` for editable cards.
+  - When `#characters-panel` is closed and at least one saved or public character exists, `#character-dock` shows a single-row scrollable avatar chip strip directly under `#prompt` with one-click `@Name` insertion and a `gallery` button. `#characters-toggle` shows total and public counts.
+- **Save as character from images + photo description:**
+  - `#image-viewer-active-actions` adds **save as character** (fetches the viewed original without duplicating network loads, closes the viewer, and stages the image in `#character-form`).
+  - `#paste-zone-actions` shows **save as character** beside **clear all** whenever an image is attached in the composer.
+  - `POST /api/prompt/subjects/describe-image` (gated by `GoogleGeminiApiKey`, `policy.PromptRewrite`, and the per-account synthesis lease) calls `GeminiVisionDescriber` (`gemini-3.8-flash`) when the user clicks **describe photo** in `#character-form` to draft a reusable parenthetical visual description from the staged or saved photo.

@@ -7,7 +7,7 @@
      the Referer header of outbound links (error-hint links, new tabs). -->
 <meta name="referrer" content="no-referrer">
 <script src="environment.js"></script>
-<script src="personal-config.js?v=20261128-dark-mode"></script>
+<script src="personal-config.js?v=20261128-sota-v10"></script>
 <script src="theme.js?v=20261128-dark-mode"></script>
 <title>MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -245,7 +245,11 @@
           <p id="multi-input-hint" hidden>
             GPT Image (2/2.5/2.6), Ideogram (4.5/4.6), Grok 2.0, and FLUX (2/3) receive all images in order; other image targets receive only the first.
           </p>
-          <button id="clear-image" type="button" hidden>&times; clear all</button>
+          <div id="paste-zone-actions" hidden>
+            <button id="paste-save-character" type="button"
+              title="Save this image as a reusable private or public character with @Name">save as character</button>
+            <button id="clear-image" type="button" hidden>&times; clear all</button>
+          </div>
           <input id="file-input" type="file" accept="image/*" hidden>
         </div>
         <div id="input-library-control">
@@ -281,11 +285,15 @@
             title="Select all text in the prompt box">select all</button>
           <button id="prompt-clear" type="button" disabled
             title="Clear the prompt box (use undo clear to restore)">clear</button>
+          <button id="prompt-fanout-insert" type="button"
+            title="Insert or wrap selection in {option A|option B} to run every variation">{a|b}</button>
           <button id="prompt-field-undo" type="button" hidden
             title="Restore the prompt text from before clear or paste">undo clear</button>
           <span id="prompt-field-status" role="status" aria-live="polite" hidden></span>
         </div>
+        <div id="character-dock" hidden aria-label="Saved and shared characters"></div>
         <div id="character-strip" hidden aria-live="polite"></div>
+        <div id="prompt-fanout-notice" hidden aria-live="polite"></div>
         <div id="prompt-limit-notice" hidden></div>
         <div id="spelling-panel" hidden>
           <label id="spelling-enabled-control">
@@ -318,17 +326,28 @@
     <p id="prompt-rewrite-status" role="status" aria-live="polite"></p>
     <section id="characters-panel" hidden aria-label="Characters">
       <div class="characters-heading">
-        <h2>Characters</h2>
-        <button id="character-new" type="button">new character</button>
+        <div class="characters-heading-left">
+          <h2>Character gallery</h2>
+          <div id="character-filter-tabs" role="tablist" aria-label="Filter characters">
+            <button type="button" role="tab" data-character-filter="all" aria-selected="true" class="active">All</button>
+            <button type="button" role="tab" data-character-filter="mine" aria-selected="false">Mine</button>
+            <button type="button" role="tab" data-character-filter="public" aria-selected="false">Public</button>
+          </div>
+        </div>
+        <button id="character-new" type="button">+ new character</button>
       </div>
-      <p class="characters-intro">Type <strong>@Name</strong> in any prompt to auto-expand its description and optional reference photo on send, or type the plain name and select <strong>describe</strong>.</p>
+      <p class="characters-intro">Type <strong>@Name</strong> in any prompt to auto-expand its description and reference photo on send, or select any card below. Private characters stay in your account; public characters are shared on this site.</p>
       <form id="character-quick-form" autocomplete="off">
         <input id="character-quick-name" type="text" maxlength="80"
           placeholder="Quick create from your past prompts (e.g. Ernie)…" aria-label="Quick create character name">
+        <select id="character-quick-visibility" aria-label="Visibility for quick-created character">
+          <option value="private">Private</option>
+          <option value="public">Public (site)</option>
+        </select>
         <button id="character-quick-btn" type="submit" class="primary">create &amp; write</button>
         <span id="character-quick-status" role="status" aria-live="polite"></span>
       </form>
-      <div id="characters-list"></div>
+      <div id="characters-list" class="character-gallery"></div>
       <form id="character-form" hidden autocomplete="off">
         <h3 id="character-form-title">New character</h3>
         <div class="character-form-row">
@@ -341,6 +360,12 @@
               <option value="location">place</option>
               <option value="object">thing</option>
               <option value="general">other</option>
+            </select>
+          </label>
+          <label class="character-field">Visibility
+            <select id="character-visibility">
+              <option value="private">Private (only me)</option>
+              <option value="public">Public (shared on this site)</option>
             </select>
           </label>
           <label class="character-field wide">Other names in your old prompts
@@ -363,6 +388,8 @@
               <input id="character-photo-file" type="file" accept="image/*" hidden>
               <button id="character-photo-upload" type="button">upload photo</button>
               <button id="character-photo-from-composer" type="button">use composer image</button>
+              <button id="character-photo-describe" type="button" hidden
+                title="Write a reusable description from this reference photo using Gemini vision">describe photo</button>
               <button id="character-photo-remove" type="button" hidden>remove photo</button>
               <span id="character-photo-meta"></span>
             </div>
@@ -643,6 +670,8 @@
           title="Replace the composer input with this image and replace the composer prompt with this image's prompt">set image + prompt active</button>
         <button id="image-viewer-set-prompt" type="button"
           title="Replace the composer prompt with this image's prompt; keep the current composer attachments">set as active prompt</button>
+        <button id="image-viewer-save-character" type="button"
+          title="Save this image as a reusable private or public character with @Name">save as character</button>
       </div>
       <!-- Describe results: the stage shows the submitted input image and this
            panel carries the returned description text (the job prompt below it
@@ -1050,13 +1079,14 @@
 <script src="public-share-dialog.js?v=20261120-series-share"></script>
 <script src="share-link-dialog.js?v=20261006-share-links"></script>
 <script src="prompt-limits.js?v=20261026-prompt-condense"></script>
-<script src="prompt-characters.js?v=20261126-pipeline-characters"></script>
+<script src="prompt-fanout.js?v=20261128-fanout"></script>
+<script src="prompt-characters.js?v=20261128-characters-gallery"></script>
 <script src="build-badge.js?v=20261126-build-telemetry"></script>
 <script src="telemetry.js?v=20261126-build-telemetry"></script>
-<script src="app.js?v=20261128-dark-mode"></script>
+<script src="app.js?v=20261128-sota-fanout-gallery"></script>
 <script src="activity-center.js?v=20261119-pipeline"></script>
 <script src="sketch-composer.js?v=20261119-pipeline"></script>
-<script src="image-viewer.js?v=20261126-build-telemetry"></script>
+<script src="image-viewer.js?v=20261128-save-character"></script>
 <script src="prompt-pipeline.js?v=20261126-pipeline-characters"></script>
 </body>
 </html>
