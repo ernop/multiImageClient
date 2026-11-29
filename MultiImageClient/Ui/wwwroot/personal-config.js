@@ -9,7 +9,7 @@
   }
 })(typeof globalThis === "object" ? globalThis : this, function createPersonalConfigurationSchema() {
   const Format = "MultiImageClient personalized configuration";
-  const Version = 8;
+  const Version = 9;
   // Owner decision 2026-10-10: version 4 adds Ideogram 4.5 once to each saved
   // default list. The version records that the addition happened, so a later
   // removal stays removed. See docs/ideogram-45-support.md.
@@ -25,6 +25,8 @@
   // Version 8 (2026-11-20) adds saved personal instruction presets under
   // promptTools.splitPresets and promptTools.rewritePresets (arrays of
   // { name, text }, initially empty).
+  // Version 9 (2026-11-28) adds uiSettings.darkMode (boolean, default false)
+  // for the opt-in dark mode toggle across composer and companion pages.
   const PromptAssistantModelSlots = Object.freeze([
     "advice",
     "fleshOutPrimary",
@@ -129,6 +131,7 @@
     if (parsed.version === 5) parsed = migrateVersion5(parsed);
     if (parsed.version === 6) parsed = migrateVersion6(parsed);
     if (parsed.version === 7) parsed = migrateVersion7(parsed);
+    if (parsed.version === 8) parsed = migrateVersion8(parsed);
     if (parsed.version !== Version) {
       throw new Error(
         `stored personal configuration version ${String(parsed.version)} is unsupported; expected ${Version}`);
@@ -226,18 +229,31 @@
     };
   }
 
-  // A first visit can start on the goal page before the composer writes its
-  // complete document. Preserve legacy browser fields during that migration.
-  function saveGeneratorPreferences(storage, preferences) {
-    const stored = parseStored(storage.getItem(StorageKey));
+  function migrateVersion8(raw) {
+    if (raw?.format !== Format || raw?.version !== 8 ||
+        !raw.uiSettings || typeof raw.uiSettings !== "object" || Array.isArray(raw.uiSettings) ||
+        Object.hasOwn(raw.uiSettings, "darkMode")) {
+      throw new Error("invalid version 8 uiSettings");
+    }
+    return {
+      ...raw,
+      version: 9,
+      uiSettings: {
+        ...raw.uiSettings,
+        darkMode: false,
+      },
+    };
+  }
+
+  function buildInitialDocument(storage) {
     const json = (key, initial) => {
       const raw = storage.getItem(key);
       return raw === null ? initial : JSON.parse(raw);
     };
-    const ui = stored ? {} : json("mic_ui_settings_v1", {});
-    const library = stored ? {} : json("multi-image-client.inspiration-library.v1", {});
-    const audio = stored ? {} : json("mic_video_audio_v1", {});
-    const document = stored || {
+    const ui = json("mic_ui_settings_v1", {});
+    const library = json("multi-image-client.inspiration-library.v1", {});
+    const audio = json("mic_video_audio_v1", {});
+    return {
       format: Format,
       version: Version,
       creatingAs: storage.getItem("mic_username") || "",
@@ -245,6 +261,7 @@
       uiSettings: {
         nightHideEnabled: ui.nightHideEnabled === true,
         nightWords: ui.nightWords ?? "",
+        darkMode: ui.darkMode === true,
         showCosts: ui.showCosts === true,
         contentMaxWidth: ui.contentMaxWidth ?? 1280,
         describeExpanded: ui.describeExpanded !== false,
@@ -290,8 +307,38 @@
       videoAudio: { volume: audio.volume ?? 0.5, muted: audio.muted ?? false },
       costSummaryCollapsed: storage.getItem("multi-image-client.cost-summary-collapsed") === "true",
     };
+  }
+
+  // A first visit can start on the goal page before the composer writes its
+  // complete document. Preserve legacy browser fields during that migration.
+  function saveGeneratorPreferences(storage, preferences) {
+    const stored = parseStored(storage.getItem(StorageKey));
+    const document = stored || buildInitialDocument(storage);
     document.generatorPreferences = preferences;
     storage.setItem(StorageKey, JSON.stringify(document));
+  }
+
+  function readDarkMode(storage) {
+    const stored = parseStored(storage.getItem(StorageKey));
+    if (stored === null) return false;
+    if (!stored.uiSettings || typeof stored.uiSettings !== "object" || Array.isArray(stored.uiSettings)) {
+      throw new Error("stored personal configuration lacks uiSettings");
+    }
+    return stored.uiSettings.darkMode === true;
+  }
+
+  function saveDarkMode(storage, enabled) {
+    if (typeof enabled !== "boolean") {
+      throw new Error("darkMode must be true or false");
+    }
+    const stored = parseStored(storage.getItem(StorageKey));
+    const document = stored || buildInitialDocument(storage);
+    if (!document.uiSettings || typeof document.uiSettings !== "object" || Array.isArray(document.uiSettings)) {
+      throw new Error("stored personal configuration lacks uiSettings");
+    }
+    document.uiSettings.darkMode = enabled;
+    storage.setItem(StorageKey, JSON.stringify(document));
+    return enabled;
   }
 
   function browserFields(fields) {
@@ -315,8 +362,11 @@
     migrateVersion5,
     migrateVersion6,
     migrateVersion7,
+    migrateVersion8,
     addVersion4DefaultKey,
     browserFields,
     saveGeneratorPreferences,
+    readDarkMode,
+    saveDarkMode,
   });
 });

@@ -17,8 +17,8 @@ body.miv-open { overflow: hidden; }
   display: grid;
   grid-template-rows: 1fr var(--miv-status-height, 160px);
   grid-template-columns: 1fr;
-  background: #fff;
-  color: #000;
+  background: var(--card, #fff);
+  color: var(--ink, #000);
   border-radius: 6px;
   overflow: hidden;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
@@ -186,18 +186,18 @@ body.miv-open { overflow: hidden; }
 .miv-actions button, .miv-copy {
   font: 600 12px/1.2 system-ui, sans-serif;
   padding: 4px 8px;
-  border: 1px solid #000;
+  border: 1px solid var(--ink, #000);
   border-radius: 4px;
-  background: #fff;
-  color: #000;
+  background: var(--card, #fff);
+  color: var(--ink, #000);
   cursor: pointer;
 }
-.miv-actions button:hover, .miv-copy:hover { background: #e0f2fe; }
+.miv-actions button:hover, .miv-copy:hover { background: var(--surface-hover, #e0f2fe); }
 .miv-copy[hidden] { display: none; }
 .miv-help-line { font-size: 12px; margin-top: auto; }
 .miv-help-line kbd {
   font: 600 11px/1 ui-monospace, monospace;
-  border: 1px solid #000;
+  border: 1px solid var(--ink, #000);
   border-radius: 3px;
   padding: 1px 4px;
 }
@@ -207,9 +207,9 @@ body.miv-open { overflow: hidden; }
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  background: #fff;
-  color: #000;
-  border: 2px solid #000;
+  background: var(--card, #fff);
+  color: var(--ink, #000);
+  border: 2px solid var(--ink, #000);
   border-radius: 6px;
   padding: 14px 18px;
   max-width: 520px;

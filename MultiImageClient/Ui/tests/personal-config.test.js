@@ -76,11 +76,13 @@ test("stored document parsing fails closed", () => {
 
 test("version 2 migration preserves endpoint settings and declares empty global directives", () => {
   const old = { format: schema.Format, version: 2,
+    uiSettings: { showCosts: true },
     promptTools: { claudeAdviceInstruction: "Keep my instruction" },
     generatorPreferences: { hiddenGeneratorKeys: [], defaultSelectedKeys: ["gpt2"],
       endpointConfigurations: [{ key: "gpt2", extraText: "", notes: "Private" }] } };
   const migrated = schema.parseStored(JSON.stringify(old));
   assert.equal(migrated.version, schema.Version);
+  assert.deepEqual(migrated.uiSettings, { showCosts: true, darkMode: false });
   assert.deepEqual(migrated.promptTools, {
     claudeAdviceInstruction: "Keep my instruction",
     globalAppendText: "",
@@ -101,6 +103,7 @@ test("version 2 migration preserves endpoint settings and declares empty global 
 
 function version3Document(generatorPreferences) {
   return { format: schema.Format, version: 3, creatingAs: "ernie",
+    uiSettings: { showCosts: false },
     promptTools: { claudeAdviceInstruction: "Keep my instruction", globalAppendText: "" },
     generatorPreferences };
 }
@@ -114,7 +117,8 @@ test("version 3 migration adds Ideogram 4.5 once to the saved default list", () 
     generatorPreferences: { ...old.generatorPreferences, defaultSelectedKeys: ["gpt2", "ideogram", "ideogram-v45"] } });
   assert.deepEqual(schema.parseStored(JSON.stringify(old)), {
     ...migrated,
-    version: 8,
+    version: 9,
+    uiSettings: { showCosts: false, darkMode: false },
     promptTools: {
       ...old.promptTools,
       splitInstruction: "",
@@ -149,11 +153,11 @@ test("a removal after the version 4 migration stays removed", () => {
 });
 
 function version4Document(promptTools = { claudeAdviceInstruction: "Keep my instruction", globalAppendText: "Daylight." }) {
-  return { format: schema.Format, version: 4, creatingAs: "ernie", promptTools,
+  return { format: schema.Format, version: 4, creatingAs: "ernie", uiSettings: { showCosts: false }, promptTools,
     generatorPreferences: { hiddenGeneratorKeys: [], defaultSelectedKeys: ["gpt2"] } };
 }
 
-test("version 4 -> 5 -> 6 -> 7 -> 8 migrations add split text, assistant models, stage1AutoRender, and instruction presets", () => {
+test("version 4 -> 5 -> 6 -> 7 -> 8 -> 9 migrations add split text, assistant models, stage1AutoRender, instruction presets, and darkMode", () => {
   const old = version4Document();
   const v5 = schema.migrateVersion4(old);
   assert.deepEqual(v5, { ...old, version: 5,
@@ -170,15 +174,21 @@ test("version 4 -> 5 -> 6 -> 7 -> 8 migrations add split text, assistant models,
     version: 7,
     promptTools: { ...v6.promptTools, stage1AutoRender: false },
   });
-  const migrated = schema.parseStored(JSON.stringify(old));
-  assert.deepEqual(migrated, {
+  const v8 = schema.migrateVersion7(v7);
+  assert.deepEqual(v8, {
     ...v7,
     version: 8,
     promptTools: { ...v7.promptTools, splitPresets: [], rewritePresets: [] },
   });
+  const migrated = schema.parseStored(JSON.stringify(old));
+  assert.deepEqual(migrated, {
+    ...v8,
+    version: 9,
+    uiSettings: { ...v8.uiSettings, darkMode: false },
+  });
   assert.equal(old.version, 4);
   assert.deepEqual(old.promptTools, { claudeAdviceInstruction: "Keep my instruction", globalAppendText: "Daylight." });
-  assert.deepEqual(schema.migrateVersion7(v7), migrated);
+  assert.deepEqual(schema.migrateVersion8(v8), migrated);
   for (const promptTools of [undefined, [], { ...old.promptTools, splitInstruction: "Mine" },
     { ...old.promptTools, splitStyleNote: "" }]) {
     assert.throws(() => schema.migrateVersion4({ ...old, promptTools }), /invalid version 4/);
@@ -205,6 +215,11 @@ test("version 4 -> 5 -> 6 -> 7 -> 8 migrations add split text, assistant models,
   }
   assert.throws(() => schema.migrateVersion7({ ...v7, version: 6 }), /invalid version 7/);
   assert.throws(() => schema.migrateVersion7({ ...v7, format: "other" }), /invalid version 7/);
+  for (const uiSettings of [undefined, [], { ...v8.uiSettings, darkMode: false }]) {
+    assert.throws(() => schema.migrateVersion8({ ...v8, uiSettings }), /invalid version 8/);
+  }
+  assert.throws(() => schema.migrateVersion8({ ...v8, version: 7 }), /invalid version 8/);
+  assert.throws(() => schema.migrateVersion8({ ...v8, format: "other" }), /invalid version 8/);
 });
 
 test("version 3 migration rejects documents without default or hidden lists", () => {
@@ -267,6 +282,7 @@ test("first chooser save preserves legacy browser preferences in the complete do
   assert.equal(saved.creatingAs, "Alice");
   assert.deepEqual(saved.peopleFilters, ["Bob"]);
   assert.equal(saved.uiSettings.showCosts, true);
+  assert.equal(saved.uiSettings.darkMode, false);
   assert.equal(saved.uiSettings.activitySound, true);
   assert.deepEqual(saved.spelling.customDictionary, ["specialword"]);
   assert.deepEqual(saved.videoAudio, { volume: 0.3, muted: true });
@@ -298,5 +314,28 @@ test("chooser saves reject malformed or unsupported canonical documents without 
     const storage = memoryStorage([[schema.StorageKey, raw]]);
     assert.throws(() => schema.saveGeneratorPreferences(storage, { enabled: true }));
     assert.equal(storage.getItem(schema.StorageKey), raw);
+  }
+});
+
+test("dark mode read and save round-trip through the canonical document and fail closed on invalid input", () => {
+  const fresh = memoryStorage();
+  assert.equal(schema.readDarkMode(fresh), false);
+  assert.equal(schema.saveDarkMode(fresh, true), true);
+  assert.equal(schema.readDarkMode(fresh), true);
+  const saved = schema.parseStored(fresh.getItem(schema.StorageKey));
+  assert.equal(saved.version, schema.Version);
+  assert.equal(saved.uiSettings.darkMode, true);
+  assert.equal(Object.hasOwn(saved, "generatorPreferences"), false);
+  assert.equal(schema.saveDarkMode(fresh, false), false);
+  assert.equal(schema.readDarkMode(fresh), false);
+
+  for (const bad of ["true", 1, null, undefined]) {
+    assert.throws(() => schema.saveDarkMode(fresh, bad), /true or false/);
+  }
+  for (const raw of ['{', JSON.stringify({ format: schema.Format, version: 99 })]) {
+    const broken = memoryStorage([[schema.StorageKey, raw]]);
+    assert.throws(() => schema.readDarkMode(broken));
+    assert.throws(() => schema.saveDarkMode(broken, true));
+    assert.equal(broken.getItem(schema.StorageKey), raw);
   }
 });

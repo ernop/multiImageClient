@@ -1,27 +1,28 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><script src="environment.js"></script><title>Environment administration</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg"><link rel="stylesheet" href="style.css"><style>
-main{width:100%;margin:90px auto 30px;padding:0 20px;box-sizing:border-box}section{background:white;border:1px solid #ccc;border-radius:8px;padding:20px;margin:20px 0}
-label:not(.gen-toggle){display:block;margin:10px 0}input:not([type=checkbox]),select,button{padding:8px;max-width:100%;box-sizing:border-box}input[type=text]{width:360px}
-fieldset{min-width:0}
-table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px;border-bottom:1px solid #ddd}.table{overflow:auto}
-.features{display:flex;gap:20px;flex-wrap:wrap}.secret,.issued-value{width:100%!important;color:#000;font-size:1.2rem;font-weight:700}button{margin:4px}[hidden]{display:none!important}
+<meta name="referrer" content="no-referrer"><script src="environment.js"></script><script src="personal-config.js?v=20261128-dark-mode"></script><script src="theme.js?v=20261128-dark-mode"></script><title>Environment administration</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg"><link rel="stylesheet" href="style.css?v=20261128-dark-mode"><style>
+main{width:100%;margin:90px auto 30px;padding:0 20px;box-sizing:border-box}section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:20px;margin:20px 0}
+label:not(.gen-toggle){display:block;margin:10px 0}input:not([type=checkbox]),select,button{padding:8px;max-width:100%;box-sizing:border-box;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:4px}input[type=text]{width:360px}
+fieldset{min-width:0;border:1px solid var(--line)}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px;border-bottom:1px solid var(--line)}.table{overflow:auto}
+.features{display:flex;gap:20px;flex-wrap:wrap}.secret,.issued-value{width:100%!important;color:var(--ink);font-size:1.2rem;font-weight:700}button{margin:4px;cursor:pointer}[hidden]{display:none!important}
 #issued-username,#issued-password{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 #issued{scroll-margin-top:90px}
+header a{color:var(--accent-dark);font-weight:700}
 .admin-pa-controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0}
-.admin-pa-summary{font-size:16px;font-weight:800;color:#000;font-variant-numeric:tabular-nums;margin:6px 0}
+.admin-pa-summary{font-size:16px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums;margin:6px 0}
 .admin-pa-list{display:flex;flex-direction:column;gap:10px;margin-top:12px}
-.admin-pa-card{border:1.5px solid #000;border-radius:6px;padding:10px 12px;background:#fff;color:#000}
-.admin-pa-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid #000}
-.admin-pa-num,.admin-pa-date{font-weight:800;color:#000;font-variant-numeric:tabular-nums}
-.admin-pa-badge{padding:2px 7px;font-size:12px;font-weight:700;color:#000;background:#e6ecff;border:1px solid #1d3b8b;border-radius:4px}
-.admin-pa-count{padding:2px 7px;font-size:12px;font-weight:800;color:#fff;background:#000;border-radius:4px;font-variant-numeric:tabular-nums}
+.admin-pa-card{border:1.5px solid var(--line);border-radius:6px;padding:10px 12px;background:var(--card);color:var(--ink)}
+.admin-pa-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.admin-pa-num,.admin-pa-date{font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums}
+.admin-pa-badge{padding:2px 7px;font-size:12px;font-weight:700;color:var(--ink);background:var(--surface-hover);border:1px solid var(--accent);border-radius:4px}
+.admin-pa-count{padding:2px 7px;font-size:12px;font-weight:800;color:#fff;background:var(--accent);border-radius:4px;font-variant-numeric:tabular-nums}
 .admin-pa-actions{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-.admin-pa-link,.admin-pa-btn{padding:4px 9px;font-size:13px;font-weight:700;color:#000;background:#fff;border:1.5px solid #000;border-radius:4px;text-decoration:none;cursor:pointer;margin:0}
-.admin-pa-try{color:#fff;background:#0d5c2b;border-color:#0d5c2b}
-#admin-archive-random-btn{padding:7px 14px;font-size:14px;font-weight:700;color:#fff;background:#1d3b8b;border:2px solid #1d3b8b;border-radius:5px;cursor:pointer}
-.admin-pa-text{margin:0;color:#000;white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.45}
-</style></head><body><header><h1>Administration<span id="environment-name"></span></h1><span id="build-info" title="Running server build and relative update age."></span><a href="./">main page</a><a href="prompt-archive.html">prompt archive</a></header>
+.admin-pa-link,.admin-pa-btn{padding:4px 9px;font-size:13px;font-weight:700;color:var(--ink);background:var(--card);border:1.5px solid var(--ink);border-radius:4px;text-decoration:none;cursor:pointer;margin:0}
+.admin-pa-try{color:#fff;background:var(--ok-fill);border-color:var(--ok-fill)}
+#admin-archive-random-btn{padding:7px 14px;font-size:14px;font-weight:700;color:#fff;background:var(--accent);border:2px solid var(--accent);border-radius:5px;cursor:pointer}
+.admin-pa-text{margin:0;color:var(--ink);white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.45}
+</style></head><body><header><h1>Administration<span id="environment-name"></span></h1><span id="build-info" title="Running server build and relative update age."></span><button id="dark-mode-toggle" type="button" aria-pressed="false" title="Switch to dark mode (stored in this browser)">dark mode</button><a href="./">main page</a><a href="prompt-archive.html">prompt archive</a></header>
 <main>
 <section id="admin-prompt-archive" aria-labelledby="admin-archive-heading">
 <h2 id="admin-archive-heading">Private Prompt Archive</h2>

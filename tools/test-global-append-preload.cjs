@@ -40,6 +40,7 @@ const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><r
       if (normalized.promptTools.globalAppendText !== globalAppendText.value) throw Error('round trip');
       const old = structuredClone(config);
       old.version = 2;
+      delete old.uiSettings.darkMode;
       delete old.promptTools.globalAppendText;
       delete old.promptTools.splitInstruction;
       delete old.promptTools.splitStyleNote;
@@ -47,8 +48,9 @@ const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><r
       delete old.promptTools.stage1AutoRender;
       delete old.promptTools.splitPresets;
       delete old.promptTools.rewritePresets;
-      const migrated = normalizeImportedPersonalConfiguration(old).promptTools;
-      if (migrated.globalAppendText !== '' || migrated.splitInstruction !== '' || migrated.splitStyleNote !== '' || migrated.models.advice !== '' || migrated.stage1AutoRender !== false || !Array.isArray(migrated.splitPresets) || migrated.splitPresets.length !== 0 || !Array.isArray(migrated.rewritePresets) || migrated.rewritePresets.length !== 0) throw Error('migration');
+      const migratedDoc = normalizeImportedPersonalConfiguration(old);
+      const migrated = migratedDoc.promptTools;
+      if (migratedDoc.uiSettings.darkMode !== false || migrated.globalAppendText !== '' || migrated.splitInstruction !== '' || migrated.splitStyleNote !== '' || migrated.models.advice !== '' || migrated.stage1AutoRender !== false || !Array.isArray(migrated.splitPresets) || migrated.splitPresets.length !== 0 || !Array.isArray(migrated.rewritePresets) || migrated.rewritePresets.length !== 0) throw Error('migration');
       for (const bad of [42, 'x'.repeat(16001)]) {
         const invalid = structuredClone(config);
         invalid.promptTools.globalAppendText = bad;

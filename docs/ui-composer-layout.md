@@ -308,3 +308,17 @@ Owner request: remove obvious starter filler text (`#getting-started`: "enter pr
 - Left-aligned `#prompt-tools` directly beneath `#prompt-field-actions` (eliminating the right-flush gap on desktop) and gave portrait phones (`<= 700px`) a compact 2-column grid for `#prompt-tools`.
 - Aligned `#people-bar` and `#favorites-bar` label columns (`min-width: 64px`), widened `#gens-row` grid minimum to `196px` with uniform `.gen-toggle` height so multi-word SOTA model names sit on one line, added visible scale ticks and numerical labels (`960`–`2560 px`) under the `#content-width` slider, and removed the inherited `max-width` cap on `prompt-archive.html`'s `.pa-main`.
 
+## Opt-in dark mode — 2026-11-28
+
+Owner request: add a toggleable dark mode for users who prefer dark surfaces while keeping the default bright light theme unchanged.
+
+- **Default:** off (`uiSettings.darkMode: false`). Light mode stays pixel-identical unless the user enables dark mode.
+- **Controls:** every page header (`index.html`, `goal.html`, `recap.html`, `admin.html`, `prompt-archive.html`) exposes a `dark mode` toggle button (`#dark-mode-toggle`, `aria-pressed`). Composer Preferences/Settings also includes a synchronized **dark mode** checkbox (`#dark-mode-enabled`).
+- **Persistence and zero-flash load:** `personal-config.js` bumps the canonical portable personal configuration schema to **version 9** (`migrateVersion8` adds `uiSettings.darkMode: false` to version 8 documents). `personal-config.js` and `theme.js` load synchronously in `<head>` right after `environment.js` on every page, applying `data-theme="dark"` on `<html>` before first paint so reloads and page switches never flash white. `storage` listeners keep open tabs in the same environment synchronized.
+- **Palette and contrast:** obsidian surfaces (`--paper: #0e1118`, `--card: #161b26`, subtle `#1d2434`), crisp near-white ink (`--ink: #f8faff`, no murky gray text), high-contrast cobalt/periwinkle/emerald/amber/red semantic tokens, dark online/local header tints, and dark overrides for vendored McPhee 3.14.0 inside `style.css` (leaving `mcphee/mcphee.css` and `mcphee/mcphee.js` untouched, including `.mcphee-backdrop` live theme switching). The sketch drawing canvas (`#sketch-canvas`) stays white because white marks background space for sketch prompts. Generated images and videos stay unfiltered.
+- **Phone layout:** `#dark-mode-toggle` sits in the single 46 px horizontally-scrolling phone header (`order: 1`) with zero horizontal page overflow.
+
+Implementation: `personal-config.js`, `theme.js`, `style.css`, `goal.css`, `viewer.css`, `index.html`, `goal.html`, `recap.html`, `admin.html`, `prompt-archive.html`, `app.js`.
+Tests: `Ui/tests/personal-config.test.js`, `tools/test-dark-mode-browser.cjs`, `tools/test-phone-layout-browser.cjs`, `tools/test-global-append-preload.cjs`, `tools/test-mcphee-browser.cjs`.
+
+

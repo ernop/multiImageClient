@@ -5,9 +5,11 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <script src="environment.js"></script>
+<script src="personal-config.js?v=20261128-dark-mode"></script>
+<script src="theme.js?v=20261128-dark-mode"></script>
 <title>Prompt Archive — MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="stylesheet" href="style.css?v=20261120-prompt-archive">
+<link rel="stylesheet" href="style.css?v=20261128-dark-mode">
 <style>
   body.prompt-archive-page {
     margin: 0;
@@ -410,6 +412,53 @@
     font-weight: 700;
   }
   [hidden] { display: none !important; }
+  html[data-theme="dark"] body.prompt-archive-page { background: var(--paper); color: var(--ink); }
+  html[data-theme="dark"] body.prompt-archive-page header { background: var(--card); border-bottom-color: var(--accent); }
+  html[data-theme="dark"] body.prompt-archive-page header h1,
+  html[data-theme="dark"] body.prompt-archive-page header h1 a,
+  html[data-theme="dark"] .pa-stat-val,
+  html[data-theme="dark"] .pa-stat-label,
+  html[data-theme="dark"] .pa-field,
+  html[data-theme="dark"] .pa-chip-label,
+  html[data-theme="dark"] .pa-status-text,
+  html[data-theme="dark"] .pa-card-date,
+  html[data-theme="dark"] .pa-prompt-text,
+  html[data-theme="dark"] .pa-table,
+  html[data-theme="dark"] .pa-table th,
+  html[data-theme="dark"] .pa-table td,
+  html[data-theme="dark"] .pa-sources-section summary { color: var(--ink); }
+  html[data-theme="dark"] .pa-card-num { color: var(--accent-dark); }
+  html[data-theme="dark"] body.prompt-archive-page header .pa-page-badge,
+  html[data-theme="dark"] .pa-btn-primary,
+  html[data-theme="dark"] .pa-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  html[data-theme="dark"] .pa-btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  html[data-theme="dark"] .pa-btn-green { background: var(--ok-fill); border-color: var(--ok-fill); color: #fff; }
+  html[data-theme="dark"] body.prompt-archive-page header .pa-nav-link { color: var(--accent-dark); background: var(--card); border-color: var(--accent); }
+  html[data-theme="dark"] body.prompt-archive-page header .pa-nav-link:hover { color: #fff; background: var(--accent); }
+  html[data-theme="dark"] .pa-stat,
+  html[data-theme="dark"] .pa-controls,
+  html[data-theme="dark"] .pa-pager { background: var(--surface-alt); border-color: var(--line); }
+  html[data-theme="dark"] .pa-status-bar,
+  html[data-theme="dark"] .pa-card,
+  html[data-theme="dark"] .pa-sources-section,
+  html[data-theme="dark"] .pa-btn,
+  html[data-theme="dark"] .pa-chip,
+  html[data-theme="dark"] .pa-input,
+  html[data-theme="dark"] .pa-select,
+  html[data-theme="dark"] .pa-badge-meta { background: var(--card); color: var(--ink); border-color: var(--line); }
+  html[data-theme="dark"] .pa-btn:hover,
+  html[data-theme="dark"] .pa-chip:hover { background: var(--surface-hover); }
+  html[data-theme="dark"] .pa-input::placeholder { color: var(--accent-dark); }
+  html[data-theme="dark"] .pa-card-head,
+  html[data-theme="dark"] .pa-details-box,
+  html[data-theme="dark"] .pa-table th,
+  html[data-theme="dark"] .pa-table td { border-color: var(--line); }
+  html[data-theme="dark"] .pa-table th { background: var(--surface-subtle); }
+  html[data-theme="dark"] .pa-badge { background: var(--surface-selected); border-color: var(--accent); color: var(--ink); }
+  html[data-theme="dark"] .pa-badge-model { background: var(--ok-bg); border-color: var(--ok); color: var(--ink); }
+  html[data-theme="dark"] .pa-badge-count { background: var(--accent); border-color: var(--accent); color: #fff; }
+  html[data-theme="dark"] .pa-status-error { color: var(--err); }
+  html[data-theme="dark"] .pa-empty-box { background: var(--err-bg); border-color: var(--err); color: var(--ink); }
 </style>
 </head>
 <body class="prompt-archive-page">
@@ -421,6 +470,7 @@
   </h1>
   <nav class="pa-nav-links" aria-label="Archive navigation">
     <span id="build-info" title="Running server build and relative update age."></span>
+    <button id="dark-mode-toggle" type="button" aria-pressed="false" title="Switch to dark mode (stored in this browser)">dark mode</button>
     <a class="pa-nav-link" href="./">Composer</a>
     <a class="pa-nav-link" id="pa-admin-link" href="admin.html" hidden>Administration</a>
   </nav>

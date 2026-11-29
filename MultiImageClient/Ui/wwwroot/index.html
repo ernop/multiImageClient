@@ -7,9 +7,11 @@
      the Referer header of outbound links (error-hint links, new tabs). -->
 <meta name="referrer" content="no-referrer">
 <script src="environment.js"></script>
+<script src="personal-config.js?v=20261128-dark-mode"></script>
+<script src="theme.js?v=20261128-dark-mode"></script>
 <title>MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="stylesheet" href="style.css?v=20261126-pipeline-characters">
+<link rel="stylesheet" href="style.css?v=20261128-dark-mode">
 <link rel="stylesheet" href="mcphee/mcphee.css?v=20261128-mcphee-3-14-0">
 </head>
 <body class="composer-page">
@@ -20,6 +22,8 @@
   <span id="ram-status" title="In-use process RAM (cgroup). The parenthetical limit is systemd MemoryHigh/Max, not usage.">RAM …</span>
   <span id="build-info" title="Commit hash the running server was built from."></span>
   <a id="goal-loops-link" href="goal.html" title="Goal loops: a manager model writes prompts, reviews each render, scores it, and iterates toward your goal">goal loops</a>
+  <button id="dark-mode-toggle" type="button" aria-pressed="false"
+    title="Switch to dark mode (stored in this browser)">dark mode</button>
   <button id="settings-toggle" type="button" aria-expanded="false" aria-controls="settings-panel" title="Settings (stored in this browser only)">settings</button>
   <button id="logs-toggle" type="button" aria-expanded="false" aria-controls="logs-panel">logs</button>
   <button id="activity-toggle" type="button" aria-expanded="false" aria-controls="activity-panel"
@@ -75,6 +79,10 @@
     </div>
   </div>
   </div>
+  <label class="settings-row">
+    <input id="dark-mode-enabled" type="checkbox">
+    <span><strong>dark mode</strong> — dark surfaces with high-contrast light text across pages.</span>
+  </label>
   <label class="settings-row">
     <input id="show-costs" type="checkbox">
     <span><strong>show estimated costs</strong> — per-result, per-job, and session estimates.</span>
@@ -158,7 +166,7 @@
       <button id="config-import-apply" type="button">import config</button>
     </div>
     <p class="settings-note" id="config-transfer-note">
-      Includes creating-as name, generator chooser, display/activity settings, prompt tools, Stage-1 instruction presets and auto-render, prompt assistant models, spelling dictionary/settings, inspiration library, viewer behavior, and media preferences. Excludes logins, cookies, jobs, favorites, characters, and view history.
+      Includes creating-as name, generator chooser, dark mode and display/activity settings, prompt tools, Stage-1 instruction presets and auto-render, prompt assistant models, spelling dictionary/settings, inspiration library, viewer behavior, and media preferences. Excludes logins, cookies, jobs, favorites, characters, and view history.
     </p>
   </section>
 </div>
@@ -1008,7 +1016,6 @@
 <script src="text-entry.js?v=20261103-replace-fit"></script>
 <script src="mcphee/vendor/typo/typo.min.js"></script>
 <script src="mcphee/mcphee.js?v=20261128-mcphee-3-14-0"></script>
-<script src="personal-config.js?v=20261120-series-presets"></script>
 <script src="prompt-rewrites.js?v=20261126-pipeline-characters"></script>
 <script src="generator-toggle.js?v=20260910"></script>
 <script src="generator-chooser.js?v=20261119-arch"></script>
@@ -1046,7 +1053,7 @@
 <script src="prompt-characters.js?v=20261126-pipeline-characters"></script>
 <script src="build-badge.js?v=20261126-build-telemetry"></script>
 <script src="telemetry.js?v=20261126-build-telemetry"></script>
-<script src="app.js?v=20261128-mcphee-3-14-0"></script>
+<script src="app.js?v=20261128-dark-mode"></script>
 <script src="activity-center.js?v=20261119-pipeline"></script>
 <script src="sketch-composer.js?v=20261119-pipeline"></script>
 <script src="image-viewer.js?v=20261126-build-telemetry"></script>

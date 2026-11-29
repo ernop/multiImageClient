@@ -1296,6 +1296,7 @@ function loadUiSettings() {
     return {
       nightHideEnabled: saved.nightHideEnabled === true,
       nightWords: typeof saved.nightWords === "string" ? saved.nightWords : "",
+      darkMode: saved.darkMode === true,
       // Costs off by default so casual/shared-site visitors never see $ estimates
       // unless they opt in. Explicit true/false both stick; missing key = off.
       showCosts: saved.showCosts === true,
@@ -1320,6 +1321,7 @@ function loadUiSettings() {
     return {
       nightHideEnabled: false,
       nightWords: "",
+      darkMode: false,
       showCosts: false,
       contentMaxWidth: DefaultContentMaxWidth,
       describeExpanded: true,
@@ -1349,6 +1351,8 @@ const settingsToggle = el("settings-toggle");
 const settingsPanel = el("settings-panel");
 const nightToggle = el("night-toggle");
 const nightHideEnabledBox = el("night-hide-enabled");
+const darkModeToggle = el("dark-mode-toggle");
+const darkModeEnabledBox = el("dark-mode-enabled");
 const showCostsBox = el("show-costs");
 const contentWidthInput = el("content-width");
 const contentWidthValue = el("content-width-value");
@@ -1579,7 +1583,7 @@ function normalizeImportedPeopleFilters(raw) {
 
 function normalizeImportedUiSettings(raw) {
   const keys = [
-    "nightHideEnabled", "nightWords", "showCosts", "contentMaxWidth", "describeExpanded",
+    "nightHideEnabled", "nightWords", "darkMode", "showCosts", "contentMaxWidth", "describeExpanded",
     "activityOwnGens", "activityReturning", "activityMyFavorites", "activitySharedFavorites",
     "activityRequestAlerts", "activitySound", "activityBrowserPopup", "activityExpanded",
     "activityLeft", "activityTop", "activityWidth", "activityHeight",
@@ -1863,24 +1867,28 @@ function migratePersonalConfiguration(raw, targetVersion) {
     migrateVersion5,
     migrateVersion6,
     migrateVersion7,
+    migrateVersion8,
   } = PersonalConfigurationSchema;
+  if (raw?.version === 8 && targetVersion === ConfigTransferVersion) {
+    return migrateVersion8(raw);
+  }
   if (raw?.version === 7 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion7(raw);
+    return migrateVersion8(migrateVersion7(raw));
   }
   if (raw?.version === 6 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion7(migrateVersion6(raw));
+    return migrateVersion8(migrateVersion7(migrateVersion6(raw)));
   }
   if (raw?.version === 5 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion7(migrateVersion6(migrateVersion5(raw)));
+    return migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(raw))));
   }
   if (raw?.version === 4 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(raw))));
+    return migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(raw)))));
   }
   if (raw?.version === 3 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(raw)))));
+    return migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(raw))))));
   }
   if (raw?.version === 2 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(migrateVersion2(raw))))));
+    return migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(migrateVersion2(raw)))))));
   }
   if (raw?.version !== 1 || targetVersion !== ConfigTransferVersion) {
     throw new Error(
@@ -1917,12 +1925,12 @@ function migratePersonalConfiguration(raw, targetVersion) {
   const portable = { ...raw };
   delete portable.gptImage2Guidance;
   delete portable.version;
-  return migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3({
+  return migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3({
     ...portable,
     version: 3,
     generatorPreferences: preferences,
     promptTools: { ...raw.promptTools, globalAppendText: "" },
-  })))));
+  }))))));
 }
 
 function normalizeImportedPersonalConfiguration(raw) {
@@ -2109,6 +2117,45 @@ function setNightHideEnabled(enabled) {
 nightToggle.addEventListener("click", () => setNightHideEnabled(!uiSettings.nightHideEnabled));
 nightHideEnabledBox.addEventListener("change", () => setNightHideEnabled(nightHideEnabledBox.checked));
 
+function applyDarkMode() {
+  const enabled = uiSettings.darkMode === true;
+  if (window.MultiImageTheme) {
+    window.MultiImageTheme.apply(enabled);
+  } else {
+    if (enabled) document.documentElement.setAttribute("data-theme", "dark");
+    else document.documentElement.removeAttribute("data-theme");
+    if (darkModeToggle) {
+      darkModeToggle.classList.toggle("on", enabled);
+      darkModeToggle.setAttribute("aria-pressed", String(enabled));
+    }
+    if (darkModeEnabledBox) darkModeEnabledBox.checked = enabled;
+  }
+}
+
+function setDarkMode(enabled) {
+  uiSettings.darkMode = enabled === true;
+  if (generatorPreferences) {
+    saveUiSettings();
+  } else {
+    PersonalConfigurationSchema.saveDarkMode(localStorage, uiSettings.darkMode);
+  }
+  applyDarkMode();
+  window.MultiImageTelemetry?.track("ui.dark_mode_toggled", { enabled: uiSettings.darkMode });
+}
+
+if (darkModeToggle) {
+  darkModeToggle.addEventListener("click", () => setDarkMode(!uiSettings.darkMode));
+}
+if (darkModeEnabledBox) {
+  darkModeEnabledBox.addEventListener("change", () => setDarkMode(darkModeEnabledBox.checked));
+}
+window.addEventListener("storage", (event) => {
+  if (event.key === null || event.key === PersonalConfigurationSchema.StorageKey ||
+      String(event.key).endsWith(":" + PersonalConfigurationSchema.StorageKey)) {
+    if (window.MultiImageTheme) uiSettings.darkMode = window.MultiImageTheme.isDark();
+  }
+});
+
 function applyShowCosts() {
   showCostsBox.checked = uiSettings.showCosts;
   document.body.classList.toggle("show-costs", uiSettings.showCosts);
@@ -2213,6 +2260,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 applyNightMode();
+applyDarkMode();
 applyShowCosts();
 applyContentWidth();
 applyDescribeExpanded();

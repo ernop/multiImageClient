@@ -3,17 +3,20 @@
 <head>
 <meta charset="utf-8">
 <script src="environment.js"></script>
+<script src="personal-config.js?v=20261128-dark-mode"></script>
+<script src="theme.js?v=20261128-dark-mode"></script>
 <title>MultiImageClient — goal loops</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css?v=20261012-prompt-limits">
-<link rel="stylesheet" href="viewer.css?v=20260904-shared-viewer">
-<link rel="stylesheet" href="goal.css?v=20260920-account-identity">
+<link rel="stylesheet" href="style.css?v=20261128-dark-mode">
+<link rel="stylesheet" href="viewer.css?v=20261128-dark-mode">
+<link rel="stylesheet" href="goal.css?v=20261128-dark-mode">
 </head>
 <body class="goal-page">
 <header>
   <h1><a class="header-home" href="./" title="Back to the composer and job feed">MultiImageClient</a><span id="environment-name"></span><span class="goal-page-title">goal loops</span></h1>
   <a class="header-link" id="main-page-link" href="./" title="Back to the composer and job feed">main page</a>
+  <button id="dark-mode-toggle" type="button" class="header-button" aria-pressed="false" title="Switch to dark mode (stored in this browser)">dark mode</button>
   <span id="build-info" title="Running server build and relative update age."></span>
   <span id="goal-running-count" title="Goal loops currently running on this server"></span>
   <button id="goal-new-toggle" type="button" class="header-button" aria-expanded="true" aria-controls="goal-new">new loop</button>
@@ -150,7 +153,6 @@
 <script src="tab-activity.js?v=20261010-idle-polling"></script>
 <script src="text-drafts.js?v=20260912"></script>
 <script src="text-entry.js?v=20261103-replace-fit"></script>
-<script src="personal-config.js?v=20261120-series-presets"></script>
 <script src="viewer.js?v=20260917-preload-originals"></script>
 <script src="recap-model.js"></script>
 <script src="goal-sidebar.js"></script>
