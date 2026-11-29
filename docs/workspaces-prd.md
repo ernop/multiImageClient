@@ -1,7 +1,7 @@
 # Separate workspaces and personal login links
 
 Date: 2026-09-08, America/Los_Angeles.
-Updated: 2026-10-23, America/Los_Angeles.
+Updated: 2026-11-28, America/Los_Angeles.
 Status: activated in production on 2026-09-09; both environments verified through the public hostname.
 
 A workspace is one isolated tenant, also called an image-making studio.
@@ -21,7 +21,7 @@ The new idea is a second tenant with its own membership and history.
 | R7 | Start with entirely new accounts and data. | Share global identity only; keep history, images, and personal configurations separate. |
 | R8 | Match repeated provider lists (2026-09-10). | Use the composer's compact provider controls and grid in environment administration. |
 | R9 | Reissue login details for an existing normal account (2026-09-19). | Administration **Issue login details** creates a new password and a new reusable login link, shows both once, and ends the previous password and link. Stored hashes cannot be recovered. |
-| R10 | Convert a password-file account to a login-link account (2026-09-20). | Administration **Convert to login-link account** creates a chosen username as the sendable login, mints a new password and reusable login link, shows both once, retires the previous password-file username, and moves that person's membership and stored creator identity to the new login. Production mappings: `victor` → `governorOfThings`, `austin` → `dallasVille`. The previous password cannot be recovered. After conversion, **Issue login details** remains available. |
+| R10 | Convert a password-file account to a login-link account (2026-09-20). | Administration **Convert to login-link account** creates a chosen username as the sendable login, mints a new password and reusable login link, shows both once, retires the previous password-file username, and moves that person's membership and stored creator identity to the new login. Initial production mappings: `victor` → `governorOfThings`, `austin` → `dallasVille` (consolidated into `austin` on 2026-11-28). The previous password cannot be recovered. After conversion, **Issue login details** remains available. |
 | R11 | Request an account through Discord (2026-09-20). | Enter an exact Discord username and verify #vibecoders access. Queue the request for owner review. **Test** sends Brouhahaha a harmless copy. **Confirmed, send to user** sends the recipient a reusable link with no expiry (updated 2026-09-21). Recipient confirmation creates a normal Vibecoders member. |
 | R12 | Keep login links reusable without expiry (2026-09-21). | Administration reset links already have no time limit. Discord DM links also support repeated logins without expiry. Preserve owner review, exact account identity, credential replacement, revocation, and membership checks. |
 | R13 | Separate account creation from issued credentials (2026-09-21). | Start creation with an empty new username and no destination selection. Show creation, conversion, and reissue results in a separate section naming the account, action, and environment. |
@@ -806,3 +806,14 @@ Before this decision, each update renamed `.previous` to a dated copy.
 Thirteen copies (2.5 GB) accumulated; all were deleted on 2026-10-11.
 A 193 MiB copy named `.backup-before-957d5a9`, from 2026-09-18, was deleted the same day.
 The host's other backup folders hold databases and configuration for other projects; this policy does not cover them.
+
+## Austin account consolidation (2026-11-28)
+
+Owner decision, 2026-11-28: merge Austin's two production accounts (`dallasVille` and `austin`) into one account named `austin`.
+
+- Kept the existing `austin` login-link entry so Austin's 2026-11-24 login link, password, and active browser cookie continue working on both sites.
+- Removed the duplicate `dallasVille` login-link entry from `/var/lib/multiimageclient-control/state/links.json` while keeping `dallasVille` in `retiredPasswordLogins`.
+- Replaced `dallasVille` with `austin` in AVE membership and removed `dallasVille` from Vibecoders membership in `/var/lib/multiimageclient-control/state/registry.json`.
+- Migrated all AVE `dallasVille` history and Austin's pre-login AVE records onto `austin`: 302 jobs (153 `dallasVille` plus 149 early 2026-08-04..06 jobs with blank `CreatorLogin` and `CreatedBy` `austin` or `dallasVille`), `index-cache.sqlite3`, 16 early favorites (re-hashed under `login:AUSTIN`), 1 hidden-resource audit record, `account-activity.json`, and `ui-community.sqlite3` (profile, aliases, generator preferences, creator presence, and community activity).
+- Reassigned the `DALLASVILLE` reserved alias in Vibecoders `ui-community.sqlite3` to `austin` so `austin` holds both `AUSTIN` and `DALLASVILLE` on both sites.
+- Verified idle gate (`check-unfinished-work.py` exit 0), stopped both instances during the migration, ran `multiimageclient-environment-controller.service` (`ready`), probed `/healthz` (200 OK) on both AVE and Vibecoders, and audited disk and SQLite state (302 AVE jobs, 16 AVE favorites, 2 Vibecoders jobs).
