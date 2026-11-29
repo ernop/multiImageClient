@@ -118,5 +118,31 @@ server { listen 443 ssl; server_name other.test; location / { return 404; } }
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(ValueError): self.replace_builds(Path(folder), run)
 
+    def test_controller_retire_password_accounts_protects_owner_and_allows_legacy_name(self):
+        import json
+        ctrl_spec = importlib.util.spec_from_file_location(
+            "environment_controller", Path(__file__).with_name("environment-controller.py"))
+        ctrl = importlib.util.module_from_spec(ctrl_spec)
+        ctrl_spec.loader.exec_module(ctrl)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "state").mkdir()
+            (root / "auth.json").write_text(json.dumps({
+                "version": 2, "enabled": True, "secret": "x",
+                "accounts": [{"username": "ernie", "passwordHash": "h"}]
+            }))
+            (root / "state/links.json").write_text(json.dumps({
+                "version": 1, "accounts": [],
+                "retiredPasswordLogins": ["governorOfThings", "dallasVille", "ernieMultiZone"]
+            }))
+            with patch.object(ctrl, "ROOT", root):
+                ctrl.retire_password_accounts()
+            (root / "state/links.json").write_text(json.dumps({
+                "version": 1, "accounts": [],
+                "retiredPasswordLogins": ["ernie"]
+            }))
+            with patch.object(ctrl, "ROOT", root), self.assertRaises(ValueError):
+                ctrl.retire_password_accounts()
+
 
 if __name__ == "__main__": unittest.main()
