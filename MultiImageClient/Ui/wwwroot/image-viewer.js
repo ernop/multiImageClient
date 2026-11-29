@@ -69,6 +69,14 @@ function pushImageViewerPrompt(prompts, card, scope) {
       generatorExtraTexts = {};
     }
   }
+  let rewrite = null;
+  if (card.dataset.rewrite) {
+    try {
+      rewrite = JSON.parse(card.dataset.rewrite);
+    } catch {
+      rewrite = null;
+    }
+  }
   prompts.push({
     jobId,
     prompt: card.querySelector(".job-prompt").textContent,
@@ -79,6 +87,7 @@ function pushImageViewerPrompt(prompts, card, scope) {
     generatorExtraTextsKnown: card.dataset.generatorExtraTextsKnown === "true",
     condensedPrompts: card.dataset.condensedPrompts ? JSON.parse(card.dataset.condensedPrompts) : [],
     splitLabel: card.dataset.splitLabel || "",
+    rewrite,
     items,
   });
 }
@@ -693,6 +702,79 @@ function renderImageViewerGuidance(current) {
   imageViewerGuidance.hidden = parts.length === 0;
 }
 
+function renderImageViewerRewrite(current) {
+  if (!imageViewerRewrite) return;
+  imageViewerRewrite.replaceChildren();
+  const rw = current?.prompt?.rewrite || null;
+  if (!rw || !rw.sourcePrompt) {
+    imageViewerRewrite.hidden = true;
+    return;
+  }
+  const writerName = rw.modelLabel || rw.model || "Text model";
+  const writerLabel = rw.edited ? `${writerName} (edited)` : writerName;
+  const endpointLabel = current?.item?.generator ? genLabel(current.item.generator) : "Image endpoint";
+
+  const flow = document.createElement("div");
+  flow.className = "viewer-rewrite-flow";
+  const f1 = document.createElement("span");
+  f1.className = "rewrite-flow-step";
+  f1.textContent = "1. User prompt";
+  const a1 = document.createElement("span");
+  a1.className = "rewrite-flow-arrow";
+  a1.textContent = "⇒";
+  const f2 = document.createElement("span");
+  f2.className = "rewrite-flow-step rewrite-flow-writer";
+  f2.textContent = `2. Rewritten by ${writerLabel}`;
+  const a2 = document.createElement("span");
+  a2.className = "rewrite-flow-arrow";
+  a2.textContent = "⇒";
+  const f3 = document.createElement("span");
+  f3.className = "rewrite-flow-step";
+  f3.textContent = `3. ${endpointLabel}`;
+  flow.append(f1, a1, f2, a2, f3);
+
+  const sourceWrap = document.createElement("div");
+  sourceWrap.className = "viewer-rewrite-source";
+  const sourceHead = document.createElement("div");
+  sourceHead.className = "viewer-rewrite-source-head";
+  const sourceLead = document.createElement("strong");
+  sourceLead.textContent = "1. User prompt";
+  const useSourceBtn = document.createElement("button");
+  useSourceBtn.type = "button";
+  useSourceBtn.className = "viewer-rewrite-use-source";
+  useSourceBtn.textContent = "use user prompt";
+  useSourceBtn.title = "Replace the composer prompt with this original user prompt";
+  useSourceBtn.addEventListener("click", () => {
+    applyViewedPromptToComposer(rw.sourcePrompt);
+    useSourceBtn.textContent = "user prompt active";
+    setTimeout(() => {
+      if (useSourceBtn.isConnected) useSourceBtn.textContent = "use user prompt";
+    }, 1600);
+  });
+  sourceHead.append(sourceLead, useSourceBtn);
+
+  const sourceText = document.createElement("div");
+  sourceText.className = "viewer-rewrite-source-text";
+  sourceText.textContent = rw.sourcePrompt;
+  sourceWrap.append(sourceHead, sourceText);
+
+  if (rw.instruction) {
+    const inst = document.createElement("div");
+    inst.className = "viewer-rewrite-instruction";
+    const instLead = document.createElement("strong");
+    instLead.textContent = "Editing instruction: ";
+    inst.append(instLead, document.createTextNode(rw.instruction));
+    sourceWrap.appendChild(inst);
+  }
+
+  const outLabel = document.createElement("div");
+  outLabel.className = "viewer-rewrite-output-label";
+  outLabel.textContent = `2. Rewritten prompt (${writerLabel}):`;
+
+  imageViewerRewrite.append(flow, sourceWrap, outLabel);
+  imageViewerRewrite.hidden = false;
+}
+
 function imageViewerIdentityMatches(item) {
   return !!item && !!imageViewerState &&
     imageViewerState.jobId === item.jobId &&
@@ -744,6 +826,7 @@ function renderImageViewerActiveActions(target) {
 
 function applyViewedPromptToComposer(prompt) {
   MultiImageTextEntry.replace(promptBox, prompt);
+  if (typeof clearPromptAdviceLink === "function") clearPromptAdviceLink();
   if (mcpheeCtl) mcpheeCtl.refresh();
   if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
 }
@@ -993,8 +1076,10 @@ function paintImageViewerChrome(target) {
     imageViewerStatus.scrollTop = 0;
     imageViewerPrompt.scrollTop = 0;
     imageViewerDescribe.scrollTop = 0;
+    if (imageViewerRewrite) imageViewerRewrite.scrollTop = 0;
   }
   scheduleImageViewerPreloadHud();
+  renderImageViewerRewrite(target);
   imageViewerPrompt.textContent = target.prompt.prompt;
   renderImageViewerGuidance(target);
   renderImageViewerActiveActions(target);
@@ -1024,9 +1109,17 @@ function paintImageViewerChrome(target) {
   const generatorText = isText
     ? `${genLabel(target.item.generator)} — description of the submitted image`
     : genLabel(target.item.generator);
-  imageViewerGenerator.textContent = target.prompt.splitLabel
-    ? `${generatorText} · ${target.prompt.splitLabel}`
-    : generatorText;
+  const rewrite = target.prompt.rewrite;
+  if (rewrite) {
+    const writer = rewrite.edited
+      ? `${rewrite.modelLabel || rewrite.model} (edited)`
+      : (rewrite.modelLabel || rewrite.model);
+    imageViewerGenerator.textContent = `Rewritten by ${writer} → ${generatorText}`;
+  } else {
+    imageViewerGenerator.textContent = target.prompt.splitLabel
+      ? `${generatorText} · ${target.prompt.splitLabel}`
+      : generatorText;
+  }
 }
 
 // The selected item's card thumb (≤640px) plus its chrome. Changing
@@ -1088,6 +1181,7 @@ function clearImageViewerPresentation() {
   imageViewerPrompt.textContent = "";
   imageViewerDescribe.hidden = true;
   imageViewerDescribe.textContent = "";
+  renderImageViewerRewrite(null);
   renderImageViewerGuidance(null);
   imageViewerGenerator.textContent = "";
   imageViewerDimensions.textContent = "";
@@ -1111,6 +1205,7 @@ async function renderImageViewer() {
     imageViewerPrompt.textContent = "";
     imageViewerDescribe.hidden = true;
     imageViewerDescribe.textContent = "";
+    renderImageViewerRewrite(null);
     renderImageViewerGuidance(null);
     renderImageViewerActiveActions(null);
     renderImageViewerFavorite(null);

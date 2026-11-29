@@ -1,6 +1,33 @@
 # Directed prompt rewrites
 
-Settled 2026-09-05. Updated 2026-10-06 (defaults Opus 5.5 / Sonnet 5.5, in-place editing) and **2026-11-19 (configurable per-tool models across all providers; inline Stage-1 Rewrite mode with parallel multi-writer review cards and per-card child image model pickers; see [docs/model-catalog-2026-11.md](model-catalog-2026-11.md) and [docs/prompt-split-prd.md](prompt-split-prd.md))**.
+Settled 2026-09-05. Updated 2026-10-06 (defaults Opus 5.5 / Sonnet 5.5, in-place editing), 2026-11-19 (configurable per-tool models across all providers; inline Stage-1 Rewrite mode with parallel multi-writer review cards and per-card child image model pickers; see [docs/model-catalog-2026-11.md](model-catalog-2026-11.md) and [docs/prompt-split-prd.md](prompt-split-prd.md)), and **2026-11-29 (end-to-end rewrite lineage across jobs, feed comparison groups, image viewer, contact sheets, favorites, and public shares)**.
+
+## Rewrite lineage and multi-model comparison (2026-11-29)
+
+Every rendered rewrite records and displays the exact three-step process: **1. User prompt ⇒ 2. Text model that rewrote it ⇒ 3. Image endpoint(s) that rendered the image**.
+
+- **Fail-closed server provenance (`UiJobRewrite`, `DirectedPromptRewrite.ResolveJobRewrite`, `POST /api/jobs`):**
+  - `POST /api/jobs` accepts optional `rewriteExchangeId` and optional comparison-group fields (`rewriteGroupId`, `rewriteGroupIndex`, `rewriteGroupCount`).
+  - The server resolves `rewriteExchangeId` strictly against the caller's saved succeeded non-split, non-condense, non-restore prompt exchange in `ui_claude_prompt_exchanges` (and enforces account + exact `SourcePrompt` matching across jobs sharing a `rewriteGroupId`).
+  - `UiJobRewrite` stores exact `ExchangeId`, `Model`, `SourcePrompt`, custom `Instruction` (empty for standard flesh-out), `Edited` (true when the submitted text differs from the model's exact reply), and optional group fields in `job.json`, with `rewrite_group_id` indexed in `UiHistoryIndexCache` (schema version 3).
+  - Live `job-known` envelopes, `/api/jobs`, `/api/archive/days/{day}`, `POST /api/jobs`, and `/api/favorites` include `rewrite` metadata (`modelLabel` resolved from `ManagerCatalog`).
+- **Stage-1 multi-model comparison groups (`.rewrite-group`, `prompt-pipeline.js`, `app.js`):**
+  - Running Stage-1 **Rewrite** with 2–4 text models assigns a shared `batchId` and 1-based writer slot (`1..N`) persisted in the Stage-1 tray snapshot.
+  - Rendering those cards (manually or via auto-render, whether to shared image endpoints or each writer's own image endpoint) groups the resulting jobs under one `.rewrite-group` showing **1. User prompt** (with custom editing instruction when set, **copy user prompt**, **re-rewrite**, and **set source active**) and orders writer cards deterministically by slot (`1..N`).
+  - Groups where each writer rendered to 1 image endpoint lay out side-by-side in equal-height columns; groups where any writer rendered to 2+ endpoints stack one full-width lane per writer. Each card clearly heads its prompt with **2. Rewritten by `<Writer Model>`** (`edited` when modified) **⇒ 3. `<Endpoints>`**.
+  - Standalone rewrites (1-model Stage-1 Rewrite, or in-place **flesh out** / **prompt advice** / **Use in prompt** followed by **Generate** when the composer text still matches the applied rewrite) show an inline three-step `.job-rewrite-banner` above the card's prompt. Clearing the prompt or loading another prompt clears the link so unrelated prompts never inherit stale provenance.
+- **Image viewer (`image-viewer.js`, `index.html`):**
+  - The viewer header shows `Rewritten by <Writer Model> → <Image Endpoint>` and `#image-viewer-rewrite` displays the three-step flow, verbatim **1. User prompt** (with **use user prompt**), optional editing instruction, and **2. Rewritten prompt (`<Writer Model>`)** above `#image-viewer-prompt`.
+  - `clearImageViewerPresentation()` and empty-selection rendering clear `#image-viewer-rewrite` synchronously so hidden/loading transitions never flash stale lineage.
+- **Contact sheets and public shares (`UiJobRunner.cs`, `UiRewriteContactSheet.cs`, `UiPublicShares.cs`):**
+  - Single-job contact sheets (`grid`) for rewritten jobs format the prompt panel through `DirectedPromptRewrite.FormatContactSheetPrompt` (`Process: User prompt => Rewritten by <Model> => <Endpoints>`, `1. User prompt`, optional `Editing instruction`, `2. Rewritten prompt`).
+  - Completed multi-model rewrite groups (`>= 2` jobs) expose on-demand **comparison sheet (full text)** and **comparison sheet (no text)** links (`GET /api/rewrite-groups/{groupId}/contact-sheet?text=full|none`), rendered via `UiRewriteContactSheet` inside `_finalizationLimit` and `PixelWorkGate` (32 MP cap, reduced-size decoding, visibility-checked before and after rendering).
+  - Public prompt shares (`UiPublicShares.Capture` / `Html`) preserve optional `Rewrite` metadata and display the three-step process on shared pages.
+
+### Verification (2026-11-29)
+
+- Full C# test suite: 770/770 passed (`~/.dotnet/dotnet test MultiImageClient.Tests/MultiImageClient.Tests.csproj`), including `ResolveJobRewriteValidatesExactExchangeEditStateAndGroupMetadata` and `RewriteGroupPersistsAcrossRestartOrdersBySlotAndRendersComparisonSheets`.
+- Browser and JS tests passed: `tools/test-rewrite-lineage-browser.cjs` (4-model parallel rewrite to 4 distinct endpoints, slot ordering, edited badge, comparison sheet links, viewer stepping + atomic clear, multi-endpoint rows layout, standalone flesh-out, no stale linkage after clear, mobile 390px overflow check, and dark mode), `tools/test-prompt-rewrites.cjs`, and `MultiImageClient/Ui/tests/personal-config.test.js` (15/15).
 
 ## Stage-1 Rewrite mode (2026-11-19)
 

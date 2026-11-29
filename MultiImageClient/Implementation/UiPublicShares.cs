@@ -15,8 +15,19 @@ namespace MultiImageClient
 {
     public sealed record UiPublicShareAsset(string Kind, string Generator, int Index, string Label);
     public sealed record UiPublicShareText(string Label, string Text);
-    public sealed record UiPublicShareSnapshot(string Prompt, List<UiPublicShareAsset> Assets,
-        List<UiPublicShareText> Additions, List<UiPublicShareText> TextOutputs);
+    public sealed record UiPublicShareRewrite(
+        string Model,
+        string ModelLabel,
+        string SourcePrompt,
+        string Instruction,
+        bool Edited);
+    public sealed record UiPublicShareSnapshot(
+        string Prompt,
+        List<UiPublicShareAsset> Assets,
+        List<UiPublicShareText> Additions,
+        List<UiPublicShareText> TextOutputs,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        UiPublicShareRewrite? Rewrite = null);
     public sealed record UiPublicSeriesPage(
         int Index,
         int Count,
@@ -494,7 +505,15 @@ namespace MultiImageClient
             }
             if (assets.Count > 128 || additions.Count > 64 || texts.Count > 128)
                 throw new InvalidDataException("This prompt exceeds the public page size limit.");
-            return new(job.Prompt, assets, additions, texts);
+            var rewrite = job.Rewrite == null
+                ? null
+                : new UiPublicShareRewrite(
+                    job.Rewrite.Model,
+                    DirectedPromptRewrite.ModelLabel(job.Rewrite.Model),
+                    job.Rewrite.SourcePrompt,
+                    job.Rewrite.Instruction,
+                    job.Rewrite.Edited);
+            return new(job.Prompt, assets, additions, texts, rewrite);
         }
 
         public static readonly string SeriesReaderScript = """
@@ -711,7 +730,39 @@ namespace MultiImageClient
             if (outputCount > 0) body.Append("<a href=\"#outputs\">All outputs</a>");
             if (record.Snapshot.Assets.Any(asset => asset.Kind == "grid")) body.Append("<a href=\"#contact-sheet\">Contact sheet</a>");
             body.Append("</nav>");
-            body.Append("<h2 id=\"prompt\">Prompt</h2><pre>").Append(E(record.Snapshot.Prompt)).Append("</pre>");
+            if (record.Snapshot.Rewrite is { } rw)
+            {
+                var writerLabel = rw.Edited ? $"{rw.ModelLabel} (edited)" : rw.ModelLabel;
+                var endpointNames = record.Snapshot.Assets
+                    .Where(asset => asset.Kind is "image" or "video")
+                    .Select(asset => GeneratorPresentation.UiDisplayName(asset.Generator))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                var endpointText = endpointNames.Count > 0 ? string.Join(", ", endpointNames) : "image endpoints";
+                body.Append("<p><strong>Process:</strong> User prompt &rArr; Rewritten by ")
+                    .Append(E(writerLabel))
+                    .Append(" &rArr; ")
+                    .Append(E(endpointText))
+                    .Append("</p>");
+                body.Append("<h2 id=\"user-prompt\">1. User prompt</h2><pre>")
+                    .Append(E(rw.SourcePrompt))
+                    .Append("</pre>");
+                if (!string.IsNullOrWhiteSpace(rw.Instruction))
+                {
+                    body.Append("<details><summary>Editing instruction</summary><pre>")
+                        .Append(E(rw.Instruction))
+                        .Append("</pre></details>");
+                }
+                body.Append("<h2 id=\"prompt\">2. Rewritten prompt (")
+                    .Append(E(writerLabel))
+                    .Append(")</h2><pre>")
+                    .Append(E(record.Snapshot.Prompt))
+                    .Append("</pre>");
+            }
+            else
+            {
+                body.Append("<h2 id=\"prompt\">Prompt</h2><pre>").Append(E(record.Snapshot.Prompt)).Append("</pre>");
+            }
             foreach (var extra in record.Snapshot.Additions)
                 body.Append("<details><summary>").Append(E(extra.Label)).Append(" appended text</summary><pre>").Append(E(extra.Text)).Append("</pre></details>");
             foreach (var group in new[] { "input", "output", "grid" })

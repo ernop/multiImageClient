@@ -727,6 +727,7 @@ namespace MultiImageClient
                 thumbUrl = first.ThumbUrl,
                 size = first.Size,
                 canHide,
+                rewrite = DirectedPromptRewrite.ToMetadata(job?.Rewrite),
                 users = records
                     .Select(record => profiles?.ResolveDisplay(
                         record.UserLogin,
@@ -773,6 +774,7 @@ namespace MultiImageClient
                 jobCreatedAtUnixMs = first.JobCreatedAtUnixMs,
                 hasInputImage = first.HasInputImage,
                 canHide,
+                rewrite = DirectedPromptRewrite.ToMetadata(job?.Rewrite),
                 users = records
                     .Select(record => profiles?.ResolveDisplay(
                         record.UserLogin,

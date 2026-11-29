@@ -1126,8 +1126,11 @@ namespace MultiImageClient
                                     KeyGrokWebVideo,
                                     StringComparison.OrdinalIgnoreCase))
                             .ToList();
+                        var sheetPrompt = job.Rewrite != null
+                            ? DirectedPromptRewrite.FormatContactSheetPrompt(job.Prompt, job.Rewrite, sheetKeys)
+                            : job.Prompt;
                         var combined = await PixelWorkGate.RunAsync(() => ImageCombiner.CreateBatchLayoutImageSquareAsync(
-                            sheetResults, job.Prompt, _settings, openWhenDone: false,
+                            sheetResults, sheetPrompt, _settings, openWhenDone: false,
                             inputImagePath: job.HasInputImage ? job.InputImagePath : null,
                             inputImageRole: job.HasInputImage ? BuildInputImageRoleText(sheetKeys) : null));
                         if (!string.IsNullOrEmpty(combined) && File.Exists(combined))
@@ -1840,6 +1843,93 @@ namespace MultiImageClient
                     try { File.Delete(path); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     { Logger.Log($"[ui split #{groupId}] series contact sheet temporary-file cleanup failed: {ex.Message}"); }
+                }
+                _finalizationLimit.Release();
+            }
+        }
+
+        public async Task<FileStream?> CreateRewriteContactSheetAsync(
+            IReadOnlyList<UiJob> groupJobs,
+            bool includeText,
+            CancellationToken cancellationToken)
+        {
+            if (!await _finalizationLimit.WaitAsync(0, cancellationToken)) return null;
+            var temporaryPaths = new List<string>();
+            string? output = null;
+            var groupId = groupJobs.FirstOrDefault()?.Rewrite?.GroupId ?? "";
+            try
+            {
+                var data = UiRewriteContactSheet.Read(
+                    groupJobs,
+                    job => job.ReadFrom(0),
+                    BuildInputImageRoleText);
+
+                var jobsById = groupJobs.ToDictionary(j => j.Id, StringComparer.Ordinal);
+                var inputPaths = jobsById[data.Writers[0].JobId].InputImagePaths;
+                var cellPaths = new Dictionary<(string JobId, string GeneratorKey), IReadOnlyList<string>>();
+
+                foreach (var writer in data.Writers)
+                {
+                    var job = jobsById[writer.JobId];
+                    foreach (var cell in writer.Cells)
+                    {
+                        if (!cell.Ok) continue;
+                        var resolved = new List<string>(cell.ImageCount);
+                        for (var i = 0; i < cell.ImageCount; i++)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (job.TryGetImagePath(cell.GeneratorKey, i, out var localPath, out _)
+                                && File.Exists(localPath))
+                            {
+                                resolved.Add(localPath);
+                                continue;
+                            }
+                            var hosted = await TryGetImageBytesIncludingHostedAsync(
+                                job, cell.GeneratorKey, i, maxBytes: 32 * 1024 * 1024, cancellationToken);
+                            if (hosted == null)
+                            {
+                                throw new InvalidDataException(
+                                    $"{writer.ModelLabel} ({cell.EndpointLabel}) image {i + 1} is unavailable.");
+                            }
+                            var ext = string.Equals(hosted.Value.ContentType, "image/svg+xml", StringComparison.OrdinalIgnoreCase)
+                                ? ".svg"
+                                : ".img";
+                            var tempPath = Path.Combine(Path.GetTempPath(), $"mic-rewrite-sheet-{Guid.NewGuid():N}{ext}");
+                            temporaryPaths.Add(tempPath);
+                            await File.WriteAllBytesAsync(tempPath, hosted.Value.Bytes, cancellationToken);
+                            resolved.Add(tempPath);
+                        }
+                        cellPaths[(cell.JobId, cell.GeneratorKey)] = resolved;
+                    }
+                }
+
+                output = Path.Combine(Path.GetTempPath(), $"mic-rewrite-sheet-out-{Guid.NewGuid():N}.png");
+                await UiRewriteContactSheet.RenderAsync(
+                    data,
+                    inputPaths,
+                    cellPaths,
+                    includeText,
+                    output,
+                    cancellationToken);
+
+                var stream = new FileStream(
+                    output,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read,
+                    64 * 1024,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose);
+                output = null;
+                return stream;
+            }
+            finally
+            {
+                if (output != null) temporaryPaths.Add(output);
+                foreach (var path in temporaryPaths)
+                {
+                    try { File.Delete(path); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    { Logger.Log($"[ui rewrite #{groupId}] comparison sheet temporary-file cleanup failed: {ex.Message}"); }
                 }
                 _finalizationLimit.Release();
             }

@@ -339,6 +339,7 @@ const imageViewerSetImagePrompt = el("image-viewer-set-image-prompt");
 const imageViewerSetPrompt = el("image-viewer-set-prompt");
 const imageViewerSaveCharacter = el("image-viewer-save-character");
 const imageViewerDescribe = el("image-viewer-describe");
+const imageViewerRewrite = el("image-viewer-rewrite");
 const imageViewerGuidance = el("image-viewer-guidance");
 const imageViewerGenerator = el("image-viewer-generator");
 const imageViewerDimensions = el("image-viewer-dimensions");
@@ -3372,6 +3373,11 @@ function applyVisibilitySnapshot(raw) {
       refreshSplitGroupSheets(group);
     }
   }
+  if (typeof refreshRewriteGroupHeader === "function") {
+    for (const group of document.querySelectorAll(".rewrite-group")) {
+      refreshRewriteGroupHeader(group);
+    }
+  }
 
   if (imageViewerState &&
       (isPromptHidden(imageViewerState.jobId) ||
@@ -3709,6 +3715,9 @@ function renderFavoritesGallery() {
     card.dataset.user = item.createdBy;
     card.dataset.hasInputImage = String(item.hasInputImage);
     card.dataset.canHide = String(item.canHide);
+    if (item.rewrite) {
+      card.dataset.rewrite = JSON.stringify(item.rewrite);
+    }
 
     let link = null;
     if (item.kind === "image") {
@@ -3742,13 +3751,25 @@ function renderFavoritesGallery() {
     const madeBy = item.createdBy ? `made by ${item.createdBy}` : "creator not recorded";
     const date = new Date(item.jobCreatedAtUnixMs).toLocaleDateString();
     const resource = item.kind === "image" ? `${genLabel(item.generator)} image` : "whole prompt";
+    const rewriteNote = item.rewrite
+      ? ` · rewritten by ${item.rewrite.modelLabel}${item.rewrite.edited ? " (edited)" : ""}`
+      : "";
     const summary = document.createElement("span");
     summary.textContent =
-      `${resource} · ${madeBy} · ${date} · favorited by ${item.users.join(", ")}`;
+      `${resource}${rewriteNote} · ${madeBy} · ${date} · favorited by ${item.users.join(", ")}`;
     meta.append(summary, createPromptFavoriteButton(item.jobId));
     if (item.canHide) meta.appendChild(createHidePromptButton(item.jobId));
     card.appendChild(meta);
     refreshJobDeletionControls(card);
+
+    if (item.rewrite?.sourcePrompt) {
+      const srcBox = document.createElement("div");
+      srcBox.className = "favorite-rewrite-source";
+      const srcLead = document.createElement("strong");
+      srcLead.textContent = "User prompt: ";
+      srcBox.append(srcLead, document.createTextNode(item.rewrite.sourcePrompt));
+      card.appendChild(srcBox);
+    }
 
     const prompt = document.createElement("div");
     prompt.className = "job-prompt";
@@ -4494,6 +4515,13 @@ async function submit(via = "click") {
       if (sketchComposer) {
         form.append("sketchComposer", JSON.stringify(sketchComposer));
       }
+      if (!fanout.active
+          && !describeOnly
+          && promptAdviceExchangeId
+          && promptAdviceAppliedText !== null
+          && normalizePromptForCompare(promptBox.value) === normalizePromptForCompare(promptAdviceAppliedText)) {
+        form.append("rewriteExchangeId", promptAdviceExchangeId);
+      }
       appendInputImages(form, variant.submissionImages);
 
       const resp = await fetch(apiUrl("api/jobs"), { method: "POST", body: form });
@@ -4519,6 +4547,7 @@ async function submit(via = "click") {
           originalUser: body.originalUser || body.user || user,
           ownerId: body.ownerId || "",
           canHide: authInfo.localVisibilityManagement === true || !!authInfo.user,
+          rewrite: body.rewrite || null,
         });
     }
     if (!describeOnly && user === currentUsername()) promptRewrites.submitted(prompt, promptRevision);
@@ -4650,6 +4679,12 @@ document.addEventListener("click", (event) => {
       trackTelemetry("feed.action", { action: "split_sheet" });
     } else if (target.classList.contains("split-maker-series-share")) {
       trackTelemetry("feed.action", { action: "split_series_share" });
+    } else if (target.classList.contains("rewrite-group-sheet-link")) {
+      trackTelemetry("feed.action", { action: "rewrite_sheet" });
+    } else if (target.classList.contains("rewrite-group-rerewrite")) {
+      trackTelemetry("feed.action", { action: "rewrite_rerewrite" });
+    } else if (target.classList.contains("rewrite-group-set-source") || target.classList.contains("job-rewrite-set-source")) {
+      trackTelemetry("feed.action", { action: "rewrite_set_source" });
     }
   }
 });
@@ -4740,6 +4775,7 @@ if (promptClearBtn) {
     if (!promptBox.value.length) return;
     pushPromptFieldUndo("clear");
     MultiImageTextEntry.replace(promptBox, "");
+    clearPromptAdviceLink();
     refreshPromptAfterFieldEdit();
     promptBox.focus({ preventScroll: true });
     flashPromptFieldStatus("cleared");
@@ -4832,15 +4868,31 @@ const promptRewrites = window.createPromptRewrites({
   resolvePrompt: (raw) => effectiveComposerPromptText(raw),
 });
 let promptAdviceExchangeId = null;
+let promptAdviceAppliedText = null;
 const DefaultClaudeAdviceInstruction =
   "Fix spelling and obvious typos. Improve organization only where needed, while preserving the meaning and useful detail.";
+
+function normalizePromptForCompare(text) {
+  return String(text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+}
+
+function clearPromptAdviceLink() {
+  promptAdviceExchangeId = null;
+  promptAdviceAppliedText = null;
+  if (promptAdviceUndoBtn) promptAdviceUndoBtn.hidden = true;
+}
+
+promptBox.addEventListener("input", () => {
+  if (!promptBox.value.trim()) clearPromptAdviceLink();
+});
 
 function applyClaudeEdit(text, exchangeId) {
   MultiImageTextEntry.replace(promptBox, text);
   if (mcpheeCtl) mcpheeCtl.refresh();
   if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
   updatePromptLimitNotice();
-  promptAdviceExchangeId = exchangeId;
+  promptAdviceExchangeId = exchangeId || null;
+  promptAdviceAppliedText = exchangeId ? text : null;
   promptAdviceUndoBtn.hidden = !exchangeId;
 }
 
@@ -6991,6 +7043,7 @@ async function setActiveFromJob(id, card) {
 
     setImagesFromBlobs(blobs, { restoredSketch, sketchNotice });
     MultiImageTextEntry.replace(promptBox, restoredPrompt);
+    clearPromptAdviceLink();
     if (mcpheeCtl) mcpheeCtl.refresh();
     if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
     const recorded = card.dataset;
@@ -7044,7 +7097,9 @@ function updateJobPromptToggle(prompt) {
   const toggle = jobPromptToggles.get(prompt);
   if (!toggle) return;
   const expanded = prompt.classList.contains("prompt-expanded");
-  const clamped = PhoneLayoutQuery.matches || !!prompt.closest(".split-group");
+  const clamped = PhoneLayoutQuery.matches
+    || !!prompt.closest(".split-group")
+    || !!prompt.closest(".rewrite-group");
   toggle.hidden = !clamped
     || (!expanded && prompt.scrollHeight <= prompt.clientHeight + 1);
   toggle.textContent = expanded ? "show less" : "show full prompt";
@@ -7135,6 +7190,214 @@ function insertSplitPart(container, card, split) {
   }
 }
 
+// Groups parallel multi-model Stage-1 Rewrite jobs under one shared "1. User
+// prompt" header so the user reads the exact 3-step lineage at a glance:
+// 1. User prompt => 2. Rewritten by <Text Model> => 3. <Image Endpoint>.
+function insertRewriteGroupCard(container, card, rewrite) {
+  let group = [...container.children].find((node) =>
+    node.classList.contains("rewrite-group") && node.dataset.rewriteGroup === rewrite.groupId);
+  if (!group) {
+    group = document.createElement("section");
+    group.className = "rewrite-group";
+    group.dataset.rewriteGroup = rewrite.groupId;
+
+    const headRow = document.createElement("div");
+    headRow.className = "rewrite-group-head";
+    const heading = document.createElement("h3");
+    heading.textContent = "Rewrite comparison";
+    headRow.appendChild(heading);
+
+    const flowLine = document.createElement("div");
+    flowLine.className = "rewrite-group-flow";
+
+    const sourceBox = document.createElement("div");
+    sourceBox.className = "rewrite-group-source";
+
+    const sourceHead = document.createElement("div");
+    sourceHead.className = "rewrite-source-head";
+    const sourceLabel = document.createElement("strong");
+    sourceLabel.textContent = "1. User prompt";
+    const modeTag = document.createElement("span");
+    modeTag.className = "rewrite-mode-tag";
+    modeTag.textContent = rewrite.instruction ? "custom instruction" : "standard flesh-out";
+    const copySrcBtn = document.createElement("button");
+    copySrcBtn.type = "button";
+    copySrcBtn.className = "rewrite-copy-source";
+    copySrcBtn.textContent = "copy user prompt";
+    copySrcBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(rewrite.sourcePrompt || "");
+        copySrcBtn.textContent = "copied";
+        setTimeout(() => { copySrcBtn.textContent = "copy user prompt"; }, 1600);
+      } catch {
+        copySrcBtn.textContent = "copy failed";
+        setTimeout(() => { copySrcBtn.textContent = "copy user prompt"; }, 1600);
+      }
+    });
+    sourceHead.append(sourceLabel, modeTag, copySrcBtn);
+
+    const sourceText = document.createElement("pre");
+    sourceText.className = "rewrite-source-text";
+    sourceText.textContent = rewrite.sourcePrompt || "";
+    sourceBox.append(sourceHead, sourceText);
+
+    if (rewrite.instruction) {
+      const instWrap = document.createElement("div");
+      instWrap.className = "rewrite-instruction-line";
+      const instLead = document.createElement("strong");
+      instLead.textContent = "Editing instruction: ";
+      instWrap.append(instLead, document.createTextNode(rewrite.instruction));
+      sourceBox.appendChild(instWrap);
+    }
+
+    const items = document.createElement("div");
+    items.className = "rewrite-group-items";
+    items.dataset.layout = "rows";
+
+    group.append(headRow, flowLine, sourceBox, items);
+    container.prepend(group);
+  }
+  if (typeof enhanceRewriteGroupHeader === "function") {
+    enhanceRewriteGroupHeader(group, rewrite, card);
+  }
+  const items = group.querySelector(":scope > .rewrite-group-items");
+  const idx = Number(rewrite.groupIndex || 0);
+  const later = idx > 0
+    ? [...items.querySelectorAll(":scope > .job")].find((node) => {
+        const nodeIdx = Number(node.dataset.rewriteGroupIndex || 0);
+        return nodeIdx > 0 && nodeIdx > idx;
+      })
+    : null;
+  items.insertBefore(card, later || null);
+  if (typeof refreshRewriteGroupHeader === "function") {
+    refreshRewriteGroupHeader(group);
+  }
+}
+
+function buildRewriteLineageElement(id, rewrite, gens) {
+  const endpointText = gens.length ? gens.map(genLabel).join(", ") : "image endpoints";
+  const writerName = rewrite.modelLabel || rewrite.model || "Text model";
+
+  if (rewrite.groupId) {
+    const step = document.createElement("div");
+    step.className = "job-rewrite-step";
+
+    const s2 = document.createElement("span");
+    s2.className = "job-rewrite-step-writer";
+    s2.textContent = `2. Rewritten by ${writerName}`;
+    step.appendChild(s2);
+
+    if (rewrite.edited) {
+      const edited = document.createElement("span");
+      edited.className = "rewrite-edited-tag";
+      edited.textContent = "edited";
+      edited.title = "You edited the rewritten text before rendering";
+      step.appendChild(edited);
+    }
+
+    const arrow = document.createElement("span");
+    arrow.className = "rewrite-flow-arrow";
+    arrow.textContent = "⇒";
+    const s3 = document.createElement("span");
+    s3.className = "job-rewrite-step-endpoint";
+    s3.textContent = `3. ${endpointText}`;
+    step.append(arrow, s3);
+    return step;
+  }
+
+  const banner = document.createElement("div");
+  banner.className = "job-rewrite-banner";
+
+  const flow = document.createElement("div");
+  flow.className = "job-rewrite-flow";
+  const f1 = document.createElement("span");
+  f1.className = "rewrite-flow-step";
+  f1.textContent = "1. User prompt";
+  const a1 = document.createElement("span");
+  a1.className = "rewrite-flow-arrow";
+  a1.textContent = "⇒";
+  const f2 = document.createElement("span");
+  f2.className = "rewrite-flow-step rewrite-flow-writer";
+  f2.textContent = `2. Rewritten by ${writerName}`;
+  flow.append(f1, a1, f2);
+  if (rewrite.edited) {
+    const edited = document.createElement("span");
+    edited.className = "rewrite-edited-tag";
+    edited.textContent = "edited";
+    edited.title = "You edited the rewritten text before rendering";
+    flow.appendChild(edited);
+  }
+  const a2 = document.createElement("span");
+  a2.className = "rewrite-flow-arrow";
+  a2.textContent = "⇒";
+  const f3 = document.createElement("span");
+  f3.className = "rewrite-flow-step";
+  f3.textContent = `3. ${endpointText}`;
+  flow.append(a2, f3);
+  banner.appendChild(flow);
+
+  const sourceBox = document.createElement("div");
+  sourceBox.className = "job-rewrite-source";
+  const sourceHead = document.createElement("div");
+  sourceHead.className = "rewrite-source-head";
+  const sourceLabel = document.createElement("strong");
+  sourceLabel.textContent = "1. User prompt";
+  const modeTag = document.createElement("span");
+  modeTag.className = "rewrite-mode-tag";
+  modeTag.textContent = rewrite.instruction ? "custom instruction" : "standard flesh-out";
+  const setSourceBtn = document.createElement("button");
+  setSourceBtn.type = "button";
+  setSourceBtn.className = "job-rewrite-set-source";
+  setSourceBtn.textContent = "set source active";
+  setSourceBtn.title = "Load the original user prompt and input images into the composer";
+  setSourceBtn.addEventListener("click", async () => {
+    setSourceBtn.disabled = true;
+    try {
+      const blobs = typeof fetchPrimaryJobInputBlobs === "function"
+        ? await fetchPrimaryJobInputBlobs(id)
+        : [];
+      if (blobs.length > 0) setImagesFromBlobs(blobs);
+      else clearImage();
+      MultiImageTextEntry.replace(promptBox, rewrite.sourcePrompt || "");
+      clearPromptAdviceLink();
+      if (mcpheeCtl) mcpheeCtl.refresh();
+      if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      promptBox.focus({ preventScroll: true });
+    } catch (err) {
+      sendError.textContent = `set source active failed: ${err}`;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } finally {
+      setSourceBtn.disabled = false;
+    }
+  });
+  sourceHead.append(sourceLabel, modeTag, setSourceBtn);
+
+  const sourceText = document.createElement("pre");
+  sourceText.className = "rewrite-source-text";
+  sourceText.textContent = rewrite.sourcePrompt || "";
+  sourceBox.append(sourceHead, sourceText);
+
+  if (rewrite.instruction) {
+    const instWrap = document.createElement("div");
+    instWrap.className = "rewrite-instruction-line";
+    const instLead = document.createElement("strong");
+    instLead.textContent = "Editing instruction: ";
+    instWrap.append(instLead, document.createTextNode(rewrite.instruction));
+    sourceBox.appendChild(instWrap);
+  }
+  banner.appendChild(sourceBox);
+
+  const rewrittenHeading = document.createElement("div");
+  rewrittenHeading.className = "job-rewrite-output-label";
+  rewrittenHeading.textContent = rewrite.edited
+    ? `2. Rewritten prompt (${writerName}, edited)`
+    : `2. Rewritten prompt (${writerName})`;
+  banner.appendChild(rewrittenHeading);
+
+  return banner;
+}
+
 // opts: { user, container, split }. user is the creator display name
 // (shared-site attribution + filter target); container is where the card
 // renders — the live feed by default, an archive day section otherwise;
@@ -7186,6 +7449,7 @@ function addJobCard(id, prompt, gens, hasImage, createdAtUnixMs, inputCount, opt
   card.dataset.hasInputImage = String(!!hasImage || resolvedInputCount > 0);
   card.dataset.inputCount = String(resolvedInputCount);
   const split = opts.split || null;
+  const rewrite = opts.rewrite || null;
   let partLabel = null;
   if (split) {
     card.dataset.splitIndex = String(split.index);
@@ -7196,6 +7460,13 @@ function addJobCard(id, prompt, gens, hasImage, createdAtUnixMs, inputCount, opt
     const partNumber = document.createElement("strong");
     partNumber.textContent = `part ${split.index} of ${split.count}`;
     partLabel.append(partNumber, ` · ${split.title}`);
+  }
+  if (rewrite) {
+    card.dataset.rewrite = JSON.stringify(rewrite);
+    if (rewrite.groupId) {
+      card.dataset.rewriteGroup = rewrite.groupId;
+      card.dataset.rewriteGroupIndex = String(rewrite.groupIndex || 0);
+    }
   }
 
   const head = document.createElement("div");
@@ -7340,6 +7611,9 @@ function addJobCard(id, prompt, gens, hasImage, createdAtUnixMs, inputCount, opt
     partHead.append(partLabel, head);
     card.appendChild(partHead);
   } else {
+    if (rewrite) {
+      card.appendChild(buildRewriteLineageElement(id, rewrite, gens));
+    }
     card.appendChild(head);
   }
 
@@ -7387,6 +7661,7 @@ function addJobCard(id, prompt, gens, hasImage, createdAtUnixMs, inputCount, opt
   applyUserFilterToCard(card);
   registerUser(opts.user || "");
   if (split) insertSplitPart(opts.container || jobsSection, card, split);
+  else if (rewrite?.groupId) insertRewriteGroupCard(opts.container || jobsSection, card, rewrite);
   else (opts.container || jobsSection).prepend(card);
   refreshJobDeletionControls(card);
   return card;
@@ -7509,6 +7784,7 @@ async function pollJobEvents() {
             ownerId: j.ownerId,
             canHide: !!j.canHide,
             split: j.split,
+            rewrite: j.rewrite || null,
           });
         continue;
       }
@@ -7995,6 +8271,10 @@ function applyJobEvent(id, card, evt) {
     if (splitGroup && typeof refreshSplitGroupSheets === "function") {
       refreshSplitGroupSheets(splitGroup);
     }
+    const rewriteGroup = card.closest(".rewrite-group");
+    if (rewriteGroup && typeof refreshRewriteGroupHeader === "function") {
+      refreshRewriteGroupHeader(rewriteGroup);
+    }
   }
 }
 
@@ -8097,6 +8377,7 @@ async function loadArchiveDay(day, container) {
         canHide: !!j.canHide,
         container,
         split: j.split,
+        rewrite: j.rewrite || null,
       });
     if (!card) continue;
     for (const evt of item.events) {

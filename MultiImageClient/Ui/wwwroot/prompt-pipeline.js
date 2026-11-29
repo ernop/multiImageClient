@@ -667,6 +667,15 @@ function splitCardHasPartEdits(cardState) {
     (part, idx) => part.prompt !== (cardState.originalPartPrompts[idx] ?? part.prompt));
 }
 
+function generateRewriteBatchId() {
+  if (window.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(6);
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(16)}${Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0")}`.slice(0, 12);
+}
+
 function saveStage1TraySnapshot() {
   try {
     const items = [];
@@ -688,6 +697,9 @@ function saveStage1TraySnapshot() {
         shapeCustomized: !!card.shapeCustomized,
         editedPartPrompts,
         rewriteText: card.kind === "rewrite" ? card.rewriteText : null,
+        batchId: card.kind === "rewrite" ? (card.batchId || "") : "",
+        batchIndex: card.kind === "rewrite" ? (card.batchIndex || 0) : 0,
+        batchCount: card.kind === "rewrite" ? (card.batchCount || 0) : 0,
       });
       if (items.length >= Stage1TrayMaxSaved) break;
     }
@@ -838,6 +850,10 @@ async function hydrateSavedStage1Tray() {
           rewriteText: typeof entry.rewriteText === "string"
             ? entry.rewriteText
             : (record.resultPrompt || ""),
+          originalRewriteText: record.resultPrompt || "",
+          batchId: typeof entry.batchId === "string" ? entry.batchId : "",
+          batchIndex: Number.isInteger(entry.batchIndex) ? entry.batchIndex : 0,
+          batchCount: Number.isInteger(entry.batchCount) ? entry.batchCount : 0,
           exchangeId: record.exchangeId,
           sourceJobId: "",
           error: null,
@@ -1035,7 +1051,8 @@ function refreshStage1CardPicker(cardState) {
 
   const headCount = cardState.pickerHost.querySelector(".stage1-child-count");
   if (headCount) {
-    headCount.textContent = `Image models (${cardState.selectedGens.size} selected)`;
+    const prefix = cardState.kind === "rewrite" ? "3. Image models" : "Image models";
+    headCount.textContent = `${prefix} (${cardState.selectedGens.size} selected)`;
   }
 
   const grid = cardState.pickerHost.querySelector(".stage1-gen-list");
@@ -1076,7 +1093,8 @@ function refreshStage1CardRenderState(cardState) {
   if (!cardState.pickerHost) return;
   const headCount = cardState.pickerHost.querySelector(".stage1-child-count");
   if (headCount) {
-    headCount.textContent = `Image models (${cardState.selectedGens.size} selected)`;
+    const prefix = cardState.kind === "rewrite" ? "3. Image models" : "Image models";
+    headCount.textContent = `${prefix} (${cardState.selectedGens.size} selected)`;
   }
   const limitsEl = cardState.el.querySelector(".stage1-card-limits");
   if (limitsEl) {
@@ -1354,6 +1372,14 @@ async function renderStage1Card(cardState, { auto = false } = {}) {
         form.append(name, value);
       }
       form.append("generatorExtraTexts", JSON.stringify(generatorExtraTextsFor(gens)));
+      if (cardState.kind === "rewrite" && cardState.exchangeId) {
+        form.append("rewriteExchangeId", cardState.exchangeId);
+        if (cardState.batchId && cardState.batchCount >= 2 && cardState.batchIndex >= 1) {
+          form.append("rewriteGroupId", cardState.batchId);
+          form.append("rewriteGroupIndex", String(cardState.batchIndex));
+          form.append("rewriteGroupCount", String(cardState.batchCount));
+        }
+      }
       appendInputImages(form, cardState.images);
       const response = await fetch(apiUrl("api/jobs"), { method: "POST", body: form });
       if (response.status === 401) { location.reload(); return; }
@@ -1372,6 +1398,7 @@ async function renderStage1Card(cardState, { auto = false } = {}) {
           originalUser: body.originalUser || body.user || user,
           ownerId: body.ownerId || "",
           canHide: authInfo.localVisibilityManagement === true || !!authInfo.user,
+          rewrite: body.rewrite || null,
         });
       trackTelemetry("stage1.card_action", {
         mode: cardState.kind,
@@ -1379,6 +1406,7 @@ async function renderStage1Card(cardState, { auto = false } = {}) {
         genCount: gens.length,
         parts: 1,
       });
+      cardState.lastJobId = body.id;
       cardState.renderHistory.push(`1 job × ${gens.map(genLabel).join(", ")}`);
       const unsplitNote = cardState.kind === "split" ? "Model recommended 1 image; auto-started unsplit job" : "Auto-started job";
       setStage1CardActionStatus(
@@ -1386,7 +1414,8 @@ async function renderStage1Card(cardState, { auto = false } = {}) {
         auto
           ? `${unsplitNote} (${gens.map(genLabel).join(", ")}).`
           : `Started job for ${gens.map(genLabel).join(", ")}. Pick other image models to render again, or Bail.`,
-        "done");
+        "done",
+        body.id);
     }
   } catch (error) {
     setStage1CardActionStatus(
@@ -1399,10 +1428,24 @@ async function renderStage1Card(cardState, { auto = false } = {}) {
   }
 }
 
-function setStage1CardActionStatus(cardState, text, mode) {
+function setStage1CardActionStatus(cardState, text, mode, jobId = "") {
   const statusEl = cardState.el?.querySelector(".stage1-card-action-status");
   if (!statusEl) return;
-  statusEl.textContent = text;
+  statusEl.replaceChildren();
+  if (text) statusEl.append(document.createTextNode(text));
+  if (jobId) {
+    const jumpBtn = document.createElement("button");
+    jumpBtn.type = "button";
+    jumpBtn.className = "stage1-card-jump-job";
+    jumpBtn.textContent = "view in feed";
+    jumpBtn.addEventListener("click", () => {
+      const target = el(`job-${jobId}`);
+      if (target) {
+        (target.closest(".rewrite-group") || target).scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+    statusEl.append(document.createTextNode(" "), jumpBtn);
+  }
   statusEl.dataset.mode = mode || "";
   statusEl.hidden = !text;
 }
@@ -1480,7 +1523,7 @@ function paintStage1Card(cardState) {
   const sourceLine = document.createElement("div");
   sourceLine.className = "stage1-card-source";
   const sourceLabel = document.createElement("strong");
-  sourceLabel.textContent = "Source:";
+  sourceLabel.textContent = cardState.kind === "rewrite" ? "1. User prompt:" : "Source:";
   const sourceSnippet = document.createElement("span");
   sourceSnippet.className = "stage1-card-source-text";
   const singleLine = cardState.sourcePrompt.replace(/\s+/g, " ").trim();
@@ -1602,18 +1645,51 @@ function paintStage1Card(cardState) {
       body.appendChild(oneNote);
     }
   } else {
+    const originalText = typeof cardState.originalRewriteText === "string"
+      ? cardState.originalRewriteText
+      : cardState.rewriteText;
+    const rewriteHead = document.createElement("div");
+    rewriteHead.className = "stage1-part-head";
+    const rewriteTitle = document.createElement("span");
+    rewriteTitle.textContent = `2. Rewritten prompt · ${cardState.modelLabel}`;
+    const rewriteMeta = document.createElement("span");
+    rewriteMeta.className = "stage1-part-meta";
+    const editedTag = document.createElement("span");
+    editedTag.className = "stage1-rewrite-edited-badge";
+    editedTag.textContent = "edited";
+    editedTag.hidden = cardState.rewriteText === originalText;
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "stage1-part-reset";
+    resetBtn.textContent = "reset";
+    resetBtn.title = `Restore ${cardState.modelLabel}'s exact rewritten prompt`;
+    resetBtn.hidden = cardState.rewriteText === originalText;
+    rewriteMeta.append(editedTag, resetBtn);
+    rewriteHead.append(rewriteTitle, rewriteMeta);
+
     const textarea = document.createElement("textarea");
     textarea.className = "stage1-rewrite-text";
     textarea.rows = 4;
     textarea.value = cardState.rewriteText;
     textarea.setAttribute("aria-label", `Rewritten prompt from ${cardState.modelLabel}`);
-    textarea.addEventListener("input", () => {
+    const syncRewriteEdit = () => {
       cardState.rewriteText = textarea.value;
-      badge.textContent = `${cardState.rewriteText.length.toLocaleString()} chars`;
+      const modified = cardState.rewriteText !== originalText;
+      editedTag.hidden = !modified;
+      resetBtn.hidden = !modified;
+      badge.textContent = modified
+        ? `${cardState.rewriteText.length.toLocaleString()} chars · edited`
+        : `${cardState.rewriteText.length.toLocaleString()} chars`;
       refreshStage1CardRenderState(cardState);
       saveStage1TraySnapshot();
+    };
+    textarea.addEventListener("input", syncRewriteEdit);
+    resetBtn.addEventListener("click", () => {
+      textarea.value = originalText;
+      syncRewriteEdit();
+      textarea.focus();
     });
-    body.appendChild(textarea);
+    body.append(rewriteHead, textarea);
   }
 
   const picker = buildStage1ChildPicker(cardState);
@@ -1771,6 +1847,7 @@ async function runStage1Card(cardState) {
         throw failure;
       }
       cardState.rewriteText = body.replacement || "";
+      cardState.originalRewriteText = body.replacement || "";
       cardState.exchangeId = body.exchangeId || "";
       cardState.modelLabel = body.modelLabel || cardState.modelLabel;
       cardState.status = "ready";
@@ -1920,10 +1997,23 @@ async function startStage1Run(via = "click") {
 
   const revision = promptRewrites.revision;
 
+  let rewriteBatchId = "";
+  let rewriteBatchCount = 0;
+  if (mode === "rewrite" && writers.length >= 2) {
+    const existingBatchCard = stage1Cards.find((card) =>
+      card.kind === "rewrite"
+      && card.batchId
+      && card.sourcePrompt === prompt
+      && card.instruction === instruction);
+    rewriteBatchId = existingBatchCard ? existingBatchCard.batchId : generateRewriteBatchId();
+    rewriteBatchCount = Math.min(8, Math.max(writers.length, existingBatchCard?.batchCount || 0));
+  }
+
   // Add cards in reverse so Writer 1 appears first at the top-left of the tray.
   const created = [];
   for (let i = writersToStart.length - 1; i >= 0; i--) {
     const writer = writersToStart[i];
+    const writerOrder = writers.indexOf(writer);
     const cardState = {
       id: `s1-${++stage1CardSeq}`,
       kind: mode,
@@ -1946,8 +2036,13 @@ async function startStage1Run(via = "click") {
       plan: null,
       originalPartPrompts: null,
       rewriteText: "",
+      originalRewriteText: "",
+      batchId: rewriteBatchId,
+      batchIndex: rewriteBatchId ? (writerOrder >= 0 ? writerOrder + 1 : i + 1) : 0,
+      batchCount: rewriteBatchCount,
       exchangeId: "",
       sourceJobId: "",
+      lastJobId: "",
       error: null,
       rendering: false,
       renderHistory: [],
@@ -2386,6 +2481,192 @@ function enhanceSplitGroupHeader(group, split, card) {
       showGroupError(`Could not open saved split plan: ${error.message || error}`);
     } finally {
       rerenderBtn.disabled = false;
+    }
+  });
+}
+
+// ---------- Feed Rewrite-Group Round-Trip Controls ----------
+
+function refreshRewriteGroupHeader(group) {
+  if (!group) return;
+  const groupId = group.dataset.rewriteGroup || "";
+  const itemsHost = group.querySelector(":scope > .rewrite-group-items");
+  const cards = itemsHost ? [...itemsHost.querySelectorAll(":scope > .job")] : [];
+  const visibleCards = cards.filter((c) => !isPromptHidden(c.dataset.jobId));
+  const expectedCount = Number(group.dataset.rewriteExpectedCount || 0);
+
+  const heading = group.querySelector(":scope > .rewrite-group-head > h3");
+  if (heading) {
+    const countLabel = expectedCount > visibleCards.length
+      ? `${visibleCards.length} of ${expectedCount} text models`
+      : `${visibleCards.length} text model${visibleCards.length === 1 ? "" : "s"}`;
+    heading.textContent = `Rewrite comparison · ${countLabel}`;
+  }
+
+  const flowLine = group.querySelector(":scope > .rewrite-group-flow");
+  if (flowLine) {
+    const writers = [];
+    const endpoints = [];
+    for (const card of visibleCards) {
+      let rw = null;
+      try { rw = card.dataset.rewrite ? JSON.parse(card.dataset.rewrite) : null; } catch {}
+      if (rw?.modelLabel) {
+        const name = rw.edited ? `${rw.modelLabel} (edited)` : rw.modelLabel;
+        if (!writers.includes(name)) writers.push(name);
+      }
+      for (const cell of card.querySelectorAll(".job-cells > .cell")) {
+        const label = genLabel(cell.dataset.gen);
+        if (label && !endpoints.includes(label)) endpoints.push(label);
+      }
+    }
+    flowLine.replaceChildren();
+    const s1 = document.createElement("span");
+    s1.className = "rewrite-flow-step";
+    s1.textContent = "1. User prompt";
+    const a1 = document.createElement("span");
+    a1.className = "rewrite-flow-arrow";
+    a1.textContent = "⇒";
+    const s2 = document.createElement("span");
+    s2.className = "rewrite-flow-step";
+    s2.textContent = writers.length ? `2. ${writers.join(" · ")}` : "2. Text rewrite";
+    const a2 = document.createElement("span");
+    a2.className = "rewrite-flow-arrow";
+    a2.textContent = "⇒";
+    const s3 = document.createElement("span");
+    s3.className = "rewrite-flow-step";
+    s3.textContent = endpoints.length ? `3. ${endpoints.join(" · ")}` : "3. Image endpoints";
+    flowLine.append(s1, a1, s2, a2, s3);
+  }
+
+  if (itemsHost) {
+    const maxCellsPerCard = visibleCards.reduce(
+      (max, c) => Math.max(max, c.querySelectorAll(".job-cells > .cell").length),
+      0);
+    const useColumns = visibleCards.length >= 2 && maxCellsPerCard <= 1;
+    itemsHost.dataset.layout = useColumns ? "columns" : "rows";
+    itemsHost.style.setProperty(
+      "--rewrite-columns",
+      String(Math.min(4, Math.max(1, visibleCards.length))));
+  }
+
+  const allDone = visibleCards.length >= 2 && visibleCards.every((c) => c.dataset.state === "done");
+  const hasHiddenImage = visibleCards.some((c) =>
+    [...hiddenImageKeys].some((key) => key.startsWith(`${c.dataset.jobId}|`)));
+  const ready = !!groupId && allDone && !hasHiddenImage;
+  for (const link of group.querySelectorAll(":scope > .rewrite-group-head .rewrite-group-sheet-link")) {
+    link.hidden = !ready;
+  }
+}
+
+function enhanceRewriteGroupHeader(group, rewrite, card) {
+  if (rewrite.groupCount && !group.dataset.rewriteExpectedCount) {
+    group.dataset.rewriteExpectedCount = String(rewrite.groupCount);
+  }
+  if (!group.dataset.rewritePrimaryJobId || rewrite.groupIndex === 1) {
+    group.dataset.rewritePrimaryJobId = card.dataset.jobId;
+  }
+  if (group.dataset.rewriteControlsWired === "true") return;
+  group.dataset.rewriteControlsWired = "true";
+
+  const headRow = group.querySelector(":scope > .rewrite-group-head");
+  if (!headRow) return;
+
+  const groupId = group.dataset.rewriteGroup || rewrite.groupId || "";
+  const actions = document.createElement("div");
+  actions.className = "rewrite-group-actions";
+
+  const sheetFullLink = document.createElement("a");
+  sheetFullLink.className = "rewrite-group-sheet-link rewrite-group-sheet-full";
+  sheetFullLink.href = apiUrl(`api/rewrite-groups/${encodeURIComponent(groupId)}/contact-sheet?text=full`);
+  sheetFullLink.target = "_blank";
+  sheetFullLink.rel = "noopener";
+  sheetFullLink.textContent = "comparison sheet (full text)";
+  sheetFullLink.title = "Open one combined PNG showing the user prompt, each writer model's rewrite, and every rendered image";
+  sheetFullLink.hidden = true;
+
+  const sheetNoTextLink = document.createElement("a");
+  sheetNoTextLink.className = "rewrite-group-sheet-link rewrite-group-sheet-notext";
+  sheetNoTextLink.href = apiUrl(`api/rewrite-groups/${encodeURIComponent(groupId)}/contact-sheet?text=none`);
+  sheetNoTextLink.target = "_blank";
+  sheetNoTextLink.rel = "noopener";
+  sheetNoTextLink.textContent = "comparison sheet (no text)";
+  sheetNoTextLink.title = "Open one combined PNG comparing all writer models' rendered images with Writer => Endpoint labels";
+  sheetNoTextLink.hidden = true;
+
+  const rerewriteBtn = document.createElement("button");
+  rerewriteBtn.type = "button";
+  rerewriteBtn.className = "rewrite-group-rerewrite";
+  rerewriteBtn.textContent = "re-rewrite";
+  rerewriteBtn.title = "Load the original user prompt, inputs, editing instruction, and writer models into Stage 1 Rewrite";
+
+  const setSourceBtn = document.createElement("button");
+  setSourceBtn.type = "button";
+  setSourceBtn.className = "rewrite-group-set-source";
+  setSourceBtn.textContent = "set source active";
+  setSourceBtn.title = "Load the original user prompt and input images into the composer";
+
+  actions.append(sheetFullLink, sheetNoTextLink, rerewriteBtn, setSourceBtn);
+  headRow.appendChild(actions);
+
+  const actionError = document.createElement("p");
+  actionError.className = "rewrite-group-action-error";
+  actionError.setAttribute("role", "alert");
+  actionError.hidden = true;
+  headRow.after(actionError);
+
+  const showError = (text) => {
+    actionError.textContent = text;
+    actionError.hidden = !text;
+  };
+
+  setSourceBtn.addEventListener("click", async () => {
+    showError("");
+    setSourceBtn.disabled = true;
+    try {
+      const blobs = await fetchPrimaryJobInputBlobs(group.dataset.rewritePrimaryJobId);
+      setComposerFromSplitSource(rewrite.sourcePrompt || "", blobs);
+      if (typeof clearPromptAdviceLink === "function") clearPromptAdviceLink();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      promptBox.focus({ preventScroll: true });
+    } catch (error) {
+      showError(`Could not load user prompt: ${error.message || error}`);
+    } finally {
+      setSourceBtn.disabled = false;
+    }
+  });
+
+  rerewriteBtn.addEventListener("click", async () => {
+    showError("");
+    rerewriteBtn.disabled = true;
+    try {
+      const blobs = await fetchPrimaryJobInputBlobs(group.dataset.rewritePrimaryJobId);
+      setComposerFromSplitSource(rewrite.sourcePrompt || "", blobs);
+      if (typeof clearPromptAdviceLink === "function") clearPromptAdviceLink();
+
+      const writerKeys = [];
+      for (const jobCard of group.querySelectorAll(".rewrite-group-items > .job")) {
+        let rw = null;
+        try { rw = jobCard.dataset.rewrite ? JSON.parse(jobCard.dataset.rewrite) : null; } catch {}
+        if (!rw?.model) continue;
+        const found = stage1FindWriter("rewrite", rw.model);
+        if (found?.available && !writerKeys.includes(found.key)) {
+          writerKeys.push(found.key);
+        }
+      }
+      if (writerKeys.length > 0) {
+        stage1WritersByMode.rewrite = writerKeys.slice(0, Stage1MaxWriters);
+        stage1WritersCustomized.rewrite = true;
+      }
+      setStage1Mode("rewrite");
+      MultiImageTextEntry.replace(stage1RewriteInstruction, rewrite.instruction || "");
+      stage1RewriteClearBtn.hidden = stage1RewriteInstruction.value.length === 0;
+      renderStage1PresetSelector("rewrite");
+      stage1Bar.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      promptBox.focus();
+    } catch (error) {
+      showError(`Could not prepare re-rewrite: ${error.message || error}`);
+    } finally {
+      rerewriteBtn.disabled = false;
     }
   });
 }

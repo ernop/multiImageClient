@@ -59,6 +59,8 @@ namespace MultiImageClient
         public int? SourceIndex { get; init; }
         // Set when this job is one part of a prompt split.
         public UiJobSplit? Split { get; init; }
+        // Set when this job rendered a prompt produced by a text-model rewrite.
+        public UiJobRewrite? Rewrite { get; init; }
 
         private readonly object _lock = new();
         // Events live on disk (events.jsonl). An in-RAM copy is kept only while

@@ -170,6 +170,7 @@ namespace MultiImageClient
                 SourceGenerator = job.SourceGenerator,
                 SourceIndex = job.SourceIndex,
                 Split = job.Split == null ? null : UiPersistedJobSplit.From(job.Split),
+                Rewrite = job.Rewrite == null ? null : UiPersistedJobRewrite.From(job.Rewrite),
                 Done = job.IsDone,
             };
             WriteJsonAtomically(_metadataPath, metadata);
@@ -188,6 +189,7 @@ namespace MultiImageClient
                 CreatorLogin = metadata.CreatorLogin ?? "",
                 SourceJobId = metadata.SourceJobId ?? "",
                 SplitGroupId = metadata.Split?.GroupId ?? "",
+                RewriteGroupId = metadata.Rewrite?.GroupId ?? "",
                 InputImageCount = inputPaths.Count,
                 Done = metadata.Done,
             };
@@ -750,6 +752,7 @@ namespace MultiImageClient
                     SourceGenerator = metadata.SourceGenerator,
                     SourceIndex = metadata.SourceIndex,
                     Split = metadata.Split?.ToJobSplit(),
+                    Rewrite = metadata.Rewrite?.ToJobRewrite(),
                 };
                 job.AttachStorage(storage);
 
@@ -1036,6 +1039,7 @@ namespace MultiImageClient
             public string SourceGenerator { get; set; } = "";
             public int? SourceIndex { get; set; }
             public UiPersistedJobSplit? Split { get; set; }
+            public UiPersistedJobRewrite? Rewrite { get; set; }
             public bool Done { get; set; }
         }
 
@@ -1062,6 +1066,41 @@ namespace MultiImageClient
 
             public UiJobSplit ToJobSplit()
                 => PromptSplit.ValidateJobSplit(new UiJobSplit(GroupId, ExchangeId, Index, Count, Title, Model, Reason));
+        }
+
+        private sealed class UiPersistedJobRewrite
+        {
+            public string ExchangeId { get; set; } = "";
+            public string Model { get; set; } = "";
+            public string SourcePrompt { get; set; } = "";
+            public string Instruction { get; set; } = "";
+            public bool Edited { get; set; }
+            public string GroupId { get; set; } = "";
+            public int GroupIndex { get; set; }
+            public int GroupCount { get; set; }
+
+            public static UiPersistedJobRewrite From(UiJobRewrite rewrite) => new()
+            {
+                ExchangeId = rewrite.ExchangeId,
+                Model = rewrite.Model,
+                SourcePrompt = rewrite.SourcePrompt,
+                Instruction = rewrite.Instruction,
+                Edited = rewrite.Edited,
+                GroupId = rewrite.GroupId,
+                GroupIndex = rewrite.GroupIndex,
+                GroupCount = rewrite.GroupCount,
+            };
+
+            public UiJobRewrite ToJobRewrite()
+                => DirectedPromptRewrite.ValidateJobRewrite(new UiJobRewrite(
+                    ExchangeId,
+                    Model,
+                    SourcePrompt,
+                    Instruction,
+                    Edited,
+                    GroupId,
+                    GroupIndex,
+                    GroupCount));
         }
 
         private sealed class UiPersistedImage
@@ -1092,6 +1131,7 @@ namespace MultiImageClient
         public string CreatorLogin { get; init; } = "";
         public string SourceJobId { get; init; } = "";
         public string SplitGroupId { get; init; } = "";
+        public string RewriteGroupId { get; init; } = "";
         public int InputImageCount { get; init; }
         public bool Done { get; init; }
         public bool HasInputImage => InputImageCount > 0;
@@ -1232,6 +1272,7 @@ namespace MultiImageClient
                     CreatorLogin = job.CreatorLogin ?? "",
                     SourceJobId = job.SourceJobId ?? "",
                     SplitGroupId = job.Split?.GroupId ?? "",
+                    RewriteGroupId = job.Rewrite?.GroupId ?? "",
                     InputImageCount = job.InputImageCount,
                     Done = job.IsDone,
                 });
@@ -1279,6 +1320,7 @@ namespace MultiImageClient
                     CreatorLogin = e.CreatorLogin,
                     SourceJobId = e.SourceJobId,
                     SplitGroupId = e.SplitGroupId,
+                    RewriteGroupId = e.RewriteGroupId,
                     InputImageCount = e.InputImageCount,
                     Done = done,
                 };
@@ -1417,6 +1459,7 @@ namespace MultiImageClient
                 hasImage = job.HasInputImage,
                 inputCount = job.InputImageCount,
                 split = PromptSplit.ToMetadata(job.Split),
+                rewrite = DirectedPromptRewrite.ToMetadata(job.Rewrite),
                 // No preformatted time string: the browser formats the unix-ms
                 // instant in the viewer's own timezone.
                 createdAtUnixMs = new DateTimeOffset(UiJobStorage.EnsureUtc(job.CreatedAt)).ToUnixTimeMilliseconds(),
@@ -1627,6 +1670,37 @@ namespace MultiImageClient
                 .ToList();
         }
 
+        public List<UiJob> ListByRewriteGroup(string groupId)
+        {
+            if (string.IsNullOrWhiteSpace(groupId))
+            {
+                return new List<UiJob>();
+            }
+            List<UiHistoryIndexEntry> entries;
+            lock (_indexLock)
+            {
+                entries = _index
+                    .Where(e => string.Equals(e.RewriteGroupId, groupId, StringComparison.Ordinal))
+                    .OrderBy(e => e.CreatedAt)
+                    .ToList();
+            }
+            var items = new List<UiJob>(entries.Count);
+            foreach (var entry in entries)
+            {
+                var job = Get(entry.Id);
+                if (job?.Rewrite != null
+                    && string.Equals(job.Rewrite.GroupId, groupId, StringComparison.Ordinal))
+                {
+                    items.Add(job);
+                }
+            }
+            return items
+                .OrderBy(j => j.Rewrite!.GroupIndex)
+                .ThenBy(j => j.CreatedAt)
+                .ThenBy(j => j.Id, StringComparer.Ordinal)
+                .ToList();
+        }
+
         public UiJob AssignLegacyCreatorLogin(
             string jobId,
             string expectedCreatedBy,
@@ -1652,6 +1726,7 @@ namespace MultiImageClient
                     CreatorLogin = creatorLogin,
                     SourceJobId = entry.SourceJobId,
                     SplitGroupId = entry.SplitGroupId,
+                    RewriteGroupId = entry.RewriteGroupId,
                     InputImageCount = entry.InputImageCount,
                     Done = entry.Done,
                 };
@@ -1711,6 +1786,7 @@ namespace MultiImageClient
                         CreatorLogin = to,
                         SourceJobId = current.SourceJobId,
                         SplitGroupId = current.SplitGroupId,
+                        RewriteGroupId = current.RewriteGroupId,
                         InputImageCount = current.InputImageCount,
                         Done = current.Done,
                     };

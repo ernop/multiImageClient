@@ -941,6 +941,7 @@ namespace MultiImageClient
                         sourceGenerator = j.SourceGenerator,
                         sourceIndex = j.SourceIndex,
                         split = PromptSplit.ToMetadata(j.Split),
+                        rewrite = DirectedPromptRewrite.ToMetadata(j.Rewrite),
                         canHide = CanManageVisibility(j, authUser, auth != null),
                         createdAtUnixMs = new DateTimeOffset(UiJobStorage.EnsureUtc(j.CreatedAt)).ToUnixTimeMilliseconds(),
                     });
@@ -1186,6 +1187,84 @@ namespace MultiImageClient
                     }
                 }
 
+                // Optional verified rewrite provenance linking this job back to
+                // the user's original text and the text model that rewrote it.
+                var rewriteExchangeId = form["rewriteExchangeId"].ToString().Trim();
+                var rewriteGroupId = form["rewriteGroupId"].ToString().Trim();
+                var rawRewriteGroupIndex = form["rewriteGroupIndex"].ToString().Trim();
+                var rawRewriteGroupCount = form["rewriteGroupCount"].ToString().Trim();
+                UiJobRewrite? jobRewrite = null;
+                if (rewriteExchangeId.Length == 0
+                    && (rewriteGroupId.Length > 0 || rawRewriteGroupIndex.Length > 0 || rawRewriteGroupCount.Length > 0))
+                {
+                    return Results.BadRequest(new { error = "Rewrite group fields require rewriteExchangeId." });
+                }
+                if (rewriteExchangeId.Length > 0)
+                {
+                    try
+                    {
+                        if (splitExchangeId.Length > 0)
+                        {
+                            throw new InvalidDataException("A job cannot be both a split and a rewrite.");
+                        }
+                        if (environments?.Get(settings.UiEnvironmentId) is { PromptRewrite: false })
+                        {
+                            throw new InvalidDataException("Prompt rewriting is not available in this environment.");
+                        }
+                        var rewriteGroupIndex = 0;
+                        var rewriteGroupCount = 0;
+                        if (rewriteGroupId.Length > 0)
+                        {
+                            if (!int.TryParse(rawRewriteGroupIndex, out rewriteGroupIndex)
+                                || !int.TryParse(rawRewriteGroupCount, out rewriteGroupCount))
+                            {
+                                throw new InvalidDataException("Rewrite group index and count must be whole numbers.");
+                            }
+                        }
+                        else if (rawRewriteGroupIndex.Length > 0 || rawRewriteGroupCount.Length > 0)
+                        {
+                            throw new InvalidDataException("Rewrite group index and count require a rewrite group id.");
+                        }
+                        var authUserForRewrite = request.HttpContext.Items["micUser"] as string ?? "";
+                        var exchangeIdentity = PromptExchangeIdentityKey(authUserForRewrite, createdBy);
+                        jobRewrite = DirectedPromptRewrite.ResolveJobRewrite(
+                            rewriteExchangeId,
+                            prompt,
+                            rewriteGroupId,
+                            rewriteGroupIndex,
+                            rewriteGroupCount,
+                            exchangeId =>
+                            {
+                                var own = community
+                                    .ReadClaudePromptExchanges(exchangeIdentity, 1, exchangeId: exchangeId)
+                                    .SingleOrDefault();
+                                if (own != null) return own;
+                                return auth == null
+                                    ? community.GetClaudePromptExchangeById(exchangeId)
+                                    : null;
+                            });
+                        if (jobRewrite.GroupId.Length > 0)
+                        {
+                            foreach (var existing in jobs.ListByRewriteGroup(jobRewrite.GroupId))
+                            {
+                                if (auth != null
+                                    && !string.Equals(existing.CreatorLogin, authUserForRewrite, StringComparison.Ordinal))
+                                {
+                                    throw new InvalidDataException("Rewrite group belongs to another account.");
+                                }
+                                if (!string.Equals(existing.Rewrite?.SourcePrompt, jobRewrite.SourcePrompt, StringComparison.Ordinal))
+                                {
+                                    throw new InvalidDataException("Rewrite group source prompt does not match this rewrite.");
+                                }
+                            }
+                        }
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        return Results.BadRequest(new { error = ex.Message });
+                    }
+                }
+
                 var inputPaths = new List<string>();
                 var inputImageWidth = 0;
                 var inputImageHeight = 0;
@@ -1256,7 +1335,7 @@ namespace MultiImageClient
                 }
                 try
                 {
-                    UiJob StartJob(string jobPrompt, UiJobSplit? split, int admissionIndex)
+                    UiJob StartJob(string jobPrompt, UiJobSplit? split, UiJobRewrite? rewrite, int admissionIndex)
                     {
                         var job = new UiJob
                         {
@@ -1268,6 +1347,7 @@ namespace MultiImageClient
                             InputImageHeight = inputImageHeight,
                             GeneratorKeys = genKeys,
                             Split = split,
+                            Rewrite = rewrite,
                         };
                         var spec = new UiJobSpec
                         {
@@ -1393,13 +1473,14 @@ namespace MultiImageClient
 
                     if (splitPlan == null)
                     {
-                        var job = StartJob(prompt, null, 0);
+                        var job = StartJob(prompt, null, jobRewrite, 0);
                         return Results.Json(new
                         {
                             id = job.Id,
                             user = createdBy,
                             originalUser = createdBy,
                             ownerId = UiCommunityStore.PublicIdentityId(job.CreatorLogin),
+                            rewrite = DirectedPromptRewrite.ToMetadata(job.Rewrite),
                         });
                     }
                     var groupId = Guid.NewGuid().ToString("N")[..12];
@@ -1410,6 +1491,7 @@ namespace MultiImageClient
                         parts.Add(StartJob(
                             part.Prompt,
                             new UiJobSplit(groupId, splitExchangeId, i + 1, splitPlan.Parts.Count, part.Title, splitModel, splitPlan.Reason),
+                            null,
                             i));
                     }
                     Logger.Log($"UI split {splitExchangeId} started {parts.Count} jobs for '{createdBy}': "
@@ -1806,6 +1888,73 @@ namespace MultiImageClient
                     Logger.Log($"[ui split #{groupId}] series contact sheet failed: {ex.Message}");
                     return Results.Json(
                         new { error = "Could not build the complete series contact sheet from its recorded images and results." },
+                        statusCode: 500);
+                }
+            });
+
+            app.MapGet("/api/rewrite-groups/{groupId}/contact-sheet", async (
+                string groupId,
+                string? text,
+                HttpContext ctx) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                var textMode = string.IsNullOrWhiteSpace(text) ? "full" : text.Trim().ToLowerInvariant();
+                if (textMode != "full" && textMode != "none")
+                {
+                    return Results.BadRequest(new { error = "text must be 'full' or 'none'." });
+                }
+                var includeText = textMode == "full";
+
+                var groupJobs = jobs.ListByRewriteGroup(groupId)
+                    .Where(j => !visibility.IsPromptHidden(j.Id))
+                    .ToList();
+                if (groupJobs.Count < 2)
+                    return Results.NotFound();
+                if (groupJobs.Any(j => visibility.HasHiddenImages(j.Id)))
+                    return Results.NotFound();
+                if (groupJobs.Any(j => !j.IsDone))
+                {
+                    return Results.Json(
+                        new { error = "Wait for all models in this rewrite comparison to finish before making its comparison sheet." },
+                        statusCode: 409);
+                }
+
+                try
+                {
+                    var stream = await runner.CreateRewriteContactSheetAsync(
+                        groupJobs,
+                        includeText,
+                        ctx.RequestAborted);
+                    if (stream == null)
+                    {
+                        return Results.Json(
+                            new { error = "Image finalization is busy. Try the rewrite comparison sheet again shortly." },
+                            statusCode: 503);
+                    }
+                    if (groupJobs.Any(j => visibility.IsPromptHidden(j.Id) || visibility.HasHiddenImages(j.Id)))
+                    {
+                        await stream.DisposeAsync();
+                        return Results.NotFound();
+                    }
+                    var safeGroupSlug = new string(groupId.Select(ch => char.IsLetterOrDigit(ch) ? ch : '_').ToArray());
+                    var modeSlug = includeText ? "full-text" : "no-text";
+                    ctx.Response.Headers.ContentDisposition =
+                        $"inline; filename=\"rewrite-comparison-{safeGroupSlug}-{modeSlug}.png\"";
+                    return Results.File(stream, "image/png");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return Results.Json(new { error = ex.Message }, statusCode: 409);
+                }
+                catch (InvalidDataException ex)
+                {
+                    return Results.Json(new { error = ex.Message }, statusCode: 422);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Log($"[ui rewrite #{groupId}] comparison sheet failed: {ex.Message}");
+                    return Results.Json(
+                        new { error = "Could not build the complete rewrite comparison sheet from its recorded images and results." },
                         statusCode: 500);
                 }
             });

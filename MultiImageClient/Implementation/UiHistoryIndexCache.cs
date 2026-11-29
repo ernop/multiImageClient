@@ -15,7 +15,7 @@ namespace MultiImageClient
     public static class UiHistoryIndexCache
     {
         public const string FileName = "index-cache.sqlite3";
-        private const string SchemaVersion = "2";
+        private const string SchemaVersion = "3";
         private static readonly object WriteGate = new();
 
         public static string CachePath(string historyRoot) => Path.Combine(historyRoot, FileName);
@@ -255,6 +255,7 @@ CREATE TABLE IF NOT EXISTS history_index (
     creator_login TEXT NOT NULL,
     source_job_id TEXT NOT NULL,
     split_group_id TEXT NOT NULL DEFAULT '',
+    rewrite_group_id TEXT NOT NULL DEFAULT '',
     input_image_count INTEGER NOT NULL,
     done INTEGER NOT NULL
 );";
@@ -299,7 +300,7 @@ INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', $v);";
             var map = new Dictionary<string, UiHistoryIndexEntry>(StringComparer.Ordinal);
             using var cmd = connection.CreateCommand();
             cmd.CommandText = @"
-SELECT folder_name, id, created_at_utc_ticks, created_by, creator_login, source_job_id, split_group_id, input_image_count, done
+SELECT folder_name, id, created_at_utc_ticks, created_by, creator_login, source_job_id, split_group_id, rewrite_group_id, input_image_count, done
 FROM history_index;";
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
@@ -323,8 +324,9 @@ FROM history_index;";
                     CreatorLogin = reader.GetString(4),
                     SourceJobId = reader.GetString(5),
                     SplitGroupId = reader.GetString(6),
-                    InputImageCount = reader.GetInt32(7),
-                    Done = reader.GetInt32(8) != 0,
+                    RewriteGroupId = reader.GetString(7),
+                    InputImageCount = reader.GetInt32(8),
+                    Done = reader.GetInt32(9) != 0,
                 };
             }
             return map;
@@ -336,9 +338,9 @@ FROM history_index;";
             cmd.Transaction = transaction;
             cmd.CommandText = @"
 INSERT INTO history_index (
-    folder_name, id, created_at_utc_ticks, created_by, creator_login, source_job_id, split_group_id, input_image_count, done
+    folder_name, id, created_at_utc_ticks, created_by, creator_login, source_job_id, split_group_id, rewrite_group_id, input_image_count, done
 ) VALUES (
-    $folder, $id, $ticks, $createdBy, $creatorLogin, $sourceJobId, $splitGroupId, $inputCount, $done
+    $folder, $id, $ticks, $createdBy, $creatorLogin, $sourceJobId, $splitGroupId, $rewriteGroupId, $inputCount, $done
 )
 ON CONFLICT(folder_name) DO UPDATE SET
     id = excluded.id,
@@ -347,6 +349,7 @@ ON CONFLICT(folder_name) DO UPDATE SET
     creator_login = excluded.creator_login,
     source_job_id = excluded.source_job_id,
     split_group_id = excluded.split_group_id,
+    rewrite_group_id = excluded.rewrite_group_id,
     input_image_count = excluded.input_image_count,
     done = excluded.done;";
             cmd.Parameters.AddWithValue("$folder", entry.FolderName);
@@ -356,6 +359,7 @@ ON CONFLICT(folder_name) DO UPDATE SET
             cmd.Parameters.AddWithValue("$creatorLogin", entry.CreatorLogin ?? "");
             cmd.Parameters.AddWithValue("$sourceJobId", entry.SourceJobId ?? "");
             cmd.Parameters.AddWithValue("$splitGroupId", entry.SplitGroupId ?? "");
+            cmd.Parameters.AddWithValue("$rewriteGroupId", entry.RewriteGroupId ?? "");
             cmd.Parameters.AddWithValue("$inputCount", entry.InputImageCount);
             cmd.Parameters.AddWithValue("$done", entry.Done ? 1 : 0);
             cmd.ExecuteNonQuery();

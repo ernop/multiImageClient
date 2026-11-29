@@ -11,6 +11,19 @@ using System.Threading.Tasks;
 
 namespace MultiImageClient
 {
+    // Verified provenance for a job whose prompt came from a saved text-model
+    // rewrite exchange. GroupId links parallel Stage-1 Rewrite comparisons from
+    // one run; GroupId is empty for standalone single-model rewrites.
+    public sealed record UiJobRewrite(
+        string ExchangeId,
+        string Model,
+        string SourcePrompt,
+        string Instruction,
+        bool Edited,
+        string GroupId = "",
+        int GroupIndex = 0,
+        int GroupCount = 0);
+
     public static class DirectedPromptRewrite
     {
         public const string NeonModel = "gemini-4-neon";
@@ -138,6 +151,142 @@ namespace MultiImageClient
             if (string.IsNullOrWhiteSpace(text) || text.Length > 100_000)
                 throw new InvalidDataException("The replacement must contain between 1 and 100,000 characters.");
             return text;
+        }
+
+        public const int MaxRewriteGroupWriters = 8;
+
+        public static bool IsValidRewriteGroupId(string groupId)
+        {
+            if (string.IsNullOrEmpty(groupId) || groupId.Length < 8 || groupId.Length > 32)
+            {
+                return false;
+            }
+            foreach (var ch in groupId)
+            {
+                var ok = (ch >= 'a' && ch <= 'z')
+                    || (ch >= '0' && ch <= '9')
+                    || ch == '-'
+                    || ch == '_';
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        public static UiJobRewrite ValidateJobRewrite(UiJobRewrite rewrite)
+        {
+            if (string.IsNullOrWhiteSpace(rewrite.ExchangeId)
+                || rewrite.ExchangeId.Length > 80
+                || string.IsNullOrWhiteSpace(rewrite.Model)
+                || rewrite.Model.Length > 120
+                || string.IsNullOrWhiteSpace(rewrite.SourcePrompt)
+                || rewrite.SourcePrompt.Length > 100_000
+                || (rewrite.Instruction?.Length ?? 0) > 4_000)
+            {
+                throw new InvalidDataException(
+                    $"Rewrite metadata is invalid for exchange '{rewrite.ExchangeId}'.");
+            }
+            if (string.IsNullOrEmpty(rewrite.GroupId))
+            {
+                if (rewrite.GroupIndex != 0 || rewrite.GroupCount != 0)
+                {
+                    throw new InvalidDataException(
+                        "Rewrite group index and count require a rewrite group id.");
+                }
+            }
+            else
+            {
+                if (!IsValidRewriteGroupId(rewrite.GroupId)
+                    || rewrite.GroupCount < 2
+                    || rewrite.GroupCount > MaxRewriteGroupWriters
+                    || rewrite.GroupIndex < 1
+                    || rewrite.GroupIndex > rewrite.GroupCount)
+                {
+                    throw new InvalidDataException(
+                        $"Rewrite group metadata is invalid: group '{rewrite.GroupId}', slot {rewrite.GroupIndex} of {rewrite.GroupCount}.");
+                }
+            }
+            return rewrite;
+        }
+
+        public static UiJobRewrite ResolveJobRewrite(
+            string exchangeId,
+            string submittedPrompt,
+            string groupId,
+            int groupIndex,
+            int groupCount,
+            Func<string, UiClaudePromptExchangeRecord?> readExchange)
+        {
+            var exchange = readExchange(exchangeId)
+                ?? throw new InvalidDataException($"Rewrite {exchangeId} is not one of your saved prompt versions.");
+            if (exchange.Purpose.Length > 0
+                || string.Equals(exchange.Model, "restore", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException($"Saved prompt version {exchangeId} is not a prompt rewrite.");
+            }
+            if (!string.Equals(exchange.Status, "succeeded", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException($"Rewrite {exchangeId} did not complete.");
+            }
+            var sourcePrompt = UiJobRunner.PromptFromFormField(exchange.OriginalPrompt);
+            var resultPrompt = UiJobRunner.PromptFromFormField(exchange.ResultPrompt);
+            if (sourcePrompt.Length == 0 || resultPrompt.Length == 0)
+            {
+                throw new InvalidDataException($"Rewrite {exchangeId} is missing its recorded prompt text.");
+            }
+            var rawInstruction = (exchange.Instruction ?? "").Trim();
+            var customInstruction = string.Equals(rawInstruction, Instruction, StringComparison.Ordinal)
+                ? ""
+                : rawInstruction;
+            var edited = !string.Equals(submittedPrompt, resultPrompt, StringComparison.Ordinal);
+            return ValidateJobRewrite(new UiJobRewrite(
+                exchange.Id,
+                exchange.Model,
+                sourcePrompt,
+                customInstruction,
+                edited,
+                groupId,
+                groupIndex,
+                groupCount));
+        }
+
+        public static string ModelLabel(string model)
+            => ManagerCatalog.All.FirstOrDefault(entry => entry.Model == model)?.Label ?? model;
+
+        public static object? ToMetadata(UiJobRewrite? rewrite) => rewrite == null ? null : new
+        {
+            exchangeId = rewrite.ExchangeId,
+            model = rewrite.Model,
+            modelLabel = ModelLabel(rewrite.Model),
+            sourcePrompt = rewrite.SourcePrompt,
+            instruction = rewrite.Instruction,
+            edited = rewrite.Edited,
+            groupId = rewrite.GroupId,
+            groupIndex = rewrite.GroupIndex,
+            groupCount = rewrite.GroupCount,
+        };
+
+        public static string FormatContactSheetPrompt(
+            string renderedPrompt,
+            UiJobRewrite rewrite,
+            IReadOnlyList<string> generatorKeys)
+        {
+            var writer = ModelLabel(rewrite.Model);
+            var writerWithEdit = rewrite.Edited ? $"{writer} (edited)" : writer;
+            var endpoints = generatorKeys.Count > 0
+                ? string.Join(", ", generatorKeys.Select(GeneratorPresentation.UiDisplayName))
+                : "image endpoints";
+            var sb = new StringBuilder();
+            sb.Append($"Process: User prompt => Rewritten by {writerWithEdit} => {endpoints}");
+            sb.Append("\n\n1. User prompt:\n");
+            sb.Append(rewrite.SourcePrompt);
+            if (!string.IsNullOrWhiteSpace(rewrite.Instruction))
+            {
+                sb.Append("\n\nEditing instruction:\n");
+                sb.Append(rewrite.Instruction);
+            }
+            sb.Append($"\n\n2. Rewritten prompt ({writerWithEdit}):\n");
+            sb.Append(renderedPrompt);
+            return sb.ToString();
         }
     }
 }
