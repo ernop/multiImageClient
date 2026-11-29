@@ -308,6 +308,7 @@ const promptFieldUndoStack = [];
 let promptFieldStatusTimer = 0;
 
 const gensRow = el("gens-row");
+const aspectCompatNotice = el("aspect-compat-notice");
 const describeSection = el("describe-section");
 const describeRow = el("describe-row");
 const sendBtn = el("send");
@@ -694,6 +695,153 @@ function hasInputImages() {
 }
 
 let compatibilityPreviouslyHadImage = false;
+let aspectAutoUncheckedKeys = new Set();
+
+function formatAspectDisabledModelList(keys) {
+  const labels = keys.map((key) => genLabel(key));
+  if (labels.length <= 3) return labels.join(", ");
+  return `${labels.slice(0, 3).join(", ")} and ${labels.length - 3} more`;
+}
+
+function fixAspectConflictToMatchInput() {
+  const shapeSelect = el("opt-shape");
+  if (!shapeSelect) return;
+  const restoreKeys = [...aspectAutoUncheckedKeys];
+  aspectAutoUncheckedKeys = new Set();
+  shapeSelect.value = "auto";
+  updateShapeOptionLabel();
+  updateGeneratorCompatibility();
+  if (restoreKeys.length > 0) {
+    const restoreSet = new Set(restoreKeys);
+    for (const cb of gensRow.querySelectorAll("input")) {
+      if (!cb.disabled && restoreSet.has(cb.value)) {
+        cb.checked = true;
+        cb.closest(".gen-toggle")?.classList.add("checked");
+      }
+    }
+    updateGeneratorCount();
+  }
+  trackTelemetry("composer.tool", { tool: "aspect_match_fix" });
+}
+
+function renderAspectCompatNotice(disabledKeys, shapeValue) {
+  if (!aspectCompatNotice) return;
+  if (!disabledKeys.length || gensRow.hidden || shapeValue === "auto") {
+    aspectCompatNotice.hidden = true;
+    aspectCompatNotice.replaceChildren();
+    return;
+  }
+  const shapeSelect = el("opt-shape");
+  const selectedOpt = shapeSelect?.selectedOptions?.[0];
+  const shapeText = (selectedOpt?.textContent || shapeValue || "").trim();
+  const textSpan = document.createElement("span");
+  textSpan.textContent =
+    `Output AR (${shapeText}) disables ${formatAspectDisabledModelList(disabledKeys)} while an image is attached.`;
+  const fixBtn = document.createElement("button");
+  fixBtn.type = "button";
+  fixBtn.className = "aspect-compat-fix";
+  fixBtn.textContent = "Switch to match input image";
+  fixBtn.addEventListener("click", () => {
+    fixAspectConflictToMatchInput();
+    if (sendError && sendError.dataset.errorCode === "aspect_override_conflict") {
+      clearSendError();
+    }
+  });
+  aspectCompatNotice.replaceChildren(textSpan, fixBtn);
+  aspectCompatNotice.hidden = false;
+}
+
+function clearSendError() {
+  if (!sendError) return;
+  delete sendError.dataset.errorCode;
+  sendError.replaceChildren();
+}
+
+function renderSendError(message, actions = [], errorCode = "") {
+  if (!sendError) return;
+  if (!message) {
+    clearSendError();
+    return;
+  }
+  if (errorCode) sendError.dataset.errorCode = errorCode;
+  else delete sendError.dataset.errorCode;
+  const textSpan = document.createElement("span");
+  textSpan.className = "send-error-text";
+  textSpan.textContent = message;
+  const nodes = [textSpan];
+  for (const action of actions) {
+    if (!action || typeof action.onClick !== "function") continue;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "send-error-action";
+    btn.textContent = action.label;
+    btn.addEventListener("click", action.onClick);
+    nodes.push(btn);
+  }
+  sendError.replaceChildren(...nodes);
+}
+
+// Parse JSON API responses safely so non-JSON proxy errors (such as nginx
+// HTTP 400/413/502 HTML pages) show actionable diagnostics instead of raw
+// SyntaxError crashes.
+async function readApiResponse(resp) {
+  let rawText = "";
+  try {
+    rawText = await resp.text();
+  } catch {
+    rawText = "";
+  }
+  const trimmed = rawText.trim();
+  if (trimmed.length > 0) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return {
+          ok: resp.ok,
+          status: resp.status,
+          json: true,
+          data: parsed,
+          error: typeof parsed.error === "string" ? parsed.error : "",
+          code: typeof parsed.code === "string" ? parsed.code : "",
+        };
+      }
+    } catch {
+      // Fall through to structured non-JSON error handling below.
+    }
+  }
+  let message;
+  if (resp.status === 413) {
+    message = "The upload is too large for the server (HTTP 413). Attach fewer or smaller images and try again.";
+  } else if (resp.status === 400) {
+    message = "The server or proxy rejected this request (HTTP 400, non-JSON response). Try again, reload the page, or re-attach your image.";
+  } else if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
+    message = `The server is temporarily unavailable (HTTP ${resp.status}). Wait a moment and try again.`;
+  } else if (resp.ok) {
+    message = `Server returned an unexpected non-JSON response (HTTP ${resp.status}). Reload the page and check whether the job started.`;
+  } else {
+    message = `Server returned HTTP ${resp.status} (non-JSON response). Reload the page or try again.`;
+  }
+  return {
+    ok: false,
+    status: resp.status,
+    json: false,
+    data: null,
+    error: message,
+    code: "non_json_response",
+  };
+}
+
+function trackSubmitError({ stage, status, reason, json, hasImage, shape, genCount }) {
+  trackTelemetry("composer.submit_error", {
+    stage: stage || "direct",
+    status: Number.isFinite(Number(status)) ? Number(status) : 0,
+    reason: String(reason || "http_error").slice(0, 64),
+    json: Boolean(json),
+    hasImage: Boolean(hasImage),
+    shape: String(shape || "auto").slice(0, 32),
+    genCount: Number.isFinite(Number(genCount)) ? Number(genCount) : 0,
+  });
+}
 
 function updateGeneratorCompatibility() {
   // imageCapable comes from /api/config so the server stays the single
@@ -701,12 +849,17 @@ function updateGeneratorCompatibility() {
   // targets stay selectable on image jobs — the server runs them from the
   // prompt alone (user-specified behavior) — so the only hard disable left
   // is the AR-override gap on targets that actually consume the image
-  // (Recraft image-to-image can't override output AR). Multi-image jobs do
-  // not lock generator chips: non-gpt2 targets simply receive image 0.
+  // (Recraft image-to-image, Ideogram 4.5/4.6 Precise Edit, and grok-web
+  // chat keep source size). Multi-image jobs do not lock generator chips:
+  // single-image targets simply receive image 0.
   const manualHasImage = hasInputImages();
   const effectiveImageCount = inputImageItems.length
     + (typeof activeCharacterPhotoSubjects === "function" ? activeCharacterPhotoSubjects().length : 0);
   const hasImage = effectiveImageCount > 0;
+  const shapeValue = el("opt-shape").value;
+  if (!hasImage) {
+    aspectAutoUncheckedKeys = new Set();
+  }
   const gainedFirstImage = manualHasImage && !compatibilityPreviouslyHadImage;
   compatibilityPreviouslyHadImage = manualHasImage;
   gensRow.classList.toggle("has-image", hasImage);
@@ -723,6 +876,7 @@ function updateGeneratorCompatibility() {
   // the sketch dialog). Media targets that were live-tested as NOT following
   // sketches stay selectable but turn amber with an explanatory tooltip.
   const sketchAttached = manualHasImage && sketchIsAttached();
+  const disabledByAspect = [];
   for (const cb of allGeneratorInputs()) {
     const providerAvailable = cb.dataset.available === "true";
     const imageCapable = cb.dataset.imageCapable === "true";
@@ -735,11 +889,17 @@ function updateGeneratorCompatibility() {
       hasImage &&
       imageCapable &&
       !isDescribe &&
-      el("opt-shape").value !== "auto" &&
+      shapeValue !== "auto" &&
       cb.dataset.imageAspectOverride !== "true";
     // requiresImage (describe endpoints): without an attached image there is
     // nothing to describe — mirror the server's hard rejection as a disable.
     const missingRequiredImage = cb.dataset.requiresImage === "true" && !hasImage;
+    if (aspectIncompatible && providerAvailable) {
+      disabledByAspect.push(cb.value);
+      if (cb.checked) {
+        aspectAutoUncheckedKeys.add(cb.value);
+      }
+    }
     cb.disabled = !providerAvailable || aspectIncompatible || missingRequiredImage;
     if (aspectIncompatible || missingRequiredImage)
     {
@@ -808,6 +968,8 @@ function updateGeneratorCompatibility() {
       label.title = generatorChooserTitle(cb.value, baseTitle);
     }
   }
+  updateShapeOptionLabel();
+  renderAspectCompatNotice(disabledByAspect, shapeValue);
   updateGeneratorCount();
   if (typeof refreshAllStage1CardPickers === "function") refreshAllStage1CardPickers();
 }
@@ -820,10 +982,13 @@ function updateShapeOptionLabel() {
   const shapeSelect = el("opt-shape");
   const autoOption = shapeSelect.querySelector('option[value="auto"]');
   if (!autoOption) return;
-  autoOption.textContent = hasInputImages() && autoOption.dataset.inputLabel
+  const anyImage = typeof effectiveHasInputImages === "function"
+    ? effectiveHasInputImages()
+    : hasInputImages();
+  autoOption.textContent = anyImage && autoOption.dataset.inputLabel
     ? autoOption.dataset.inputLabel
     : autoOption.dataset.defaultLabel;
-  shapeSelect.title = hasInputImages()
+  shapeSelect.title = anyImage
     ? "Default: match the first attached image's aspect ratio using each model's closest supported output geometry. Choose another option to override it."
     : "Default: let each model choose its output aspect ratio.";
 }
@@ -2380,6 +2545,10 @@ function applyGeneratorSectionVisibility() {
     control.classList.toggle("preference-hidden", !showImage);
   }
   if (!showImage) {
+    if (aspectCompatNotice) {
+      aspectCompatNotice.hidden = true;
+      aspectCompatNotice.replaceChildren();
+    }
     for (const cb of gensRow.querySelectorAll("input")) {
       cb.checked = false;
       cb.closest(".gen-toggle").classList.remove("checked");
@@ -4492,6 +4661,7 @@ async function submit(via = "click") {
 
   sendSubmitting = true;
   sendBtn.disabled = true;
+  clearSendError();
   let started = 0;
   try {
     for (let i = 0; i < preparedVariants.length; i++) {
@@ -4525,14 +4695,70 @@ async function submit(via = "click") {
       appendInputImages(form, variant.submissionImages);
 
       const resp = await fetch(apiUrl("api/jobs"), { method: "POST", body: form });
-      const body = await resp.json();
-      if (!resp.ok) {
-        const errMsg = body.error || `HTTP ${resp.status}`;
-        sendError.textContent = preparedVariants.length > 1 && started > 0
-          ? `Started ${started} of ${preparedVariants.length} variants; variant ${i + 1} failed: ${errMsg}`
-          : errMsg;
+      if (resp.status === 401) { location.reload(); return; }
+      const parsed = await readApiResponse(resp);
+      if (!parsed.ok) {
+        const errCode = parsed.code || "http_error";
+        const errMsg = parsed.error || `HTTP ${parsed.status}`;
+        trackSubmitError({
+          stage: "direct",
+          status: parsed.status,
+          reason: errCode,
+          json: parsed.json,
+          hasImage: variant.submissionImages.length > 0,
+          shape,
+          genCount: gens.length,
+        });
+        const actions = [];
+        if (errCode === "aspect_override_conflict") {
+          actions.push({
+            label: "Switch to match input image",
+            onClick: () => {
+              fixAspectConflictToMatchInput();
+              clearSendError();
+            },
+          });
+          const badKeys = Array.isArray(parsed.data?.incompatibleGenerators)
+            ? new Set(parsed.data.incompatibleGenerators)
+            : null;
+          if (badKeys && badKeys.size > 0 && gens.some((key) => !badKeys.has(key))) {
+            actions.push({
+              label: "Deselect incompatible",
+              onClick: () => {
+                for (const cb of allGeneratorInputs()) {
+                  if (badKeys.has(cb.value)) {
+                    cb.checked = false;
+                    cb.closest(".gen-toggle")?.classList.remove("checked");
+                  }
+                }
+                updateGeneratorCount();
+                clearSendError();
+              },
+            });
+          }
+        } else if (errCode === "invalid_input_image" && inputImageItems.length > 0) {
+          actions.push({
+            label: "Clear attached images",
+            onClick: () => {
+              clearImage();
+              clearSendError();
+            },
+          });
+        } else if (errCode === "non_json_response") {
+          actions.push({
+            label: "Reload page",
+            onClick: () => location.reload(),
+          });
+        }
+        renderSendError(
+          preparedVariants.length > 1 && started > 0
+            ? `Started ${started} of ${preparedVariants.length} variants; variant ${i + 1} failed: ${errMsg}`
+            : errMsg,
+          actions,
+          errCode);
         return;
       }
+      const body = parsed.data;
       started += 1;
       ownedJobIds.add(body.id);
       addJobCard(
@@ -4572,9 +4798,22 @@ async function submit(via = "click") {
       stage1Mode: typeof stage1Mode === "string" ? stage1Mode : "direct",
     });
   } catch (err) {
-    sendError.textContent = preparedVariants.length > 1 && started > 0
-      ? `Started ${started} of ${preparedVariants.length} variants; next variant failed: ${String(err)}`
-      : String(err);
+    trackSubmitError({
+      stage: "direct",
+      status: 0,
+      reason: "network_error",
+      json: false,
+      hasImage: preparedVariants.some((v) => v.submissionImages.length > 0),
+      shape,
+      genCount: gens.length,
+    });
+    const detailText = err instanceof Error && err.message ? err.message : String(err);
+    renderSendError(
+      preparedVariants.length > 1 && started > 0
+        ? `Started ${started} of ${preparedVariants.length} variants; next variant failed: ${detailText}`
+        : `Could not reach the server: ${detailText}`,
+      [{ label: "Reload page", onClick: () => location.reload() }],
+      "network_error");
   } finally {
     sendSubmitting = false;
     sendBtn.disabled = false;

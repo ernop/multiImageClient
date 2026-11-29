@@ -950,12 +950,50 @@ namespace MultiImageClient
 
             app.MapPost("/api/jobs", async (HttpRequest request) =>
             {
+                var logActor = request.HttpContext.Items["micUser"] as string ?? "";
+                var logGenCount = 0;
+                var logShape = "";
+                var logInputCount = 0;
+                IResult RejectJobSubmit(
+                    int statusCode,
+                    string code,
+                    string error,
+                    IReadOnlyList<string>? incompatibleGenerators = null)
+                {
+                    Logger.Log(FormatJobSubmitRejectionLog(
+                        statusCode,
+                        code,
+                        logActor,
+                        logGenCount,
+                        logShape,
+                        logInputCount,
+                        error));
+                    if (incompatibleGenerators is { Count: > 0 })
+                    {
+                        return Results.Json(
+                            new { error, code, incompatibleGenerators },
+                            statusCode: statusCode);
+                    }
+                    return Results.Json(new { error, code }, statusCode: statusCode);
+                }
+
                 var diskProblem = DescribeDiskCapacityProblem(settings);
                 if (diskProblem != null)
                 {
-                    return Results.Json(new { error = diskProblem }, statusCode: 503);
+                    return RejectJobSubmit(503, "disk_capacity", diskProblem);
                 }
-                var form = await request.ReadFormAsync();
+                IFormCollection form;
+                try
+                {
+                    form = await request.ReadFormAsync();
+                }
+                catch (Exception ex) when (ex is InvalidDataException or BadHttpRequestException)
+                {
+                    return RejectJobSubmit(
+                        400,
+                        "malformed_form",
+                        $"The job submission could not be read ({ex.Message}). Reload the page or re-attach your image and try again.");
+                }
 
                 var prompt = UiJobRunner.PromptFromFormField(form["prompt"].ToString());
                 // Blank prompts are rejected below once the generator set is
@@ -970,22 +1008,27 @@ namespace MultiImageClient
                     out var createdBy,
                     out var userError))
                 {
-                    return Results.BadRequest(new { error = userError });
+                    return RejectJobSubmit(400, "invalid_user", userError);
+                }
+                if (string.IsNullOrEmpty(logActor))
+                {
+                    logActor = createdBy;
                 }
 
                 var genKeys = (form["generators"].ToString() ?? "")
                     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
+                logGenCount = genKeys.Count;
                 if (genKeys.Count == 0)
                 {
-                    return Results.BadRequest(new { error = "pick at least one generator" });
+                    return RejectJobSubmit(400, "no_generators", "pick at least one generator");
                 }
                 var unavailable = genKeys.Where(k => !runner.IsAvailable(k)).ToList();
                 if (unavailable.Count > 0)
                 {
                     var reasons = unavailable.Select(k => $"{k}: {runner.DescribeAvailabilityProblem(k)}");
-                    return Results.BadRequest(new { error = $"not available: {string.Join("; ", reasons)}" });
+                    return RejectJobSubmit(400, "unavailable_generator", $"not available: {string.Join("; ", reasons)}");
                 }
 
                 // Analysis targets = describe + layout map: both require an
@@ -1003,7 +1046,7 @@ namespace MultiImageClient
                     }
                     else
                     {
-                        return Results.BadRequest(new { error = "prompt is required" });
+                        return RejectJobSubmit(400, "missing_prompt", "prompt is required");
                     }
                 }
 
@@ -1016,12 +1059,13 @@ namespace MultiImageClient
                 var shape = string.IsNullOrWhiteSpace(shapeValue)
                     ? "auto"
                     : shapeValue.Trim().ToLowerInvariant();
+                logShape = shape;
                 if (!UiShapeMapping.IsKnownShape(shape))
                 {
-                    return Results.BadRequest(new
-                    {
-                        error = $"Unknown output shape '{shape}'. Expected one of: {string.Join(", ", UiShapeMapping.Shapes)}.",
-                    });
+                    return RejectJobSubmit(
+                        400,
+                        "unknown_shape",
+                        $"Unknown output shape '{shape}'. Expected one of: {string.Join(", ", UiShapeMapping.Shapes)}.");
                 }
                 Dictionary<string, string> generatorExtraTexts;
                 try
@@ -1030,7 +1074,7 @@ namespace MultiImageClient
                 }
                 catch (InvalidDataException ex)
                 {
-                    return Results.BadRequest(new { error = ex.Message });
+                    return RejectJobSubmit(400, "invalid_extra_text", ex.Message);
                 }
 
                 // Uploaded images (clipboard paste / drag-drop / file picker)
@@ -1042,12 +1086,13 @@ namespace MultiImageClient
                     .Where(f => f != null && f.Length > 0)
                     .Take(UiJobRunner.MaxInputImages + 1)
                     .ToList();
+                logInputCount = uploadFiles.Count;
                 if (uploadFiles.Count > UiJobRunner.MaxInputImages)
                 {
-                    return Results.BadRequest(new
-                    {
-                        error = $"At most {UiJobRunner.MaxInputImages} input images are accepted.",
-                    });
+                    return RejectJobSubmit(
+                        400,
+                        "too_many_inputs",
+                        $"At most {UiJobRunner.MaxInputImages} input images are accepted.");
                 }
                 UiSketchComposerState? sketchComposer;
                 try
@@ -1058,16 +1103,16 @@ namespace MultiImageClient
                 }
                 catch (InvalidDataException ex)
                 {
-                    return Results.BadRequest(new { error = ex.Message });
+                    return RejectJobSubmit(400, "invalid_sketch", ex.Message);
                 }
                 // Analysis targets have no meaning without an image; reject the
                 // job outright rather than running them against nothing.
                 if (analysisKeys.Count > 0 && uploadFiles.Count == 0)
                 {
-                    return Results.BadRequest(new
-                    {
-                        error = $"These targets require an attached image: {string.Join(", ", analysisKeys)}. Attach an image or deselect them.",
-                    });
+                    return RejectJobSubmit(
+                        400,
+                        "missing_required_image",
+                        $"These targets require an attached image: {string.Join(", ", analysisKeys)}. Attach an image or deselect them.");
                 }
                 Dictionary<string, UiCondensedPrompt> condensedPrompts;
                 try
@@ -1095,7 +1140,7 @@ namespace MultiImageClient
                 }
                 catch (InvalidDataException ex)
                 {
-                    return Results.BadRequest(new { error = ex.Message });
+                    return RejectJobSubmit(400, "invalid_condensed_prompt", ex.Message);
                 }
                 // A split submission names the user's stored split. Each part
                 // becomes its own job, in part order, with one image per
@@ -1183,7 +1228,7 @@ namespace MultiImageClient
                     }
                     catch (InvalidDataException ex)
                     {
-                        return Results.BadRequest(new { error = ex.Message });
+                        return RejectJobSubmit(400, "invalid_split", ex.Message);
                     }
                 }
 
@@ -1197,7 +1242,7 @@ namespace MultiImageClient
                 if (rewriteExchangeId.Length == 0
                     && (rewriteGroupId.Length > 0 || rawRewriteGroupIndex.Length > 0 || rawRewriteGroupCount.Length > 0))
                 {
-                    return Results.BadRequest(new { error = "Rewrite group fields require rewriteExchangeId." });
+                    return RejectJobSubmit(400, "invalid_rewrite", "Rewrite group fields require rewriteExchangeId.");
                 }
                 if (rewriteExchangeId.Length > 0)
                 {
@@ -1261,7 +1306,7 @@ namespace MultiImageClient
                     }
                     catch (InvalidDataException ex)
                     {
-                        return Results.BadRequest(new { error = ex.Message });
+                        return RejectJobSubmit(400, "invalid_rewrite", ex.Message);
                     }
                 }
 
@@ -1285,10 +1330,11 @@ namespace MultiImageClient
                             .ToList();
                         if (aspectIncompatible.Count > 0)
                         {
-                            return Results.BadRequest(new
-                            {
-                                error = $"These generators cannot override aspect ratio when an input image is attached: {string.Join(", ", aspectIncompatible)}. Choose match input image or deselect them.",
-                            });
+                            return RejectJobSubmit(
+                                400,
+                                "aspect_override_conflict",
+                                $"These generators cannot override aspect ratio when an input image is attached: {string.Join(", ", aspectIncompatible)}. Choose match input image or deselect them.",
+                                incompatibleGenerators: aspectIncompatible);
                         }
                     }
                     try
@@ -1308,7 +1354,7 @@ namespace MultiImageClient
                     }
                     catch (InvalidDataException ex)
                     {
-                        return Results.BadRequest(new { error = ex.Message });
+                        return RejectJobSubmit(400, "invalid_input_image", ex.Message);
                     }
                 }
 
@@ -1322,14 +1368,12 @@ namespace MultiImageClient
                     {
                         foreach (var held in admissions) held?.Dispose();
                         DeleteRejectedJobInputs(savedInputs.Select(saved => saved.Path));
-                        return Results.Json(
-                            new
-                            {
-                                error = jobCount == 1
-                                    ? $"The UI queue is full ({runner.MaxPendingJobs} pending jobs). Try again after a job finishes."
-                                    : $"The UI queue has no room for {jobCount} more jobs ({runner.MaxPendingJobs} pending jobs at most). Nothing was started. Try again after jobs finish.",
-                            },
-                            statusCode: 503);
+                        return RejectJobSubmit(
+                            503,
+                            "queue_full",
+                            jobCount == 1
+                                ? $"The UI queue is full ({runner.MaxPendingJobs} pending jobs). Try again after a job finishes."
+                                : $"The UI queue has no room for {jobCount} more jobs ({runner.MaxPendingJobs} pending jobs at most). Nothing was started. Try again after jobs finish.");
                     }
                     admissions.Add(admission);
                 }
@@ -3288,6 +3332,58 @@ document.getElementById("f").addEventListener("submit", async (e) => {
             await File.WriteAllBytesAsync(path, bytes);
             Logger.Log($"UI {namePart} image saved: {path} ({contentType}, {width}x{height})");
             return (path, bytes, contentType, width, height);
+        }
+
+        public static string FormatJobSubmitRejectionLog(
+            int statusCode,
+            string code,
+            string actor,
+            int generatorCount,
+            string shape,
+            int inputImageCount,
+            string errorMessage)
+        {
+            var safeCode = SanitizeSingleLineLogField(code, 48);
+            var safeActor = SanitizeSingleLineLogField(actor, 64);
+            var safeShape = SanitizeSingleLineLogField(shape, 32);
+            var safeError = SanitizeSingleLineLogField(errorMessage, 240);
+            return $"UI job submit rejected [HTTP {statusCode} {(safeCode.Length > 0 ? safeCode : "unknown")}] "
+                + $"user='{(safeActor.Length > 0 ? safeActor : "-")}' gens={generatorCount} "
+                + $"shape='{(safeShape.Length > 0 ? safeShape : "-")}' inputs={inputImageCount}: {safeError}";
+        }
+
+        private static string SanitizeSingleLineLogField(string? value, int maxChars)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return "";
+            }
+            var sb = new StringBuilder(Math.Min(value.Length, maxChars));
+            var lastWasSpace = false;
+            foreach (var ch in value)
+            {
+                var normalized = char.IsControl(ch) ? ' ' : ch;
+                if (normalized == ' ')
+                {
+                    if (sb.Length == 0 || lastWasSpace) continue;
+                    lastWasSpace = true;
+                }
+                else
+                {
+                    lastWasSpace = false;
+                }
+                if (sb.Length >= maxChars)
+                {
+                    if (maxChars >= 3)
+                    {
+                        sb.Length = maxChars - 3;
+                        sb.Append("...");
+                    }
+                    break;
+                }
+                sb.Append(normalized);
+            }
+            return sb.ToString().TrimEnd();
         }
 
         // Interactive --ui still opens a tab by default. That is not gated by

@@ -1499,7 +1499,63 @@ main { max-width: var(--content-max-width); margin: 0 auto; padding: 18px 22px 6
   border: 1px dashed var(--line);
   cursor: default;
 }
-#send-error { color: var(--err); font-size: 13px; font-weight: 600; }
+#send-error {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  color: var(--err);
+  font-size: 13px;
+  font-weight: 600;
+}
+#send-error:empty { display: none; }
+.send-error-action {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--err-ink);
+  background: var(--card);
+  border: 1px solid var(--err);
+  border-radius: 3px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+.send-error-action:hover { color: #fff; background: var(--err-fill); }
+
+#aspect-compat-notice,
+.stage1-aspect-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 4px;
+}
+.stage1-aspect-notice {
+  margin-top: 6px;
+  font-size: 12px;
+  padding: 5px 10px;
+}
+#aspect-compat-notice[hidden],
+.stage1-aspect-notice[hidden] { display: none; }
+.aspect-compat-fix {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--warn-ink);
+  background: var(--card);
+  border: 1px solid var(--warn-border-strong);
+  border-radius: 3px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+.aspect-compat-fix:hover { color: var(--ink); background: var(--warn-bg-checked); }
 
 /* Inline {a|b|c} pipe fanout preview and validation notice. */
 #prompt-fanout-notice {

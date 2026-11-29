@@ -58,3 +58,24 @@ test("viewportBucket classifies phone, tablet, and desktop widths", () => {
   assert.equal(Telemetry.viewportBucket(820), "tablet");
   assert.equal(Telemetry.viewportBucket(1440), "desktop");
 });
+
+test("sanitizeData preserves composer.submit_error diagnostic metadata fields", () => {
+  const cleaned = Telemetry.sanitizeData({
+    stage: "direct",
+    status: 400,
+    reason: "aspect_override_conflict",
+    json: true,
+    hasImage: true,
+    shape: "landscape",
+    genCount: 3,
+  });
+  assert.deepEqual(cleaned, {
+    stage: "direct",
+    status: 400,
+    reason: "aspect_override_conflict",
+    json: true,
+    hasImage: true,
+    shape: "landscape",
+    genCount: 3,
+  });
+});

@@ -24,7 +24,7 @@
 `MultiImageClient/Ui/wwwroot/telemetry.js` (`window.MultiImageTelemetry`) loads on `index.html`, `goal.html`, `prompt-archive.html`, and `admin.html`. It tracks:
 
 - `page.open` (viewport bucket) and `page.hide` (visible dwell ms)
-- `composer.generate`, `composer.prompt_action`, `composer.tool`
+- `composer.generate`, `composer.submit_error` (`stage`, HTTP `status`, structured `reason`, `json` flag, `hasImage`, `shape`, `genCount` — never prompt or raw error text), `composer.prompt_action`, `composer.tool` (including `aspect_match_fix`)
 - `stage1.mode`, `stage1.preset`, `stage1.auto_render`, `stage1.run`, `stage1.card_done`, `stage1.card_action`
 - `character.action`
 - `feed.action` (including split-group round-trips)
@@ -38,14 +38,23 @@
 - `UiBuildInfo.BuiltAtUtc` exposes it through `/api/config` (`build.builtAtUtc`). Using compile time reflects local rebuilds and production deploys accurately without resetting when AVE wakes from idle sleep.
 - `MultiImageClient/Ui/wwwroot/build-badge.js` (`window.MultiImageBuildBadge`) renders `build <hash> · updated <relative age>` in `#build-info` across `index.html`, `goal.html`, `prompt-archive.html`, and `admin.html`, ticking every 30 seconds while visible and active, and shows exact local build and commit times in the tooltip. On shared sites, `#build-info` stays admin-only (`environment-storage.js`).
 
+## Job submit rejection logging and recovery (2026-11-29)
+
+- **Server intake logging:** every HTTP 400 and 503 rejection in `POST /api/jobs` (`MultiImageClient/Workflows/UiWorkflow.cs`), including malformed multipart form reads, logs one single-line entry via `UiWorkflow.FormatJobSubmitRejectionLog(...)` with HTTP status, structured `code`, actor, generator count, shape, input count, and bounded error summary (never prompt text), and returns JSON `{ error, code }` (plus `incompatibleGenerators` on `aspect_override_conflict`).
+- **Safe non-JSON error handling:** `readApiResponse` in `app.js` and `prompt-pipeline.js` parses response text safely so non-JSON proxy errors (such as nginx's 150-byte HTML HTTP 400 page) display actionable status guidance and a **Reload page** button instead of throwing raw `SyntaxError` messages.
+- **Inline AR compatibility and submit recovery:** `#aspect-compat-notice` (and `.stage1-aspect-notice` on Stage 1 cards) renders visibly on desktop and mobile whenever an explicit output AR disables image-capable targets, with a one-tap **Switch to match input image** button that restores auto-unchecked targets. `#send-error` adds inline recovery actions for `aspect_override_conflict`, `invalid_input_image`, and `non_json_response`.
+
 ## Files
 
 - `MultiImageClient/Implementation/UiTelemetry.cs`
 - `MultiImageClient/Workflows/UiWorkflow.Telemetry.cs`
+- `MultiImageClient/Workflows/UiWorkflow.cs`
 - `MultiImageClient/Implementation/UiBuildInfo.cs`
 - `MultiImageClient/Ui/wwwroot/telemetry.js`
 - `MultiImageClient/Ui/wwwroot/build-badge.js`
 - `tools/telemetry-summary.py`
 - `MultiImageClient.Tests/UiTelemetryTests.cs`
+- `MultiImageClient.Tests/JobSubmitDiagnosticsTests.cs`
 - `MultiImageClient/Ui/tests/telemetry.test.js`
 - `MultiImageClient/Ui/tests/build-badge.test.js`
+- `tools/test-submit-recovery-browser.cjs`

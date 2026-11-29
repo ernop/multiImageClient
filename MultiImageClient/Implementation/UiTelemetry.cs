@@ -291,13 +291,15 @@ namespace MultiImageClient
 
                     if (root.TryGetProperty("d", out var dataEl) && dataEl.ValueKind == JsonValueKind.Object)
                     {
-                        if (ev is "composer.tool" or "composer.prompt_action" or "character.action"
-                            or "feed.action" or "viewer.action" or "stage1.card_action"
-                            or "goal.action" or "archive.action" or "settings.change")
+                        if (ev is "composer.tool" or "composer.prompt_action" or "composer.submit_error"
+                            or "character.action" or "feed.action" or "viewer.action"
+                            or "stage1.card_action" or "goal.action" or "archive.action"
+                            or "settings.change")
                         {
                             var label = ReadOptionalString(dataEl, "action")
                                 ?? ReadOptionalString(dataEl, "tool")
-                                ?? ReadOptionalString(dataEl, "field");
+                                ?? ReadOptionalString(dataEl, "field")
+                                ?? ReadOptionalString(dataEl, "reason");
                             if (!string.IsNullOrEmpty(label))
                             {
                                 if (!actionBreakdown.TryGetValue(ev, out var bucket))

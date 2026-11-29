@@ -60,9 +60,11 @@ def summarize(records: list[dict[str, Any]], files_read: int, days: int, directo
             tabs_by_actor[actor].add(tab)
         data = rec.get("d")
         if isinstance(data, dict):
-            for key in ("action", "tool", "mode", "field", "status", "kind"):
+            for key in ("action", "tool", "mode", "field", "reason", "status", "kind"):
                 val = data.get(key)
-                if isinstance(val, str) and val:
+                if isinstance(val, bool):
+                    continue
+                if (isinstance(val, str) and val) or isinstance(val, int):
                     sub_actions[ev][f"{key}={val}"] += 1
             if ev == "viewer.close":
                 dwell = data.get("dwellMs")

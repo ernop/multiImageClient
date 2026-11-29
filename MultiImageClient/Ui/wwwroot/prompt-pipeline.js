@@ -1086,6 +1086,55 @@ function refreshStage1CardPicker(cardState) {
     }
   }
 
+  let aspectNotice = cardState.pickerHost.querySelector(".stage1-aspect-notice");
+  const blockedByAspect = items.filter((x) => x.aspectIncompatible).map((x) => x.gen.key);
+  if (blockedByAspect.length > 0) {
+    if (!aspectNotice) {
+      aspectNotice = document.createElement("div");
+      aspectNotice.className = "stage1-aspect-notice";
+      aspectNotice.setAttribute("role", "status");
+      if (grid && grid.nextSibling) {
+        cardState.pickerHost.insertBefore(aspectNotice, grid.nextSibling);
+      } else {
+        cardState.pickerHost.appendChild(aspectNotice);
+      }
+    }
+    const shapeKey = effectiveShapeForCard(cardState);
+    const shapeLabel = stage1ShapeLabel(shapeKey, cardState.images.length > 0);
+    const msg = document.createElement("span");
+    const listText = typeof formatAspectDisabledModelList === "function"
+      ? formatAspectDisabledModelList(blockedByAspect)
+      : blockedByAspect.map(genLabel).join(", ");
+    msg.textContent = `Output AR (${shapeLabel}) disables ${listText} while an image is attached.`;
+    const fixBtn = document.createElement("button");
+    fixBtn.type = "button";
+    fixBtn.className = "aspect-compat-fix";
+    fixBtn.textContent = "Use match input image";
+    fixBtn.addEventListener("click", () => {
+      if (isMultiPartSplitCard(cardState)) {
+        cardState.selectedShape = "auto";
+        cardState.shapeCustomized = true;
+        const shapeSelect = cardState.pickerHost?.querySelector(".stage1-shape-select");
+        if (shapeSelect) shapeSelect.value = "auto";
+        const shapeNote = cardState.pickerHost?.querySelector(".stage1-shape-note");
+        if (shapeNote) shapeNote.textContent = seriesShapeNoteText(cardState);
+        for (const key of blockedByAspect) cardState.selectedGens.add(key);
+        refreshStage1CardPicker(cardState);
+        saveStage1TraySnapshot();
+      } else if (typeof fixAspectConflictToMatchInput === "function") {
+        fixAspectConflictToMatchInput();
+        for (const key of blockedByAspect) cardState.selectedGens.add(key);
+        refreshStage1CardPicker(cardState);
+        saveStage1TraySnapshot();
+      }
+    });
+    aspectNotice.replaceChildren(msg, fixBtn);
+    aspectNotice.hidden = false;
+  } else if (aspectNotice) {
+    aspectNotice.hidden = true;
+    aspectNotice.replaceChildren();
+  }
+
   refreshStage1CardRenderState(cardState);
 }
 
@@ -1316,8 +1365,22 @@ async function renderStage1Card(cardState, { auto = false } = {}) {
       appendInputImages(form, cardState.images);
       const response = await fetch(apiUrl("api/jobs"), { method: "POST", body: form });
       if (response.status === 401) { location.reload(); return; }
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+      const parsed = await readApiResponse(response);
+      if (!parsed.ok) {
+        trackSubmitError({
+          stage: "stage1_split",
+          status: parsed.status,
+          reason: parsed.code || "http_error",
+          json: parsed.json,
+          hasImage: cardState.images.length > 0,
+          shape: splitOpts.shape || "auto",
+          genCount: gens.length,
+        });
+        const err = new Error(parsed.error || `HTTP ${parsed.status}`);
+        err._submitTelemetryTracked = true;
+        throw err;
+      }
+      const body = parsed.data;
       if (user === currentUsername() && cardState.revision !== null) {
         promptRewrites.submitted(cardState.rawPrompt || cardState.sourcePrompt, cardState.revision);
       }
@@ -1383,8 +1446,22 @@ async function renderStage1Card(cardState, { auto = false } = {}) {
       appendInputImages(form, cardState.images);
       const response = await fetch(apiUrl("api/jobs"), { method: "POST", body: form });
       if (response.status === 401) { location.reload(); return; }
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+      const parsed = await readApiResponse(response);
+      if (!parsed.ok) {
+        trackSubmitError({
+          stage: cardState.kind === "rewrite" ? "stage1_rewrite" : "stage1_split",
+          status: parsed.status,
+          reason: parsed.code || "http_error",
+          json: parsed.json,
+          hasImage: cardState.images.length > 0,
+          shape: effectiveShapeForCard(cardState),
+          genCount: gens.length,
+        });
+        const err = new Error(parsed.error || `HTTP ${parsed.status}`);
+        err._submitTelemetryTracked = true;
+        throw err;
+      }
+      const body = parsed.data;
       ownedJobIds.add(body.id);
       addJobCard(
         body.id,
@@ -1418,6 +1495,17 @@ async function renderStage1Card(cardState, { auto = false } = {}) {
         body.id);
     }
   } catch (error) {
+    if (!error?._submitTelemetryTracked) {
+      trackSubmitError({
+        stage: cardState.kind === "rewrite" ? "stage1_rewrite" : "stage1_split",
+        status: 0,
+        reason: "network_error",
+        json: false,
+        hasImage: cardState.images.length > 0,
+        shape: effectiveShapeForCard(cardState),
+        genCount: gens.length,
+      });
+    }
     setStage1CardActionStatus(
       cardState,
       `Could not start jobs: ${error.message || error}`,
