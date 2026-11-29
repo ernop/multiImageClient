@@ -1,0 +1,34 @@
+---
+description: Log every UI API rejection, handle non-JSON proxy errors safely, and give desktop and mobile users visible recovery actions by default
+alwaysApply: true
+---
+
+# UI Error Logging, Safe Parsing, and Actionable Recovery
+
+Apply these rules automatically whenever adding or changing a UI API endpoint,
+validation rule, or browser submit/action flow. Never wait to be asked.
+
+- **Log every 4xx/5xx rejection on the server:** Never return an unlogged
+  `Results.BadRequest(...)` or HTTP 503 from job submission endpoints
+  (`POST /api/jobs`, `POST /api/video-jobs`, and future submit endpoints).
+  Route rejections through a logged helper (`UiWorkflow.FormatJobSubmitRejectionLog`)
+  recording HTTP status, structured error `code`, actor, generator count, shape,
+  and input count. Never log prompt text, extra text, or credentials.
+- **Return structured error codes:** Return `{ error, code }` JSON (plus
+  actionable fields such as `incompatibleGenerators` when applicable) so the UI
+  can offer targeted recovery buttons.
+- **Record privacy-safe failure telemetry:** Track failed submits with
+  `composer.submit_error` (`stage`, HTTP `status`, `reason`, `json`, `hasImage`,
+  `shape`, `genCount` — never free-text prompts or raw error strings).
+- **Never call `.json()` blindly on `fetch` responses:** Use `readApiResponse`
+  so non-JSON proxy or server responses (such as nginx's 150-byte HTML HTTP 400
+  page or HTTP 413/502/503 HTML) display clear status diagnostics and a recovery
+  action instead of raw `SyntaxError` parse failures.
+- **Provide visible recovery on desktop and mobile:** Never hide why controls
+  are disabled or why a submit failed inside desktop-only `title` tooltips.
+  Render an inline notice or error bar with one-tap recovery controls (for
+  example, **Switch to match input image**, **Deselect incompatible**, **Clear
+  attached images**, or **Reload page**).
+- **Mechanical enforcement:** Keep `JobSubmitDiagnosticsTests` green so bare
+  unlogged `Results.BadRequest` returns and bare `.json()` job-submit calls fail
+  the test suite automatically.

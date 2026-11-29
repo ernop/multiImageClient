@@ -123,6 +123,51 @@ public sealed class JobSubmitDiagnosticsTests
         Assert.Contains("\"invalid_input_image\"", handlerBody);
     }
 
+    [Fact]
+    public void PostApiVideoJobsRoutesEveryRejectionThroughLoggedRejectHelper()
+    {
+        var repoRoot = FindRepoRoot();
+        var source = File.ReadAllText(Path.Combine(repoRoot, "MultiImageClient", "Workflows", "UiWorkflow.cs"));
+        var start = source.IndexOf("app.MapPost(\"/api/video-jobs\"", StringComparison.Ordinal);
+        var end = source.IndexOf("app.MapGet(\"/api/events/poll\"", start, StringComparison.Ordinal);
+        Assert.True(start > 0 && end > start, "Could not locate POST /api/video-jobs handler in UiWorkflow.cs.");
+        var handlerBody = source[start..end];
+
+        Assert.DoesNotContain("Results.BadRequest(", handlerBody);
+        Assert.DoesNotContain("Results.NotFound(", handlerBody);
+        Assert.Contains("RejectVideoSubmit(", handlerBody);
+        Assert.Contains("\"malformed_form\"", handlerBody);
+    }
+
+    [Fact]
+    public void BrowserJobSubmitCallersUseSafeResponseParsingAndErrorTelemetry()
+    {
+        var repoRoot = FindRepoRoot();
+        var wwwroot = Path.Combine(repoRoot, "MultiImageClient", "Ui", "wwwroot");
+        var matchedSubmitSites = 0;
+
+        foreach (var file in Directory.GetFiles(wwwroot, "*.js"))
+        {
+            var lines = File.ReadAllLines(file);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                var isJobPost = (line.Contains("api/jobs\"", StringComparison.Ordinal)
+                    || line.Contains("api/video-jobs\"", StringComparison.Ordinal))
+                    && line.Contains("method: \"POST\"", StringComparison.Ordinal);
+                if (!isJobPost) continue;
+
+                matchedSubmitSites++;
+                var window = string.Join("\n", lines[i..Math.Min(lines.Length, i + 18)]);
+                Assert.Contains("readApiResponse(", window);
+                Assert.Contains("trackSubmitError(", window);
+                Assert.DoesNotContain(".json()", window);
+            }
+        }
+
+        Assert.True(matchedSubmitSites >= 4, $"Expected at least 4 job/video submit sites, found {matchedSubmitSites}.");
+    }
+
     private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

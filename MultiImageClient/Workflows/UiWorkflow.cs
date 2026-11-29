@@ -1558,18 +1558,44 @@ namespace MultiImageClient
 
             app.MapPost("/api/video-jobs", async (HttpRequest request) =>
             {
+                var logActor = request.HttpContext.Items["micUser"] as string ?? "";
+                var logShape = "source";
+                IResult RejectVideoSubmit(int statusCode, string code, string error)
+                {
+                    Logger.Log(FormatJobSubmitRejectionLog(
+                        statusCode,
+                        code,
+                        logActor,
+                        generatorCount: 1,
+                        logShape,
+                        inputImageCount: 1,
+                        error));
+                    return Results.Json(new { error, code }, statusCode: statusCode);
+                }
+
                 var diskProblem = DescribeDiskCapacityProblem(settings);
                 if (diskProblem != null)
                 {
-                    return Results.Json(new { error = diskProblem }, statusCode: 503);
+                    return RejectVideoSubmit(503, "disk_capacity", diskProblem);
                 }
                 var availabilityProblem = runner.DescribeAvailabilityProblem(UiJobRunner.KeyGrokWebVideo);
                 if (availabilityProblem != null)
                 {
-                    return Results.BadRequest(new { error = availabilityProblem });
+                    return RejectVideoSubmit(400, "unavailable_generator", availabilityProblem);
                 }
 
-                var form = await request.ReadFormAsync();
+                IFormCollection form;
+                try
+                {
+                    form = await request.ReadFormAsync();
+                }
+                catch (Exception ex) when (ex is InvalidDataException or BadHttpRequestException)
+                {
+                    return RejectVideoSubmit(
+                        400,
+                        "malformed_form",
+                        $"The video submission could not be read ({ex.Message}). Reload the page and try again.");
+                }
                 if (!TryResolveCreatorName(
                     form["user"].ToString(),
                     request.HttpContext.Items["micUser"] as string ?? "",
@@ -1577,24 +1603,28 @@ namespace MultiImageClient
                     out var videoCreatedBy,
                     out var videoUserError))
                 {
-                    return Results.BadRequest(new { error = videoUserError });
+                    return RejectVideoSubmit(400, "invalid_user", videoUserError);
+                }
+                if (string.IsNullOrEmpty(logActor))
+                {
+                    logActor = videoCreatedBy;
                 }
                 var sourceJobId = (form["sourceJobId"].ToString() ?? "").Trim();
                 var sourceGenerator = (form["sourceGenerator"].ToString() ?? "").Trim();
                 if (!int.TryParse(form["sourceIndex"].ToString(), out var sourceIndex) || sourceIndex < 0)
                 {
-                    return Results.BadRequest(new { error = "sourceIndex must be a non-negative integer." });
+                    return RejectVideoSubmit(400, "invalid_source_index", "sourceIndex must be a non-negative integer.");
                 }
 
                 var sourceJob = jobs.Get(sourceJobId);
                 if (sourceJob == null)
                 {
-                    return Results.NotFound(new { error = "The source job is no longer available." });
+                    return RejectVideoSubmit(404, "source_job_missing", "The source job is no longer available.");
                 }
                 if (visibility.IsPromptHidden(sourceJobId)
                     || visibility.IsImageHidden(sourceJobId, sourceGenerator, sourceIndex))
                 {
-                    return Results.NotFound(new { error = "The selected source image is hidden." });
+                    return RejectVideoSubmit(404, "source_image_hidden", "The selected source image is hidden.");
                 }
                 // Local raws of hosted images are evicted in production; the
                 // runner refetches the exact recorded B2 object (SHA-verified)
@@ -1603,12 +1633,12 @@ namespace MultiImageClient
                     sourceJob, sourceGenerator, sourceIndex);
                 if (source == null)
                 {
-                    return Results.NotFound(new { error = "The selected source image is no longer available." });
+                    return RejectVideoSubmit(404, "source_image_missing", "The selected source image is no longer available.");
                 }
                 var (sourceBytes, sourceContentType) = source.Value;
                 if (!sourceContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
                 {
-                    return Results.BadRequest(new { error = "The selected source result is not an image." });
+                    return RejectVideoSubmit(400, "source_not_image", "The selected source result is not an image.");
                 }
 
                 string videoMode;
@@ -1618,7 +1648,7 @@ namespace MultiImageClient
                 }
                 catch (ArgumentException ex)
                 {
-                    return Results.BadRequest(new { error = ex.Message });
+                    return RejectVideoSubmit(400, "invalid_video_mode", ex.Message);
                 }
 
                 var durationSeconds = 15;
@@ -1628,22 +1658,23 @@ namespace MultiImageClient
                 }
                 if (durationSeconds < 1 || durationSeconds > 15)
                 {
-                    return Results.BadRequest(new { error = "Video duration must be between 1 and 15 seconds." });
+                    return RejectVideoSubmit(400, "invalid_video_duration", "Video duration must be between 1 and 15 seconds.");
                 }
 
                 var resolution = (form["resolution"].ToString() ?? "480p").Trim().ToLowerInvariant();
                 if (resolution is not ("480p" or "720p"))
                 {
-                    return Results.BadRequest(new { error = "Video resolution must be 480p or 720p." });
+                    return RejectVideoSubmit(400, "invalid_video_resolution", "Video resolution must be 480p or 720p.");
                 }
 
                 var aspectRatio = (form["aspectRatio"].ToString() ?? "source").Trim().ToLowerInvariant();
+                logShape = aspectRatio;
                 if (aspectRatio is not ("source" or "1:1" or "3:2" or "2:3" or "16:9" or "9:16"))
                 {
-                    return Results.BadRequest(new
-                    {
-                        error = "Video aspect ratio must be source, 1:1, 3:2, 2:3, 16:9, or 9:16.",
-                    });
+                    return RejectVideoSubmit(
+                        400,
+                        "invalid_video_aspect",
+                        "Video aspect ratio must be source, 1:1, 3:2, 2:3, 16:9, or 9:16.");
                 }
 
                 var prompt = UiJobRunner.PromptFromFormField(form["prompt"].ToString());
@@ -1657,14 +1688,15 @@ namespace MultiImageClient
                 }
                 catch (InvalidDataException ex)
                 {
-                    return Results.BadRequest(new { error = ex.Message });
+                    return RejectVideoSubmit(400, "invalid_input_image", ex.Message);
                 }
                 if (!runner.TryAcquireJobAdmission(out var admission))
                 {
                     DeleteRejectedJobInputs(new[] { inputImagePath });
-                    return Results.Json(
-                        new { error = $"The UI queue is full ({runner.MaxPendingJobs} pending jobs). Try again after a job finishes." },
-                        statusCode: 503);
+                    return RejectVideoSubmit(
+                        503,
+                        "queue_full",
+                        $"The UI queue is full ({runner.MaxPendingJobs} pending jobs). Try again after a job finishes.");
                 }
                 try
                 {

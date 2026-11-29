@@ -6707,13 +6707,25 @@ el("video-form").addEventListener("submit", async (e) => {
 
   submitButton.disabled = true;
   error.textContent = "";
+  const videoAspect = el("video-aspect").value;
   try {
     const resp = await fetch(apiUrl("api/video-jobs"), { method: "POST", body: form });
-    const body = await resp.json();
-    if (!resp.ok) {
-      error.textContent = body.error || `HTTP ${resp.status}`;
+    if (resp.status === 401) { location.reload(); return; }
+    const parsed = await readApiResponse(resp);
+    if (!parsed.ok) {
+      trackSubmitError({
+        stage: "video",
+        status: parsed.status,
+        reason: parsed.code || "http_error",
+        json: parsed.json,
+        hasImage: true,
+        shape: videoAspect || "source",
+        genCount: 1,
+      });
+      error.textContent = parsed.error || `HTTP ${parsed.status}`;
       return;
     }
+    const body = parsed.data;
     videoDialog.close();
     ownedJobIds.add(body.id);
     addJobCard(
@@ -6730,7 +6742,17 @@ el("video-form").addEventListener("submit", async (e) => {
         canHide: authInfo.localVisibilityManagement === true || !!authInfo.user,
       });
   } catch (err) {
-    error.textContent = String(err);
+    trackSubmitError({
+      stage: "video",
+      status: 0,
+      reason: "network_error",
+      json: false,
+      hasImage: true,
+      shape: videoAspect || "source",
+      genCount: 1,
+    });
+    const detailText = err instanceof Error && err.message ? err.message : String(err);
+    error.textContent = `Could not reach the server: ${detailText}`;
   } finally {
     submitButton.disabled = false;
   }
