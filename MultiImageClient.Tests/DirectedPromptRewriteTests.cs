@@ -201,6 +201,19 @@ public sealed class DirectedPromptRewriteTests
             standardExchange.Id, standardExchange.ResultPrompt, "batch1234567", 5, 4, _ => standardExchange));
         Assert.Throws<InvalidDataException>(() => DirectedPromptRewrite.ResolveJobRewrite(
             standardExchange.Id, standardExchange.ResultPrompt, "", 1, 2, _ => standardExchange));
+
+        // 5+ writers up to MaxRewriteGroupWriters (32) succeed; 33 fails closed.
+        var manyGroup = DirectedPromptRewrite.ResolveJobRewrite(
+            standardExchange.Id, standardExchange.ResultPrompt, "batch1234567", 5, 6, _ => standardExchange);
+        Assert.Equal(5, manyGroup.GroupIndex);
+        Assert.Equal(6, manyGroup.GroupCount);
+        DirectedPromptRewrite.ValidateJobRewrite(manyGroup with
+        {
+            GroupIndex = 32,
+            GroupCount = DirectedPromptRewrite.MaxRewriteGroupWriters,
+        });
+        Assert.Throws<InvalidDataException>(() => DirectedPromptRewrite.ResolveJobRewrite(
+            standardExchange.Id, standardExchange.ResultPrompt, "batch1234567", 33, 33, _ => standardExchange));
     }
 
     [Fact]

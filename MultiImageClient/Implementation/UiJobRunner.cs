@@ -2927,6 +2927,7 @@ namespace MultiImageClient
             // job store + event after EVERY input succeeded (all-or-nothing;
             // the durable files themselves stay on disk either way).
             var rendered = new List<(string Path, string Size)>();
+            var layoutsPayload = new List<object>();
             string? error = null;
             string label = key;
             var perCallCost = 0m;
@@ -2996,6 +2997,21 @@ namespace MultiImageClient
                         Raster.SavePng(map, mapPath);
                         rendered.Add((mapPath, $"{map.Width}x{map.Height}"));
                     }
+                    layoutsPayload.Add(new
+                    {
+                        inputIndex = i,
+                        summary,
+                        sourceWidth = info.Width,
+                        sourceHeight = info.Height,
+                        regions = regions.Select(r => new
+                        {
+                            label = r.Label,
+                            ymin = r.YMin,
+                            xmin = r.XMin,
+                            ymax = r.YMax,
+                            xmax = r.XMax,
+                        }).ToArray(),
+                    });
                 }
             }
             catch (Exception ex)
@@ -3003,6 +3019,7 @@ namespace MultiImageClient
                 Logger.Log($"[ui #{job.Id}]   <- EXCEPTION from {key}: {ex.Message}");
                 error = ex.Message;
                 rendered.Clear();
+                layoutsPayload.Clear();
             }
 
             var ok = error == null && rendered.Count == job.InputImageCount && rendered.Count > 0;
@@ -3060,6 +3077,7 @@ namespace MultiImageClient
                 mediaType = ok ? "image/png" : "",
                 label,
                 size = ok ? rendered[0].Size : null,
+                layouts = ok ? layoutsPayload : null,
                 // The exact wire prompt (contract + optional user context),
                 // recorded on the persisted event like describe's.
                 sentPrompt,

@@ -7,11 +7,11 @@
      the Referer header of outbound links (error-hint links, new tabs). -->
 <meta name="referrer" content="no-referrer">
 <script src="environment.js"></script>
-<script src="personal-config.js?v=20261201-describe-viz"></script>
+<script src="personal-config.js?v=20261201-describe-layout"></script>
 <script src="theme.js?v=20261128-dark-mode"></script>
 <title>MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="stylesheet" href="style.css?v=20261201-describe-viz">
+<link rel="stylesheet" href="style.css?v=20261201-describe-layout">
 <link rel="stylesheet" href="mcphee/mcphee.css?v=20261128-mcphee-3-14-0">
 </head>
 <body class="composer-page">
@@ -166,7 +166,7 @@
       <button id="config-import-apply" type="button">import config</button>
     </div>
     <p class="settings-note" id="config-transfer-note">
-      Includes creating-as name, generator chooser, dark mode and display/activity settings, prompt tools, Stage-1 describe/split/rewrite instruction presets, describe endpoints, and auto-render, prompt assistant models, spelling dictionary/settings, inspiration library, viewer behavior, and media preferences. Excludes logins, cookies, jobs, favorites, characters, and view history.
+      Includes creating-as name, generator chooser, dark mode and display/activity settings, prompt tools, Stage-1 describe/split/rewrite instruction presets, describe endpoints, describe visualizers, layout-map toggle, and auto-render, prompt assistant models, spelling dictionary/settings, inspiration library, viewer behavior, and media preferences. Excludes logins, cookies, jobs, favorites, characters, and view history.
     </p>
   </section>
 </div>
@@ -521,6 +521,14 @@
         </div>
         <div id="stage1-actions">
           <button id="stage1-run" type="button" class="primary">Split with Gemini 4 Neon</button>
+          <label id="stage1-describe-layout-label" for="stage1-describe-layout-toggle" hidden
+            title="Also run Gemini 3.8 Flash layout map so you can attach a clean spatial sketch to sketch-capable visualizers">
+            <input id="stage1-describe-layout-toggle" type="checkbox">
+            <span>also use layout map (Gemini 3.8 Flash)</span>
+          </label>
+          <button id="stage1-describe-sketch-btn" type="button" hidden
+            title="Draw a custom 8-color layout sketch to send alongside the descriptions to sketch-capable visualizers">Sketch layout</button>
+          <span id="stage1-describe-sketch-pill" hidden></span>
           <label id="stage1-auto-render-label" for="stage1-auto-render"
             title="Skip waiting for the review step: automatically send each finished rewrite or split directly to the selected image models below">
             <input id="stage1-auto-render" type="checkbox">
@@ -1083,7 +1091,7 @@
 <script src="mcphee/mcphee.js?v=20261128-mcphee-3-14-0"></script>
 <script src="prompt-rewrites.js?v=20261126-pipeline-characters"></script>
 <script src="generator-toggle.js?v=20260910"></script>
-<script src="generator-chooser.js?v=20261119-arch"></script>
+<script src="generator-chooser.js?v=20261201-describe-layout"></script>
     <div id="global-append-control" hidden>
       <label for="global-append-text">Append to all endpoints</label>
       <textarea id="global-append-text" rows="2" maxlength="16000"
@@ -1119,10 +1127,10 @@
 <script src="prompt-characters.js?v=20261128-characters-gallery"></script>
 <script src="build-badge.js?v=20261126-build-telemetry"></script>
 <script src="telemetry.js?v=20261126-build-telemetry"></script>
-<script src="app.js?v=20261201-describe-viz"></script>
+<script src="app.js?v=20261201-describe-layout"></script>
 <script src="activity-center.js?v=20261119-pipeline"></script>
-<script src="sketch-composer.js?v=20261119-pipeline"></script>
-<script src="image-viewer.js?v=20261201-describe-viz"></script>
-<script src="prompt-pipeline.js?v=20261201-describe-viz"></script>
+<script src="sketch-composer.js?v=20261201-describe-layout"></script>
+<script src="image-viewer.js?v=20261201-describe-layout"></script>
+<script src="prompt-pipeline.js?v=20261201-describe-layout"></script>
 </body>
 </html>

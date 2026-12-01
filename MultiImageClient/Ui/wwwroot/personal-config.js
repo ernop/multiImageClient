@@ -9,7 +9,7 @@
   }
 })(typeof globalThis === "object" ? globalThis : this, function createPersonalConfigurationSchema() {
   const Format = "MultiImageClient personalized configuration";
-  const Version = 11;
+  const Version = 12;
   // Owner decision 2026-10-10: version 4 adds Ideogram 4.5 once to each saved
   // default list. The version records that the addition happened, so a later
   // removal stays removed. See docs/ideogram-45-support.md.
@@ -47,6 +47,9 @@
   // Version 11 (2026-12-01) adds promptTools.describeInstruction (string,
   // "" = server default), promptTools.describePresets (array of { name, text }),
   // and promptTools.describeModels (array of describe-* keys, [] = default).
+  // Version 12 (2026-12-01) adds promptTools.describeVisualizers (array of
+  // image generator keys, default ["gpt26-flare"]) and
+  // promptTools.describeUseLayoutMap (boolean, default false).
   const PromptAssistantModelSlots = Object.freeze([
     "advice",
     "fleshOutPrimary",
@@ -154,6 +157,7 @@
     if (parsed.version === 8) parsed = migrateVersion8(parsed);
     if (parsed.version === 9) parsed = migrateVersion9(parsed);
     if (parsed.version === 10) parsed = migrateVersion10(parsed);
+    if (parsed.version === 11) parsed = migrateVersion11(parsed);
     if (parsed.version !== Version) {
       throw new Error(
         `stored personal configuration version ${String(parsed.version)} is unsupported; expected ${Version}`);
@@ -350,6 +354,24 @@
     };
   }
 
+  function migrateVersion11(raw) {
+    if (raw?.format !== Format || raw?.version !== 11 ||
+        !raw.promptTools || typeof raw.promptTools !== "object" || Array.isArray(raw.promptTools) ||
+        Object.hasOwn(raw.promptTools, "describeVisualizers") ||
+        Object.hasOwn(raw.promptTools, "describeUseLayoutMap")) {
+      throw new Error("invalid version 11 prompt tools");
+    }
+    return {
+      ...raw,
+      version: 12,
+      promptTools: {
+        ...raw.promptTools,
+        describeVisualizers: ["gpt26-flare"],
+        describeUseLayoutMap: false,
+      },
+    };
+  }
+
   function buildInitialDocument(storage) {
     const json = (key, initial) => {
       const raw = storage.getItem(key);
@@ -396,6 +418,8 @@
         describeInstruction: "",
         describePresets: [],
         describeModels: [],
+        describeVisualizers: ["gpt26-flare"],
+        describeUseLayoutMap: false,
       },
       spelling: {
         enabled: storage.getItem("mic_mcphee_enabled") !== "false",
@@ -473,6 +497,7 @@
     migrateVersion8,
     migrateVersion9,
     migrateVersion10,
+    migrateVersion11,
     addVersion4DefaultKey,
     upgradeVersion10DefaultKeys,
     browserFields,

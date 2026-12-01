@@ -1117,6 +1117,22 @@ namespace MultiImageClient
                         "missing_required_image",
                         $"These targets require an attached image: {string.Join(", ", analysisKeys)}. Attach an image or deselect them.");
                 }
+                var describeJobId = form["describeJobId"].ToString().Trim();
+                var rawDescribeLayoutMode = form["describeLayoutMode"].ToString();
+                string describeLayoutMode;
+                try
+                {
+                    describeLayoutMode = UiDescribeViz.NormalizeAndValidateLayoutMode(rawDescribeLayoutMode);
+                }
+                catch (InvalidDataException ex)
+                {
+                    return RejectJobSubmit(400, "invalid_describe_viz", ex.Message);
+                }
+                if (describeJobId.Length == 0 && describeLayoutMode.Length > 0)
+                {
+                    return RejectJobSubmit(400, "invalid_describe_viz", "Describe visualization fields require describeJobId.");
+                }
+
                 Dictionary<string, UiCondensedPrompt> condensedPrompts;
                 try
                 {
@@ -1136,7 +1152,8 @@ namespace MultiImageClient
                         genKeys,
                         prompt,
                         generatorExtraTexts,
-                        imageAttached: uploadFiles.Count > 0,
+                        imageAttached: uploadFiles.Count > 0
+                            || string.Equals(describeLayoutMode, UiDescribeViz.LayoutModeGemini, StringComparison.Ordinal),
                         exchangeId => community
                             .ReadClaudePromptExchanges(exchangeIdentity, 1, exchangeId: exchangeId)
                             .SingleOrDefault());
@@ -1314,15 +1331,15 @@ namespace MultiImageClient
                 }
 
                 // Optional verified Describe -> Visualize provenance linking this
-                // text-only job back to a source describe job, input image, and
-                // describer endpoint.
-                var describeJobId = form["describeJobId"].ToString().Trim();
+                // visualization job back to a source describe job, input image,
+                // describer endpoint, and optional layout map / custom sketch.
                 var describeGenerator = form["describeGenerator"].ToString().Trim();
                 var rawDescribeInputIndex = form["describeInputIndex"].ToString().Trim();
                 var describeGroupId = form["describeGroupId"].ToString().Trim();
                 var rawDescribeGroupIndex = form["describeGroupIndex"].ToString().Trim();
                 var rawDescribeGroupCount = form["describeGroupCount"].ToString().Trim();
                 UiJobDescribeViz? jobDescribeViz = null;
+                byte[]? generatedLayoutSketchBytes = null;
                 if (describeJobId.Length == 0
                     && (describeGenerator.Length > 0
                         || rawDescribeInputIndex.Length > 0
@@ -1334,6 +1351,19 @@ namespace MultiImageClient
                 }
                 if (describeJobId.Length > 0)
                 {
+                    var usesLayout = describeLayoutMode.Length > 0;
+                    if (usesLayout)
+                    {
+                        var nonSketch = genKeys.Where(k => !UiJobRunner.IsSketchCapable(k)).ToList();
+                        if (nonSketch.Count > 0)
+                        {
+                            return RejectJobSubmit(
+                                400,
+                                "sketch_unsupported",
+                                $"These selected endpoints cannot accept a layout map / sketch: {string.Join(", ", nonSketch)}. Pick sketch-capable endpoints or turn off the layout map.",
+                                incompatibleGenerators: nonSketch);
+                        }
+                    }
                     try
                     {
                         if (splitExchangeId.Length > 0 || rewriteExchangeId.Length > 0)
@@ -1344,9 +1374,16 @@ namespace MultiImageClient
                         {
                             throw new InvalidDataException("A describe visualization job must use image generators, not describe endpoints.");
                         }
-                        if (uploadFiles.Count > 0)
+                        if (describeLayoutMode == UiDescribeViz.LayoutModeCustomSketch)
                         {
-                            throw new InvalidDataException("A describe visualization job runs from the description text without attached input images.");
+                            if (uploadFiles.Count != 1 || sketchComposer == null)
+                            {
+                                throw new InvalidDataException("Custom sketch visualization requires exactly one sketch PNG and recorded sketch composer metadata.");
+                            }
+                        }
+                        else if (uploadFiles.Count > 0 || sketchComposer != null)
+                        {
+                            throw new InvalidDataException("This describe visualization runs without uploaded input images.");
                         }
                         if (describeGenerator.Length == 0)
                         {
@@ -1380,6 +1417,32 @@ namespace MultiImageClient
                         {
                             throw new InvalidDataException("The referenced describe job or source image is unavailable.");
                         }
+                        if (describeLayoutMode == UiDescribeViz.LayoutModeGemini)
+                        {
+                            var layoutInfo = UiDescribeViz.ReadLayoutMap(sourceJob, describeInputIndex);
+                            if (layoutInfo == null || !layoutInfo.Ok || layoutInfo.Regions.Count == 0)
+                            {
+                                throw new InvalidDataException(layoutInfo?.Error ?? $"Source job {sourceJob.Id} has no Gemini 3.8 layout map for input {describeInputIndex}.");
+                            }
+                            if (!prompt.Contains("Composition sketch legend:", StringComparison.Ordinal))
+                            {
+                                prompt = $"{prompt.TrimEnd()}\n\n{layoutInfo.SketchLegend}";
+                            }
+                            sketchComposer = UiLayoutMapRenderer.BuildSketchComposerState(
+                                layoutInfo.SourceWidth,
+                                layoutInfo.SourceHeight,
+                                layoutInfo.Regions,
+                                inputIndex: 0);
+                            var abortToken = request.HttpContext.RequestAborted;
+                            generatedLayoutSketchBytes = await PixelWorkGate.RunAsync(() => Task.Run(() =>
+                            {
+                                using var bmp = UiLayoutMapRenderer.RenderCleanSketchMap(
+                                    layoutInfo.SourceWidth,
+                                    layoutInfo.SourceHeight,
+                                    layoutInfo.Regions);
+                                return Raster.EncodePng(bmp);
+                            }, abortToken));
+                        }
                         jobDescribeViz = UiDescribeViz.ResolveJobDescribeViz(
                             sourceJob,
                             describeGenerator,
@@ -1387,7 +1450,8 @@ namespace MultiImageClient
                             prompt,
                             describeGroupId,
                             describeGroupIndex,
-                            describeGroupCount);
+                            describeGroupCount,
+                            describeLayoutMode);
                         if (jobDescribeViz.GroupId.Length > 0)
                         {
                             foreach (var existing in jobs.ListByDescribeVizGroup(jobDescribeViz.GroupId))
@@ -1415,7 +1479,7 @@ namespace MultiImageClient
                 var inputImageWidth = 0;
                 var inputImageHeight = 0;
                 var savedInputs = new List<(byte[] Bytes, string ContentType, string Path)>();
-                if (uploadFiles.Count > 0)
+                if (uploadFiles.Count > 0 || generatedLayoutSketchBytes != null)
                 {
                     // Text-to-image-only targets are deliberately allowed on
                     // image jobs: they run from the prompt alone (user-specified
@@ -1440,16 +1504,29 @@ namespace MultiImageClient
                     }
                     try
                     {
-                        for (var i = 0; i < uploadFiles.Count; i++)
+                        if (generatedLayoutSketchBytes != null)
                         {
                             var (path, bytes, contentType, width, height)
-                                = await SaveInputImageAsync(uploadFiles[i], settings, $"input{i}");
+                                = await SaveConformedInputImageAsync(generatedLayoutSketchBytes, "layout_sketch", settings);
                             inputPaths.Add(path);
                             savedInputs.Add((bytes, contentType, path));
-                            if (i == 0)
+                            inputImageWidth = width;
+                            inputImageHeight = height;
+                            logInputCount = 1;
+                        }
+                        else
+                        {
+                            for (var i = 0; i < uploadFiles.Count; i++)
                             {
-                                inputImageWidth = width;
-                                inputImageHeight = height;
+                                var (path, bytes, contentType, width, height)
+                                    = await SaveInputImageAsync(uploadFiles[i], settings, $"input{i}");
+                                inputPaths.Add(path);
+                                savedInputs.Add((bytes, contentType, path));
+                                if (i == 0)
+                                {
+                                    inputImageWidth = width;
+                                    inputImageHeight = height;
+                                }
                             }
                         }
                     }
@@ -1988,7 +2065,30 @@ namespace MultiImageClient
                     return Results.NotFound();
                 }
                 var items = UiDescribeViz.ReadDescribeResults(job);
-                if (items.Count == 0)
+                var layoutMaps = Enumerable.Range(0, job.InputImageCount)
+                    .Select(i => UiDescribeViz.ReadLayoutMap(job, i))
+                    .Where(m => m != null)
+                    .Select(m => new
+                    {
+                        inputIndex = m!.InputIndex,
+                        ok = m.Ok,
+                        error = m.Error,
+                        summary = m.Summary,
+                        sourceWidth = m.SourceWidth,
+                        sourceHeight = m.SourceHeight,
+                        sketchLegend = m.SketchLegend,
+                        sketchUrl = m.Ok ? $"api/jobs/{job.Id}/layout-map-sketch/{m.InputIndex}" : "",
+                        regions = m.Regions.Select(r => new
+                        {
+                            label = r.Label,
+                            ymin = r.YMin,
+                            xmin = r.XMin,
+                            ymax = r.YMax,
+                            xmax = r.XMax,
+                        }),
+                    })
+                    .ToList();
+                if (items.Count == 0 && layoutMaps.Count == 0)
                 {
                     return Results.NotFound();
                 }
@@ -2011,7 +2111,50 @@ namespace MultiImageClient
                             comments = t.Comments,
                         }),
                     }),
+                    layoutMaps,
                 });
+            });
+
+            app.MapGet("/api/jobs/{id}/layout-map-sketch/{inputIndex:int}", async (string id, int inputIndex, HttpContext ctx) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                IResult RejectLayoutSketch(int statusCode, string code, string error)
+                {
+                    Logger.Log(
+                        $"[ui layout-map-sketch] rejected status={statusCode} code={code} job={id} input={inputIndex} reason={SanitizeSingleLineLogField(error, 160)}");
+                    return Results.Json(new { error, code }, statusCode: statusCode);
+                }
+
+                var job = jobs.Get(id);
+                if (inputIndex < 0
+                    || job == null
+                    || visibility.IsPromptHidden(id)
+                    || inputIndex >= job.InputImageCount
+                    || visibility.IsImageHidden(id, "input", inputIndex))
+                {
+                    return RejectLayoutSketch(404, "layout_map_unavailable", "The selected job or input image is not available.");
+                }
+                var layoutInfo = UiDescribeViz.ReadLayoutMap(job, inputIndex);
+                if (layoutInfo == null)
+                {
+                    return RejectLayoutSketch(404, "layout_map_unavailable", "This job did not request a Gemini 3.8 layout map.");
+                }
+                if (!layoutInfo.Ok || layoutInfo.Regions.Count == 0)
+                {
+                    return job.IsDone
+                        ? RejectLayoutSketch(404, "layout_map_unavailable", layoutInfo.Error)
+                        : RejectLayoutSketch(409, "layout_map_pending", layoutInfo.Error);
+                }
+                var abortToken = ctx.RequestAborted;
+                var bytes = await PixelWorkGate.RunAsync(() => Task.Run(() =>
+                {
+                    using var bmp = UiLayoutMapRenderer.RenderCleanSketchMap(
+                        layoutInfo.SourceWidth,
+                        layoutInfo.SourceHeight,
+                        layoutInfo.Regions);
+                    return Raster.EncodePng(bmp);
+                }, abortToken));
+                return Results.File(bytes, "image/png");
             });
 
             app.MapGet("/api/split-groups/{groupId}/contact-sheet", async (

@@ -267,6 +267,16 @@ function imageViewerInputUrl(jobId) {
   return apiUrl(`api/jobs/${encodeURIComponent(jobId)}/images/input/0`);
 }
 
+function imageViewerCompareUrlForPrompt(prompt) {
+  if (!prompt) return "";
+  const dv = prompt.describeViz;
+  if (dv && dv.sourceJobId) {
+    const idx = Number(dv.sourceInputIndex) || 0;
+    return apiUrl(`api/jobs/${encodeURIComponent(dv.sourceJobId)}/images/input/${idx}`);
+  }
+  return prompt.hasInput ? imageViewerInputUrl(prompt.jobId) : "";
+}
+
 function findImageViewerInputThumbEl(jobId) {
   for (const card of document.querySelectorAll("#jobs .job, #archive .job")) {
     const cardJobId = card.dataset.jobId || card.id.substring("job-".length);
@@ -395,8 +405,8 @@ function prepareImageViewerWindow(prompts, current) {
     const item = allItems[index];
     want(item.url);
     if (!imageViewerCompareInput) return;
-    const prompt = promptByJobId.get(item.jobId);
-    if (prompt && prompt.hasInput) want(imageViewerInputUrl(item.jobId));
+    const compareUrl = imageViewerCompareUrlForPrompt(promptByJobId.get(item.jobId));
+    if (compareUrl) want(compareUrl);
   };
 
   const considerPromptFirst = (promptIndex) => {
@@ -404,21 +414,22 @@ function prepareImageViewerWindow(prompts, current) {
     const item = prompts[promptIndex].items[0];
     if (!item) return;
     want(item.url);
-    if (imageViewerCompareInput && prompts[promptIndex].hasInput) {
-      want(imageViewerInputUrl(item.jobId));
-    }
+    if (!imageViewerCompareInput) return;
+    const compareUrl = imageViewerCompareUrlForPrompt(prompts[promptIndex]);
+    if (compareUrl) want(compareUrl);
   };
 
   want(current.item.url);
-  if (imageViewerCompareInput && current.prompt.hasInput) {
-    want(imageViewerInputUrl(current.item.jobId));
+  const currentCompareUrl = imageViewerCompareUrlForPrompt(current.prompt);
+  if (imageViewerCompareInput && currentCompareUrl) {
+    want(currentCompareUrl);
   }
   const immediateUrls = new Set(schedule.map((candidate) => candidate.url));
-  if (!imageViewerCompareInput && current.prompt.hasInput) {
-    // Warm the exact current input after the visible output is ready. Keeping
-    // it in this bounded window prevents `c` off/on from revoking and then
+  if (!imageViewerCompareInput && currentCompareUrl) {
+    // Warm the exact current comparison image after the visible output is ready.
+    // Keeping it in this bounded window prevents `c` off/on from revoking and
     // repeatedly downloading the same full-resolution source.
-    want(imageViewerInputUrl(current.item.jobId));
+    want(currentCompareUrl);
   }
 
   // Two bounded jobs share this plan. Job 1: one-image steps (±10). Job 2:
@@ -628,30 +639,36 @@ function applyCompareOrientationFromStageBox() {
 function applyImageViewerCompare(current) {
   // Describe items already show the input image as the stage; comparing it
   // with itself is meaningless, so the mode stays armed but paints nothing.
-  const active = !!current && imageViewerCompareInput && current.prompt.hasInput
+  const dv = current?.prompt?.describeViz || null;
+  const compareUrl = imageViewerCompareUrlForPrompt(current?.prompt);
+  const active = !!current && imageViewerCompareInput && !!compareUrl
     && current.item.kind !== "text";
   imageViewerStage.classList.toggle("compare", active);
   imageViewerInputImage.hidden = !active;
   imageViewerInputLabel.hidden = !active;
   imageViewerOutputLabel.hidden = !active;
   if (!active) {
+    imageViewerInputLabel.textContent = "input";
+    imageViewerOutputLabel.textContent = "output";
     imageViewerStage.classList.remove("stacked");
     imageViewerInputImage.removeAttribute("src");
     return;
   }
+  imageViewerInputLabel.textContent = dv?.sourceJobId ? "original image" : "input";
+  imageViewerOutputLabel.textContent = dv?.sourceJobId ? "visualized output" : "output";
   // fitImageViewerWindow owns the orientation while it controls the window
   // size; a user-pinned window never refits, so orient from its box here.
   if (imageViewerWindow.dataset.userSized) applyCompareOrientationFromStageBox();
-  const inputUrl = imageViewerInputUrl(current.item.jobId);
-  const cached = imageViewerCache.get(inputUrl);
+  const cached = imageViewerCache.get(compareUrl);
   if (cached?.ready) {
     if (imageViewerInputImage.getAttribute("src") !== cached.blobUrl) {
       imageViewerInputImage.src = cached.blobUrl;
     }
     return;
   }
-  const thumb = findImageViewerInputThumbEl(current.item.jobId);
-  const thumbUrl = viewerPreviewThumbUrl(thumb);
+  const thumbUrl = dv?.sourceJobId
+    ? `${compareUrl}?thumb=1`
+    : viewerPreviewThumbUrl(findImageViewerInputThumbEl(current.item.jobId));
   if (thumbUrl) {
     if (imageViewerInputImage.getAttribute("src") !== thumbUrl) {
       imageViewerInputImage.src = thumbUrl;
@@ -796,49 +813,81 @@ function renderImageViewerDescribeViz(current) {
   const describerLabel = dv.edited ? `${describerName} (edited)` : describerName;
   const endpointLabel = current?.item?.generator ? genLabel(current.item.generator) : "Visualizer";
 
-  const flow = document.createElement("div");
-  flow.className = "viewer-describe-viz-flow";
-  const f1 = document.createElement("span");
-  f1.className = "rewrite-flow-step";
-  f1.textContent = "1. Source image";
-  const a1 = document.createElement("span");
-  a1.className = "rewrite-flow-arrow";
-  a1.textContent = "⇒";
-  const f2 = document.createElement("span");
-  f2.className = "rewrite-flow-step rewrite-flow-writer";
-  f2.textContent = `2. Described by ${describerLabel}`;
-  const a2 = document.createElement("span");
-  a2.className = "rewrite-flow-arrow";
-  a2.textContent = "⇒";
-  const f3 = document.createElement("span");
-  f3.className = "rewrite-flow-step";
-  f3.textContent = `3. Visualized by ${endpointLabel}`;
-  flow.append(f1, a1, f2, a2, f3);
-
   const sourceWrap = document.createElement("div");
   sourceWrap.className = "viewer-describe-viz-source";
   const srcIdx = Number(dv.sourceInputIndex) || 0;
   const srcUrl = apiUrl(`api/jobs/${encodeURIComponent(dv.sourceJobId)}/images/input/${srcIdx}`);
-  const thumbLink = document.createElement("a");
-  thumbLink.className = "viewer-describe-viz-thumb-link";
-  thumbLink.href = srcUrl;
-  thumbLink.target = "_blank";
-  thumbLink.rel = "noopener";
-  thumbLink.title = "Open source input image";
+
+  const thumbBtn = document.createElement("button");
+  thumbBtn.type = "button";
+  thumbBtn.className = "viewer-describe-viz-thumb-btn";
+  thumbBtn.title = imageViewerCompareInput
+    ? "Hide full-size comparison (c)"
+    : "Compare original image side by side with visualized output (c)";
+  thumbBtn.setAttribute("aria-pressed", String(!!imageViewerCompareInput));
+  thumbBtn.addEventListener("click", () => toggleImageViewerCompare());
   const thumbImg = document.createElement("img");
   thumbImg.className = "viewer-describe-viz-thumb";
   thumbImg.src = `${srcUrl}?thumb=1`;
-  thumbImg.alt = "Source input image";
-  thumbLink.appendChild(thumbImg);
+  thumbImg.alt = "Original source image";
+  thumbBtn.appendChild(thumbImg);
 
   const sourceMeta = document.createElement("div");
   sourceMeta.className = "viewer-describe-viz-source-meta";
   const sourceHead = document.createElement("div");
   sourceHead.className = "viewer-describe-viz-source-head";
   const sourceLead = document.createElement("strong");
-  sourceLead.textContent = "1. Source image";
-  sourceHead.appendChild(sourceLead);
-  sourceMeta.appendChild(sourceHead);
+  sourceLead.textContent = "Original image";
+  const compareHint = document.createElement("span");
+  compareHint.className = "viewer-describe-viz-compare-hint";
+  compareHint.textContent = imageViewerCompareInput ? "comparing side by side (c)" : "press c to compare";
+  const openLink = document.createElement("a");
+  openLink.className = "viewer-describe-viz-open-link";
+  openLink.href = srcUrl;
+  openLink.target = "_blank";
+  openLink.rel = "noopener";
+  openLink.textContent = "open";
+  openLink.title = "Open original image in new tab";
+  sourceHead.append(sourceLead, compareHint, openLink);
+
+  const convertedLine = document.createElement("div");
+  convertedLine.className = "viewer-describe-viz-lineage";
+  const convLabel = document.createElement("span");
+  convLabel.textContent = "Converted by ";
+  const convStrong = document.createElement("strong");
+  convStrong.textContent = describerLabel;
+  convertedLine.append(convLabel, convStrong);
+
+  const vizLine = document.createElement("div");
+  vizLine.className = "viewer-describe-viz-lineage";
+  const vizLabel = document.createElement("span");
+  vizLabel.textContent = "Visualized by ";
+  const vizStrong = document.createElement("strong");
+  vizStrong.textContent = endpointLabel;
+  vizLine.append(vizLabel, vizStrong);
+
+  sourceMeta.append(sourceHead, convertedLine, vizLine);
+  if (dv.layoutMode && current?.prompt?.hasInput) {
+    const layoutRow = document.createElement("div");
+    layoutRow.className = "viewer-describe-viz-layout-row";
+    const layoutLink = document.createElement("a");
+    layoutLink.href = imageViewerInputUrl(current.item.jobId);
+    layoutLink.target = "_blank";
+    layoutLink.rel = "noopener";
+    layoutLink.title = "Open layout sketch sent to visualizer";
+    const layoutThumb = document.createElement("img");
+    layoutThumb.className = "viewer-describe-viz-layout-thumb";
+    layoutThumb.src = `${imageViewerInputUrl(current.item.jobId)}?thumb=1`;
+    layoutThumb.alt = "Layout sketch map";
+    layoutLink.appendChild(layoutThumb);
+    const layoutText = document.createElement("span");
+    layoutText.className = "describe-viz-layout-tag";
+    layoutText.textContent = dv.layoutMode === "custom-sketch"
+      ? "+ custom sketch map"
+      : "+ Gemini 3.8 layout map";
+    layoutRow.append(layoutLink, layoutText);
+    sourceMeta.appendChild(layoutRow);
+  }
   if (dv.instruction) {
     const instr = document.createElement("div");
     instr.className = "viewer-describe-viz-instruction";
@@ -847,13 +896,13 @@ function renderImageViewerDescribeViz(current) {
     instr.append(instrLead, document.createTextNode(dv.instruction));
     sourceMeta.appendChild(instr);
   }
-  sourceWrap.append(thumbLink, sourceMeta);
+  sourceWrap.append(thumbBtn, sourceMeta);
 
   const outLabel = document.createElement("div");
   outLabel.className = "viewer-describe-viz-output-label";
-  outLabel.textContent = `2. Description prompt (${describerLabel}):`;
+  outLabel.textContent = `Converted text (${describerLabel}):`;
 
-  imageViewerDescribeViz.append(flow, sourceWrap, outLabel);
+  imageViewerDescribeViz.append(sourceWrap, outLabel);
   imageViewerDescribeViz.hidden = false;
 }
 
@@ -1340,8 +1389,9 @@ async function renderImageViewer() {
     paintImageViewerChrome(latest);
     showImageViewerEntry(latest, entry); // applies compare state, then fits
     markImageViewed(latest.item);
-    if (imageViewerCompareInput && latest.prompt.hasInput) {
-      const inputEntry = imageViewerCache.get(imageViewerInputUrl(latest.item.jobId));
+    const decodeCompareUrl = imageViewerCompareUrlForPrompt(latest.prompt);
+    if (imageViewerCompareInput && decodeCompareUrl) {
+      const inputEntry = imageViewerCache.get(decodeCompareUrl);
       if (inputEntry && !inputEntry.ready) {
         inputEntry.promise.then(() => {
           if (version !== imageViewerRenderVersion || imageViewer.hidden) return;
@@ -2078,11 +2128,21 @@ function hoverPrefetchUrlsFor(link) {
   const urls = [link.href];
   // Describe anchors (resultKind "text") already point at the input image
   // itself; adding the input URL would fetch the same bytes twice.
-  if (imageViewerCompareInput &&
-      link.dataset.resultKind !== "text" &&
-      link.dataset.jobId &&
-      link.closest(".job")?.dataset.hasInputImage === "true") {
-    urls.push(imageViewerInputUrl(link.dataset.jobId));
+  if (imageViewerCompareInput && link.dataset.resultKind !== "text" && link.dataset.jobId) {
+    const card = link.closest(".job");
+    if (card?.dataset.describeViz) {
+      try {
+        const dv = JSON.parse(card.dataset.describeViz);
+        if (dv?.sourceJobId) {
+          const idx = Number(dv.sourceInputIndex) || 0;
+          urls.push(apiUrl(`api/jobs/${encodeURIComponent(dv.sourceJobId)}/images/input/${idx}`));
+          return urls;
+        }
+      } catch {}
+    }
+    if (card?.dataset.hasInputImage === "true") {
+      urls.push(imageViewerInputUrl(link.dataset.jobId));
+    }
   }
   return urls;
 }

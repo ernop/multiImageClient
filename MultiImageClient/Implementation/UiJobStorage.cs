@@ -1118,6 +1118,7 @@ namespace MultiImageClient
             public string GroupId { get; set; } = "";
             public int GroupIndex { get; set; }
             public int GroupCount { get; set; }
+            public string LayoutMode { get; set; } = "";
 
             public static UiPersistedJobDescribeViz From(UiJobDescribeViz info) => new()
             {
@@ -1130,6 +1131,7 @@ namespace MultiImageClient
                 GroupId = info.GroupId,
                 GroupIndex = info.GroupIndex,
                 GroupCount = info.GroupCount,
+                LayoutMode = info.LayoutMode,
             };
 
             public UiJobDescribeViz ToJobDescribeViz()
@@ -1142,7 +1144,8 @@ namespace MultiImageClient
                     Edited,
                     GroupId,
                     GroupIndex,
-                    GroupCount));
+                    GroupCount,
+                    LayoutMode));
         }
 
         private sealed class UiPersistedImage

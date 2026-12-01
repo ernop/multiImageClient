@@ -148,6 +148,7 @@ let sketchFillVisitGeneration = 0;
 let sketchAspect = "square";    // last applied canvas shape, for revert
 let sketchAttachedFile = null;  // exact File last attached, replaced on re-attach
 let sketchAttachedState = null; // metadata captured with those exact PNG bytes
+let sketchExternalCallback = null; // non-null while editing a Stage-1 describe layout sketch
 let sketchEditorNotice = "";
 let sketchSelection = null;     // { type, points, bounds } logical selection
 let sketchSelectionOp = null;   // null | move | duplicate | stretch | rotate
@@ -304,16 +305,16 @@ async function prepareRestoredSketch(blob, state) {
   return { bitmap, state };
 }
 
-function applyRestoredSketchEditor(nextItems, prepared) {
+function loadPreparedSketchOntoEditor(prepared, attachFile = null) {
   const { bitmap, state } = prepared;
   try {
-    const item = nextItems[state.inputIndex];
-    if (!item || item.file.type !== "image/png") {
-      throw new Error("recorded sketch attachment is missing or is not PNG");
-    }
-    sketchAspect = state.aspect;
+    const aspect = Object.hasOwn(SketchCanvasSizes, state.aspect)
+      ? state.aspect
+      : sketchNearestPublishedAspect(bitmap.width, bitmap.height);
+    sketchAspect = aspect;
     sketchAspectSelect.value = sketchAspect;
     resizeSketchCanvasToSize(bitmap.width, bitmap.height);
+    syncSketchAspectSelectToCanvas();
     sketchCtx.clearRect(0, 0, bitmap.width, bitmap.height);
     sketchCtx.drawImage(bitmap, 0, 0);
     const restoredPixels = sketchCtx.getImageData(0, 0, bitmap.width, bitmap.height);
@@ -330,15 +331,34 @@ function applyRestoredSketchEditor(nextItems, prepared) {
     clearSketchSelection();
     renderSketchActions();
     renderSketchActionList();
-    setSketchWorkingPalette(state.palette, { meanings: state.meanings });
-    sketchAttachedFile = item.file;
-    sketchAttachedState = currentSketchAttachedState();
+    setSketchWorkingPalette(
+      Array.isArray(state.palette) && state.palette.length === SketchPalette.length
+        ? state.palette
+        : SketchPalette,
+      { meanings: Array.isArray(state.meanings) ? state.meanings : SketchPalette.map(() => "") });
+    if (attachFile) {
+      sketchAttachedFile = attachFile;
+      sketchAttachedState = currentSketchAttachedState();
+    } else if (attachFile === null) {
+      sketchAttachedFile = null;
+      sketchAttachedState = null;
+    }
     sketchEditorNotice = "";
     setSketchColor(0);
     setSketchTool("brush");
   } finally {
     bitmap.close();
   }
+}
+
+function applyRestoredSketchEditor(nextItems, prepared) {
+  const { state } = prepared;
+  const item = nextItems[state.inputIndex];
+  if (!item || item.file.type !== "image/png") {
+    prepared.bitmap.close();
+    throw new Error("recorded sketch attachment is missing or is not PNG");
+  }
+  loadPreparedSketchOntoEditor(prepared, item.file);
 }
 
 function promptHasSketchLegend(value) {
@@ -3535,6 +3555,14 @@ async function attachSketch() {
   const file = new File([blob], "sketch.png", { type: "image/png" });
   const attachedState = currentSketchAttachedState();
   const legendParagraph = buildSketchLegendParagraph(used);
+  if (sketchExternalCallback) {
+    const callback = sketchExternalCallback;
+    sketchExternalCallback = null;
+    sketchEditorNotice = "";
+    sketchDialog.close();
+    callback({ file, state: attachedState, legendParagraph });
+    return;
+  }
   // A revised sketch replaces the previously attached one, located by exact
   // object identity — never by position or by guessing among attachments.
   if (sketchAttachedFile) {
@@ -3646,7 +3674,7 @@ function layoutSketchDialog() {
   applySketchDialogBox(sketchDialogBox);
 }
 
-el("sketch-open").addEventListener("click", () => {
+function showSketchDialog() {
   sketchOverlay.width = sketchCanvas.width;
   sketchOverlay.height = sketchCanvas.height;
   invalidateSketchCanvasRect();
@@ -3656,6 +3684,44 @@ el("sketch-open").addEventListener("click", () => {
   layoutSketchDialog();
   sketchDialog.showModal();
   fitSketchCanvasDisplay();
+}
+
+window.openSketchEditorForCallback = async function ({
+  blob = null,
+  state = null,
+  width = 0,
+  height = 0,
+  notice = "",
+  onAttach = null,
+} = {}) {
+  sketchExternalCallback = null;
+  if (blob && state) {
+    const normalized = {
+      aspect: typeof state.aspect === "string" && Object.hasOwn(SketchCanvasSizes, state.aspect)
+        ? state.aspect
+        : "square",
+      palette: Array.isArray(state.palette) ? state.palette : SketchPalette,
+      meanings: Array.isArray(state.meanings) ? state.meanings : SketchPalette.map(() => ""),
+    };
+    const prepared = await prepareRestoredSketch(blob, normalized);
+    loadPreparedSketchOntoEditor(prepared, undefined);
+    sketchEditorNotice = notice || "";
+  } else {
+    resetSketchEditor(notice || "");
+    if (width > 0 && height > 0) {
+      sketchAspect = sketchNearestPublishedAspect(width, height);
+      sketchAspectSelect.value = sketchAspect;
+      resizeSketchCanvasToSize(...SketchCanvasSizes[sketchAspect]);
+      syncSketchAspectSelectToCanvas();
+    }
+  }
+  sketchExternalCallback = typeof onAttach === "function" ? onAttach : null;
+  showSketchDialog();
+};
+
+el("sketch-open").addEventListener("click", () => {
+  sketchExternalCallback = null;
+  showSketchDialog();
 });
 el("sketch-maximize").addEventListener("click", () => {
   if (sketchDialog.classList.contains("is-maximized")) {
@@ -3751,5 +3817,8 @@ el("sketch-cancel").addEventListener("click", () => sketchDialog.close());
 el("sketch-form").addEventListener("submit", (event) => {
   event.preventDefault();
   attachSketch();
+});
+sketchDialog.addEventListener("close", () => {
+  sketchExternalCallback = null;
 });
 

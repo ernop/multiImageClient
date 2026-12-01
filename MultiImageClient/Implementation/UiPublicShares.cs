@@ -25,7 +25,8 @@ namespace MultiImageClient
         string DescriberKey,
         string DescriberLabel,
         string Instruction,
-        bool Edited);
+        bool Edited,
+        string LayoutMode = "");
     public sealed record UiPublicShareSnapshot(
         string Prompt,
         List<UiPublicShareAsset> Assets,
@@ -526,7 +527,8 @@ namespace MultiImageClient
                     job.DescribeViz.DescriberKey,
                     job.DescribeViz.DescriberLabel,
                     job.DescribeViz.Instruction,
-                    job.DescribeViz.Edited);
+                    job.DescribeViz.Edited,
+                    job.DescribeViz.LayoutMode);
             return new(job.Prompt, assets, additions, texts, rewrite, describeViz);
         }
 
@@ -782,8 +784,15 @@ namespace MultiImageClient
                     .Distinct(StringComparer.Ordinal)
                     .ToList();
                 var endpointText = endpointNames.Count > 0 ? string.Join(", ", endpointNames) : "image endpoints";
+                var layoutSuffix = dv.LayoutMode switch
+                {
+                    "gemini-layout" => " (+ Gemini 3.8 layout map)",
+                    "custom-sketch" => " (+ custom sketch map)",
+                    _ => "",
+                };
                 body.Append("<p><strong>Process:</strong> Source image &rArr; Described by ")
                     .Append(E(describerLabel))
+                    .Append(E(layoutSuffix))
                     .Append(" &rArr; Visualized by ")
                     .Append(E(endpointText))
                     .Append("</p>");

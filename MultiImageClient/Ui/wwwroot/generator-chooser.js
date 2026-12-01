@@ -802,6 +802,11 @@ el("gens-enable-all").addEventListener("click", () => setAllGenerators("enable")
 el("gens-disable-all").addEventListener("click", () => setAllGenerators("disable"));
 el("gens-toggle-all").addEventListener("click", () => setAllGenerators("toggle"));
 el("gens-default").addEventListener("click", () => {
+  if (typeof stage1Mode === "string" && stage1Mode === "describe"
+      && typeof window.resetDescribeVisualizerDefaults === "function") {
+    window.resetDescribeVisualizerDefaults();
+    return;
+  }
   applyGeneratorPreset({ generatorKeys: generatorPreferences.defaultSelectedKeys }, { includeDescribe: true });
 });
 }
@@ -809,20 +814,20 @@ el("gens-default").addEventListener("click", () => {
 function initializeGeneratorControls() {
   el("generator-controls-host").outerHTML = `<div id="gen-controls">
         <button id="gens-enable-all" class="generator-main-control" type="button"
-          title="Enable every available target in open sections. A closed describe section is not changed.">Enable all</button>
+          title="Enable every available image maker above. Describe endpoints are controlled inside the describe section.">Enable all</button>
         <button id="gens-disable-all" class="generator-main-control" type="button"
-          title="Disable every available target in open sections. A closed describe section is not changed.">Disable all</button>
+          title="Disable every available image maker above. Describe endpoints are controlled inside the describe section.">Disable all</button>
         <button id="gens-toggle-all" class="generator-main-control" type="button"
-          title="Toggle every available target in open sections. A closed describe section is not changed.">Toggle all</button>
+          title="Toggle every available image maker above. Describe endpoints are controlled inside the describe section.">Toggle all</button>
         <button id="gens-default" class="generator-main-control" type="button"
-          title="Restore your configured defaults in open sections. A closed describe section is not changed.">Default</button>
+          title="Restore your configured defaults (or GPT Image 2.6 Flare in Stage-1 Describe mode).">Default</button>
         <span id="gen-personal-presets" class="generator-main-control"></span>
         <button id="gens-enable-image-capable" type="button"
           class="image-only-action generator-main-control" hidden
-          title="Enable every available image-capable target in open sections. A closed describe section is not changed.">Enable image-capable</button>
+          title="Enable every available image-capable image maker.">Enable image-capable</button>
         <button id="gens-disable-text-only" type="button"
           class="image-only-action generator-main-control" hidden
-          title="Disable endpoints that can't accept the attached image (they'd run from the prompt text only)">Disable text-only</button>
+          title="Disable image makers that can't accept the attached image (they'd run from the prompt text only)">Disable text-only</button>
         <button id="generator-config-toggle" type="button" aria-label="Configure generator chooser"
           title="Configure visible targets, defaults, groups, and per-endpoint text">⚙</button>
       </div>`;

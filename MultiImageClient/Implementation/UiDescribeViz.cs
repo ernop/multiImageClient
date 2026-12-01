@@ -21,7 +21,8 @@ namespace MultiImageClient
         bool Edited,
         string GroupId = "",
         int GroupIndex = 0,
-        int GroupCount = 0);
+        int GroupCount = 0,
+        string LayoutMode = "");
 
     public sealed record UiDescribeResultEntry(int InputIndex, string Text, string Comments);
 
@@ -31,6 +32,16 @@ namespace MultiImageClient
         bool Ok,
         string Error,
         IReadOnlyList<UiDescribeResultEntry> Texts);
+
+    public sealed record UiDescribeLayoutMapInfo(
+        int InputIndex,
+        bool Ok,
+        string Error,
+        string Summary,
+        int SourceWidth,
+        int SourceHeight,
+        IReadOnlyList<UiLayoutMapRegion> Regions,
+        string SketchLegend);
 
     public static class UiDescribeViz
     {
@@ -80,8 +91,30 @@ namespace MultiImageClient
             return trimmed;
         }
 
+        public const string LayoutModeGemini = "gemini-layout";
+        public const string LayoutModeCustomSketch = "custom-sketch";
+
+        public static string NormalizeAndValidateLayoutMode(string? layoutMode)
+        {
+            var trimmed = (layoutMode ?? "").Trim().ToLowerInvariant();
+            if (trimmed.Length == 0 || trimmed == LayoutModeGemini || trimmed == LayoutModeCustomSketch)
+            {
+                return trimmed;
+            }
+            throw new InvalidDataException(
+                $"Unknown describe layout mode '{layoutMode}'. Expected empty, '{LayoutModeGemini}', or '{LayoutModeCustomSketch}'.");
+        }
+
+        public static string LayoutSuffixText(string? layoutMode) => layoutMode switch
+        {
+            LayoutModeGemini => " (+ Gemini 3.8 layout map)",
+            LayoutModeCustomSketch => " (+ custom sketch map)",
+            _ => "",
+        };
+
         public static UiJobDescribeViz ValidateJobDescribeViz(UiJobDescribeViz info)
         {
+            var normalizedLayoutMode = NormalizeAndValidateLayoutMode(info.LayoutMode);
             if (string.IsNullOrWhiteSpace(info.SourceJobId)
                 || info.SourceJobId.Length > 64
                 || info.SourceInputIndex < 0
@@ -117,7 +150,7 @@ namespace MultiImageClient
                 }
             }
 
-            return info;
+            return info with { LayoutMode = normalizedLayoutMode };
         }
 
         public static IReadOnlyList<UiDescribeResultItem> ReadDescribeResults(UiJob job)
@@ -208,6 +241,170 @@ namespace MultiImageClient
             }
         }
 
+        public static UiDescribeLayoutMapInfo? ReadLayoutMap(UiJob job, int inputIndex)
+        {
+            if (job == null) throw new ArgumentNullException(nameof(job));
+            if (!job.GeneratorKeys.Contains(UiJobRunner.KeyLayoutMap, StringComparer.Ordinal))
+            {
+                return null;
+            }
+            if (inputIndex < 0 || inputIndex >= job.InputImageCount)
+            {
+                return new UiDescribeLayoutMapInfo(
+                    inputIndex,
+                    Ok: false,
+                    Error: $"Input image index {inputIndex} is outside this job.",
+                    Summary: "",
+                    SourceWidth: 0,
+                    SourceHeight: 0,
+                    Regions: Array.Empty<UiLayoutMapRegion>(),
+                    SketchLegend: "");
+            }
+
+            var (events, done) = job.ReadFrom(0);
+            JsonElement? matched = null;
+            var docs = new List<JsonDocument>(events.Count);
+            try
+            {
+                foreach (var line in events)
+                {
+                    var doc = JsonDocument.Parse(line);
+                    docs.Add(doc);
+                    var root = doc.RootElement;
+                    if (root.TryGetProperty("type", out var typeEl)
+                        && typeEl.GetString() == "gen-result"
+                        && root.TryGetProperty("gen", out var genEl)
+                        && string.Equals(genEl.GetString(), UiJobRunner.KeyLayoutMap, StringComparison.Ordinal))
+                    {
+                        matched = root;
+                    }
+                }
+
+                if (matched == null)
+                {
+                    return new UiDescribeLayoutMapInfo(
+                        inputIndex,
+                        Ok: false,
+                        Error: done ? "No recorded layout map result." : "Waiting for layout map...",
+                        Summary: "",
+                        SourceWidth: 0,
+                        SourceHeight: 0,
+                        Regions: Array.Empty<UiLayoutMapRegion>(),
+                        SketchLegend: "");
+                }
+
+                var evt = matched.Value;
+                var ok = evt.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+                if (!ok)
+                {
+                    var err = evt.TryGetProperty("error", out var errEl) ? errEl.GetString() ?? "" : "";
+                    return new UiDescribeLayoutMapInfo(
+                        inputIndex,
+                        Ok: false,
+                        Error: string.IsNullOrWhiteSpace(err) ? "Layout map failed." : err,
+                        Summary: "",
+                        SourceWidth: 0,
+                        SourceHeight: 0,
+                        Regions: Array.Empty<UiLayoutMapRegion>(),
+                        SketchLegend: "");
+                }
+
+                if (!evt.TryGetProperty("layouts", out var layoutsEl) || layoutsEl.ValueKind != JsonValueKind.Array)
+                {
+                    return new UiDescribeLayoutMapInfo(
+                        inputIndex,
+                        Ok: false,
+                        Error: "This layout map predates interactive sketch conversion.",
+                        Summary: "",
+                        SourceWidth: 0,
+                        SourceHeight: 0,
+                        Regions: Array.Empty<UiLayoutMapRegion>(),
+                        SketchLegend: "");
+                }
+
+                foreach (var item in layoutsEl.EnumerateArray())
+                {
+                    if (!item.TryGetProperty("inputIndex", out var idxEl)
+                        || !idxEl.TryGetInt32(out var idx)
+                        || idx != inputIndex)
+                    {
+                        continue;
+                    }
+                    var summary = item.TryGetProperty("summary", out var sumEl) ? sumEl.GetString() ?? "" : "";
+                    var srcW = item.TryGetProperty("sourceWidth", out var wEl) && wEl.TryGetInt32(out var parsedW) ? parsedW : 0;
+                    var srcH = item.TryGetProperty("sourceHeight", out var hEl) && hEl.TryGetInt32(out var parsedH) ? parsedH : 0;
+                    if (srcW <= 0 || srcH <= 0)
+                    {
+                        break;
+                    }
+                    if (!item.TryGetProperty("regions", out var regEl) || regEl.ValueKind != JsonValueKind.Array)
+                    {
+                        break;
+                    }
+                    var regions = new List<UiLayoutMapRegion>();
+                    foreach (var reg in regEl.EnumerateArray())
+                    {
+                        var label = reg.TryGetProperty("label", out var lEl) ? lEl.GetString() ?? "" : "";
+                        var ymin = reg.TryGetProperty("ymin", out var y0) && y0.TryGetInt32(out var vY0) ? vY0 : -1;
+                        var xmin = reg.TryGetProperty("xmin", out var x0) && x0.TryGetInt32(out var vX0) ? vX0 : -1;
+                        var ymax = reg.TryGetProperty("ymax", out var y1) && y1.TryGetInt32(out var vY1) ? vY1 : -1;
+                        var xmax = reg.TryGetProperty("xmax", out var x1) && x1.TryGetInt32(out var vX1) ? vX1 : -1;
+                        if (string.IsNullOrWhiteSpace(label)
+                            || xmin < 0 || xmax > 1000 || xmin >= xmax
+                            || ymin < 0 || ymax > 1000 || ymin >= ymax)
+                        {
+                            regions.Clear();
+                            break;
+                        }
+                        regions.Add(new UiLayoutMapRegion(label.Trim(), ymin, xmin, ymax, xmax));
+                    }
+                    if (regions.Count == 0 || regions.Count > UiLayoutMapRenderer.MaxRegions)
+                    {
+                        break;
+                    }
+                    var legend = UiLayoutMapRenderer.BuildSketchLegendParagraph(regions, summary);
+                    return new UiDescribeLayoutMapInfo(
+                        inputIndex,
+                        Ok: true,
+                        Error: "",
+                        Summary: summary.Trim(),
+                        SourceWidth: srcW,
+                        SourceHeight: srcH,
+                        Regions: regions,
+                        SketchLegend: legend);
+                }
+
+                return new UiDescribeLayoutMapInfo(
+                    inputIndex,
+                    Ok: false,
+                    Error: $"Layout map metadata for input image {inputIndex} is missing or incomplete.",
+                    Summary: "",
+                    SourceWidth: 0,
+                    SourceHeight: 0,
+                    Regions: Array.Empty<UiLayoutMapRegion>(),
+                    SketchLegend: "");
+            }
+            finally
+            {
+                foreach (var doc in docs) doc.Dispose();
+            }
+        }
+
+        private static string StripSketchLegendSuffix(string prompt)
+        {
+            const string marker = "\n\nComposition sketch legend:";
+            var idx = prompt.LastIndexOf(marker, StringComparison.Ordinal);
+            if (idx >= 0)
+            {
+                return UiJobRunner.PromptFromFormField(prompt[..idx]);
+            }
+            if (prompt.StartsWith("Composition sketch legend:", StringComparison.Ordinal))
+            {
+                return "";
+            }
+            return prompt;
+        }
+
         public static UiJobDescribeViz ResolveJobDescribeViz(
             UiJob sourceJob,
             string describerKey,
@@ -215,7 +412,8 @@ namespace MultiImageClient
             string submittedPrompt,
             string groupId,
             int groupIndex,
-            int groupCount)
+            int groupCount,
+            string layoutMode = "")
         {
             if (sourceJob == null) throw new ArgumentNullException(nameof(sourceJob));
             if (!UiJobRunner.IsDescribeKey(describerKey))
@@ -295,7 +493,11 @@ namespace MultiImageClient
                         $"Describe result for '{describerKey}' input {sourceInputIndex} on job {sourceJob.Id} has no description text.");
                 }
 
-                var edited = !string.Equals(submittedPrompt, normalizedRecorded, StringComparison.Ordinal);
+                var normalizedLayoutMode = NormalizeAndValidateLayoutMode(layoutMode);
+                var comparePrompt = normalizedLayoutMode.Length > 0
+                    ? StripSketchLegendSuffix(submittedPrompt)
+                    : submittedPrompt;
+                var edited = !string.Equals(comparePrompt, normalizedRecorded, StringComparison.Ordinal);
                 var instruction = string.Equals(describerKey, UiJobRunner.KeyDescribeIdeogram, StringComparison.Ordinal)
                     ? ""
                     : sourceJob.Prompt;
@@ -309,7 +511,8 @@ namespace MultiImageClient
                     edited,
                     groupId,
                     groupIndex,
-                    groupCount));
+                    groupCount,
+                    normalizedLayoutMode));
             }
             finally
             {
@@ -328,6 +531,7 @@ namespace MultiImageClient
             groupId = info.GroupId,
             groupIndex = info.GroupIndex,
             groupCount = info.GroupCount,
+            layoutMode = info.LayoutMode,
         };
 
         public static string FormatContactSheetPrompt(
@@ -336,11 +540,12 @@ namespace MultiImageClient
             IReadOnlyList<string> generatorKeys)
         {
             var describerWithEdit = info.Edited ? $"{info.DescriberLabel} (edited)" : info.DescriberLabel;
+            var layoutSuffix = LayoutSuffixText(info.LayoutMode);
             var endpoints = generatorKeys.Count > 0
                 ? string.Join(", ", generatorKeys.Select(GeneratorPresentation.UiDisplayName))
                 : "image endpoints";
             var sb = new StringBuilder();
-            sb.Append($"Process: Source image => Described by {describerWithEdit} => Visualized by {endpoints}");
+            sb.Append($"Process: Source image => Described by {describerWithEdit}{layoutSuffix} => Visualized by {endpoints}");
             if (!string.IsNullOrWhiteSpace(info.Instruction))
             {
                 sb.Append("\n\nDescribe instruction:\n");
@@ -373,7 +578,8 @@ namespace MultiImageClient
         string DescriberLabel,
         bool Edited,
         string DescriptionPrompt,
-        IReadOnlyList<UiDescribeVizContactSheetCell> Cells);
+        IReadOnlyList<UiDescribeVizContactSheetCell> Cells,
+        string LayoutMode = "");
 
     public sealed record UiDescribeVizContactSheetData(
         string GroupId,
@@ -554,7 +760,8 @@ namespace MultiImageClient
                         DescriberLabel: info.DescriberLabel,
                         Edited: info.Edited,
                         DescriptionPrompt: job.Prompt,
-                        Cells: cells));
+                        Cells: cells,
+                        LayoutMode: info.LayoutMode));
                 }
                 finally
                 {
@@ -870,7 +1077,8 @@ namespace MultiImageClient
             {
                 foreach (var entry in data.Entries)
                 {
-                    var describerLabel = entry.Edited ? $"{entry.DescriberLabel} (edited)" : entry.DescriberLabel;
+                    var describerLabel = (entry.Edited ? $"{entry.DescriberLabel} (edited)" : entry.DescriberLabel)
+                        + UiDescribeViz.LayoutSuffixText(entry.LayoutMode);
                     var endpointList = string.Join(", ", entry.Cells.Select(c => c.EndpointLabel));
                     var bandText = $"2. Described by {describerLabel}  =>  3. Visualized by {endpointList}";
                     var bandTextH = MeasureText(bandText, headingFont, contentWidth - 28);
@@ -909,7 +1117,8 @@ namespace MultiImageClient
 
                 foreach (var entry in data.Entries)
                 {
-                    var describerLabel = entry.Edited ? $"{entry.DescriberLabel} (edited)" : entry.DescriberLabel;
+                    var describerLabel = (entry.Edited ? $"{entry.DescriberLabel} (edited)" : entry.DescriberLabel)
+                        + UiDescribeViz.LayoutSuffixText(entry.LayoutMode);
                     var endpointList = string.Join(", ", entry.Cells.Select(c => c.EndpointLabel));
                     var boxTop = y;
                     var innerX = Margin + CardPad;
@@ -951,7 +1160,8 @@ namespace MultiImageClient
             for (var c = 0; c < rowItems.Count; c++)
             {
                 var (entry, cell) = rowItems[c];
-                var describerLabel = entry.Edited ? $"{entry.DescriberLabel} (edited)" : entry.DescriberLabel;
+                var describerLabel = (entry.Edited ? $"{entry.DescriberLabel} (edited)" : entry.DescriberLabel)
+                    + UiDescribeViz.LayoutSuffixText(entry.LayoutMode);
                 headerTexts[c] = $"{describerLabel}  =>  {cell.EndpointLabel}";
                 headerHeights[c] = measureText(headerTexts[c], captionFont, Math.Max(1, cellWidth - 16));
             }

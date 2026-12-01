@@ -19,8 +19,20 @@ namespace MultiImageClient
     public static class UiLayoutMapRenderer
     {
         // Eight visually distinct fills, assigned to regions in reply order.
-        // Text drawn on top of them is black or white by luminance (never
-        // gray, per the visual policy).
+        // Matches sketch-composer.js SketchPalette verbatim. Text drawn on
+        // the diagnostic legend map is black or white by luminance.
+        public static readonly (string Name, string Hex)[] PaletteSpec =
+        {
+            ("red", "#e53935"),
+            ("blue", "#1e88e5"),
+            ("green", "#43a047"),
+            ("orange", "#fb8c00"),
+            ("purple", "#8e24aa"),
+            ("cyan", "#00acc1"),
+            ("yellow", "#fdd835"),
+            ("brown", "#6d4c41"),
+        };
+
         private static readonly SKColor[] Palette =
         {
             SKColor.Parse("E53935"), // red
@@ -219,6 +231,150 @@ namespace MultiImageClient
         private static double LuminanceOf(SKColor color)
         {
             return 0.299 * color.Red + 0.587 * color.Green + 0.114 * color.Blue;
+        }
+
+        /// Renders a clean, text-free, border-free 8-color spatial sketch PNG
+        /// sized to MapLongEdge in the source image's aspect ratio for
+        /// sketch-capable image generators.
+        public static SKBitmap RenderCleanSketchMap(
+            int sourceWidth,
+            int sourceHeight,
+            IReadOnlyList<UiLayoutMapRegion> regions)
+        {
+            if (sourceWidth <= 0 || sourceHeight <= 0)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(sourceWidth),
+                    $"Source dimensions must be positive; received {sourceWidth}x{sourceHeight}.");
+            }
+            if (regions == null || regions.Count == 0 || regions.Count > MaxRegions)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(regions),
+                    $"Layout maps render 1 to {MaxRegions} regions; received {regions?.Count ?? 0}.");
+            }
+
+            var scale = (double)MapLongEdge / Math.Max(sourceWidth, sourceHeight);
+            var mapWidth = Math.Max(64, (int)Math.Round(sourceWidth * scale));
+            var mapHeight = Math.Max(64, (int)Math.Round(sourceHeight * scale));
+
+            var image = ImageUtils.CreateStandardImage(mapWidth, mapHeight, SKColors.White);
+            using (var canvas = new SKCanvas(image))
+            {
+                var paintOrder = regions
+                    .Select((region, index) => (Region: region, Index: index))
+                    .OrderByDescending(entry =>
+                        (long)(entry.Region.YMax - entry.Region.YMin)
+                        * (entry.Region.XMax - entry.Region.XMin))
+                    .ThenBy(entry => entry.Index)
+                    .ToList();
+
+                foreach (var (region, index) in paintOrder)
+                {
+                    var bounds = RegionBounds(region, mapWidth, mapHeight);
+                    canvas.FillRect(bounds, Palette[index]);
+                }
+            }
+            return image;
+        }
+
+        public static string BuildSketchLegendParagraph(
+            IReadOnlyList<UiLayoutMapRegion> regions,
+            string summary)
+        {
+            if (regions == null || regions.Count == 0 || regions.Count > MaxRegions)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(regions),
+                    $"Layout maps require 1 to {MaxRegions} regions.");
+            }
+            var parts = new List<string>(regions.Count);
+            for (var i = 0; i < regions.Count; i++)
+            {
+                var cleanLabel = SanitizeMeaning(regions[i].Label);
+                if (cleanLabel.Length > 0)
+                {
+                    parts.Add($"{PaletteSpec[i].Name} = {cleanLabel}");
+                }
+            }
+            var colorSentence = parts.Count > 0
+                ? $" In the sketch: {string.Join("; ", parts)}."
+                : "";
+            var summarySentence = !string.IsNullOrWhiteSpace(summary)
+                ? $" Spatial summary: {summary.Trim()}"
+                : "";
+            return "Composition sketch legend: one attached image is a spatial map for the final image. Place each named subject where"
+                + " its mapped color, outline, scribble, or group of strokes appears, using roughly that share"
+                + " of the frame. Interpret sparse lines and repeated strokes as the approximate extent of one"
+                + " mapped region. The sketch colors identify subjects; choose the final palette, materials,"
+                + " lighting, and rendering style from the rest of this prompt and from each subject's natural"
+                + " appearance. White or unmarked areas are flexible background and negative space that may be"
+                + " used as needed to make the complete composition."
+                + colorSentence
+                + summarySentence
+                + " Create a complete new image from this map and use the legend words as instructions.";
+        }
+
+        public static UiSketchComposerState BuildSketchComposerState(
+            int sourceWidth,
+            int sourceHeight,
+            IReadOnlyList<UiLayoutMapRegion> regions,
+            int inputIndex = 0)
+        {
+            if (regions == null || regions.Count == 0 || regions.Count > MaxRegions)
+            {
+                throw new ArgumentOutOfRangeException(nameof(regions), $"Layout maps allow 1 to {MaxRegions} regions.");
+            }
+            var aspect = NearestSketchAspect(sourceWidth, sourceHeight);
+            var palette = PaletteSpec
+                .Select(p => new UiSketchComposerPaletteColor(p.Name, p.Hex))
+                .ToList();
+            var meanings = new List<string>(PaletteSpec.Length);
+            for (var i = 0; i < PaletteSpec.Length; i++)
+            {
+                meanings.Add(i < regions.Count ? SanitizeMeaning(regions[i].Label) : "");
+            }
+            return new UiSketchComposerState(
+                Version: UiJobRunner.SketchComposerStateVersion,
+                InputIndex: inputIndex,
+                Aspect: aspect,
+                Meanings: meanings,
+                Palette: palette);
+        }
+
+        private static string NearestSketchAspect(int width, int height)
+        {
+            if (width <= 0 || height <= 0) return "square";
+            var actual = (double)width / height;
+            var candidates = new (string Name, double Ratio)[]
+            {
+                ("square", 1.0),
+                ("landscape", 3.0 / 2.0),
+                ("portrait", 2.0 / 3.0),
+                ("wide", 16.0 / 9.0),
+                ("tall", 9.0 / 16.0),
+            };
+            var best = candidates[0].Name;
+            var bestDiff = double.MaxValue;
+            foreach (var (name, ratio) in candidates)
+            {
+                var diff = Math.Abs(Math.Log(actual / ratio));
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    best = name;
+                }
+            }
+            return best;
+        }
+
+        private static string SanitizeMeaning(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            var cleaned = new string(raw.Where(ch => !char.IsControl(ch)).ToArray()).Trim();
+            return cleaned.Length > UiJobRunner.SketchComposerMeaningMaxChars
+                ? cleaned[..UiJobRunner.SketchComposerMeaningMaxChars].TrimEnd()
+                : cleaned;
         }
     }
 }

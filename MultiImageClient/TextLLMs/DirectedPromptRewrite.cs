@@ -153,7 +153,7 @@ namespace MultiImageClient
             return text;
         }
 
-        public const int MaxRewriteGroupWriters = 8;
+        public const int MaxRewriteGroupWriters = 32;
 
         public static bool IsValidRewriteGroupId(string groupId)
         {

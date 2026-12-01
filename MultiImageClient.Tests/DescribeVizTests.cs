@@ -530,4 +530,162 @@ public sealed class DescribeVizTests
             if (Directory.Exists(folder)) Directory.Delete(folder, true);
         }
     }
+
+    [Fact]
+    public void CleanLayoutSketchRendersEightPaletteColorsAndResolvePreservesUneditedState()
+    {
+        var regions = new List<UiLayoutMapRegion>
+        {
+            new("Brass watch", 100, 100, 600, 500),
+            new("Oak moss", 200, 500, 900, 950),
+        };
+        using var cleanSketch = UiLayoutMapRenderer.RenderCleanSketchMap(800, 600, regions);
+        Assert.Equal(1024, cleanSketch.Width);
+        Assert.Equal(768, cleanSketch.Height);
+        // Red #E53935 inside region 0; Blue #1E88E5 inside region 1
+        var c0 = cleanSketch.GetPixel(250, 200);
+        var c1 = cleanSketch.GetPixel(700, 400);
+        Assert.Equal(SKColor.Parse("E53935"), c0);
+        Assert.Equal(SKColor.Parse("1E88E5"), c1);
+
+        var legend = UiLayoutMapRenderer.BuildSketchLegendParagraph(regions, "Watch left over moss.");
+        Assert.Contains("Composition sketch legend:", legend);
+        Assert.Contains("red = Brass watch", legend);
+        Assert.Contains("blue = Oak moss", legend);
+
+        var sketchState = UiLayoutMapRenderer.BuildSketchComposerState(800, 600, regions);
+        Assert.Equal("landscape", sketchState.Aspect);
+        Assert.NotNull(sketchState.Palette);
+        Assert.Equal(8, sketchState.Palette!.Count);
+        Assert.Equal("Brass watch", sketchState.Meanings[0]);
+        Assert.Equal("Oak moss", sketchState.Meanings[1]);
+
+        var folder = CreateTempFolder("mic-describe-layout-resolve");
+        try
+        {
+            var settings = new Settings
+            {
+                ImageDownloadBaseFolder = folder,
+                EnableGenerationArchive = false,
+            };
+            var registry = new UiJobRegistry(settings);
+            var sourcePng = MakePng(folder, "source.png", SKColors.CadetBlue, 800, 600);
+            var describeJob = new UiJob
+            {
+                Prompt = UiDescribeViz.SceneVizInstruction,
+                CreatedBy = "Ernest",
+                CreatorLogin = UiLoginLinks.OwnerLogin,
+                InputImagePaths = new[] { sourcePng },
+                GeneratorKeys = new[] { UiJobRunner.KeyDescribeOpenAiAstra, UiJobRunner.KeyLayoutMap },
+            };
+            registry.Add(describeJob);
+
+            const string descText = "A detailed brass watch over damp green moss.";
+            describeJob.Emit(new
+            {
+                type = "gen-result",
+                gen = UiJobRunner.KeyDescribeOpenAiAstra,
+                ok = true,
+                resultKind = "text",
+                label = "OpenAI GPT-6.2 Astra",
+                texts = new[] { new { inputIndex = 0, text = descText, comments = "" } },
+            });
+            describeJob.Emit(new
+            {
+                type = "gen-result",
+                gen = UiJobRunner.KeyLayoutMap,
+                ok = true,
+                error = "",
+                label = "Layout map (Gemini 3.8 Flash)",
+                images = new[] { $"/api/jobs/{describeJob.Id}/images/{UiJobRunner.KeyLayoutMap}/0" },
+                layouts = new[]
+                {
+                    new
+                    {
+                        inputIndex = 0,
+                        summary = "Watch left over moss.",
+                        sourceWidth = 800,
+                        sourceHeight = 600,
+                        regions = new[]
+                        {
+                            new { label = "Brass watch", ymin = 100, xmin = 100, ymax = 600, xmax = 500 },
+                            new { label = "Oak moss", ymin = 200, xmin = 500, ymax = 900, xmax = 950 },
+                        },
+                    },
+                },
+            });
+            describeJob.Emit(new { type = "job-done" });
+            describeJob.MarkDone();
+
+            var mapInfo = UiDescribeViz.ReadLayoutMap(describeJob, 0);
+            Assert.NotNull(mapInfo);
+            Assert.True(mapInfo!.Ok);
+            Assert.Equal(2, mapInfo.Regions.Count);
+            Assert.Equal(800, mapInfo.SourceWidth);
+            Assert.Contains("red = Brass watch", mapInfo.SketchLegend);
+
+            var withLegendPrompt = $"{descText}\n\n{mapInfo.SketchLegend}";
+            var resolvedGemini = UiDescribeViz.ResolveJobDescribeViz(
+                describeJob,
+                UiJobRunner.KeyDescribeOpenAiAstra,
+                0,
+                withLegendPrompt,
+                "dvlay1234567",
+                1,
+                2,
+                UiDescribeViz.LayoutModeGemini);
+            Assert.False(resolvedGemini.Edited);
+            Assert.Equal(UiDescribeViz.LayoutModeGemini, resolvedGemini.LayoutMode);
+
+            var resolvedEditedCustom = UiDescribeViz.ResolveJobDescribeViz(
+                describeJob,
+                UiJobRunner.KeyDescribeOpenAiAstra,
+                0,
+                $"{descText} Added rain.\n\n{legend}",
+                "",
+                0,
+                0,
+                UiDescribeViz.LayoutModeCustomSketch);
+            Assert.True(resolvedEditedCustom.Edited);
+            Assert.Equal(UiDescribeViz.LayoutModeCustomSketch, resolvedEditedCustom.LayoutMode);
+
+            Assert.Throws<InvalidDataException>(() => UiDescribeViz.ResolveJobDescribeViz(
+                describeJob, UiJobRunner.KeyDescribeOpenAiAstra, 0, descText, "", 0, 0, "bogus-mode"));
+
+            var vizJob = new UiJob
+            {
+                Prompt = withLegendPrompt,
+                CreatedBy = "Ernest",
+                CreatorLogin = UiLoginLinks.OwnerLogin,
+                GeneratorKeys = new[] { UiJobRunner.KeyGpt26Flare },
+                DescribeViz = resolvedGemini,
+            };
+            registry.Add(vizJob);
+            var flareImg = MakePng(folder, "flare.png", SKColors.Goldenrod);
+            vizJob.StoreImagePath(UiJobRunner.KeyGpt26Flare, 0, flareImg, "image/png");
+            vizJob.Emit(new
+            {
+                type = "gen-result",
+                gen = UiJobRunner.KeyGpt26Flare,
+                ok = true,
+                error = "",
+                ms = 900,
+                images = new[] { $"/api/jobs/{vizJob.Id}/images/{UiJobRunner.KeyGpt26Flare}/0" },
+                size = "320x240",
+            });
+            vizJob.Emit(new { type = "job-done" });
+            vizJob.MarkDone();
+            var snap = UiPublicShares.Capture(vizJob);
+            Assert.Equal(UiDescribeViz.LayoutModeGemini, snap.DescribeViz!.LayoutMode);
+            var shareHtml = UiPublicShares.Html(
+                new UiPublicShareRecord { Token = "dvlaytok", Snapshot = snap },
+                "https://example.invalid/public/dvlaytok/asset/",
+                null);
+            Assert.Contains("(+ Gemini 3.8 layout map)", shareHtml);
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        }
+    }
 }

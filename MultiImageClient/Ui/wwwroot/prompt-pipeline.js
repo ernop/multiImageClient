@@ -3,16 +3,26 @@
 // selection, and feed split/rewrite/describe-viz round-trip controls.
 // Loaded as a classic script after app.js; shares composer globals and helpers.
 
-const Stage1MaxWriters = 4;
 const Stage1MaxPersonalPresets = 20;
 const Stage1TrayStorageKey = "mic_stage1_tray_v1";
 const Stage1TrayMaxSaved = 8;
+const Stage1DefaultDescribeVisualizer = "gpt26-flare";
 const Stage1DefaultDescribePriority = [
   "describe-openai",
   "describe-claude",
   "describe-gemini-neon",
   "describe-grok",
   "describe-ideogram",
+];
+const Stage1LayoutPalette = [
+  { name: "red", hex: "#e53935" },
+  { name: "blue", hex: "#1e88e5" },
+  { name: "green", hex: "#43a047" },
+  { name: "orange", hex: "#fb8c00" },
+  { name: "purple", hex: "#8e24aa" },
+  { name: "cyan", hex: "#00acc1" },
+  { name: "yellow", hex: "#fdd835" },
+  { name: "brown", hex: "#6d4c41" },
 ];
 
 const promptSplitBtn = el("prompt-split");
@@ -62,6 +72,10 @@ const stage1SplitPresetConfirmBtn = el("stage1-split-preset-confirm");
 const stage1SplitPresetCancelBtn = el("stage1-split-preset-cancel");
 const stage1SplitStyle = el("stage1-split-style");
 const stage1RunBtn = el("stage1-run");
+const stage1DescribeLayoutLabel = el("stage1-describe-layout-label");
+const stage1DescribeLayoutToggle = el("stage1-describe-layout-toggle");
+const stage1DescribeSketchBtn = el("stage1-describe-sketch-btn");
+const stage1DescribeSketchPill = el("stage1-describe-sketch-pill");
 const stage1AutoRenderInput = el("stage1-auto-render");
 const stage1RunNote = el("stage1-run-note");
 const stage1Error = el("stage1-error");
@@ -85,9 +99,150 @@ let stage1SyncingSplitInputs = false;
 let stage1DescribeInputsHydrated = false;
 let stage1SyncingDescribeInputs = false;
 let stage1DescribeExplicitEmpty = false;
+let directModeImageSelection = null;
+let stage1SuppressImageChangeSync = false;
+let stage1PendingDescribeSketch = null;
 let stage1CardSeq = 0;
 const stage1Cards = [];
 const splitGroupExchangeCache = new Map();
+
+function sanitizeLayoutMeaning(raw) {
+  const cleaned = String(raw || "").replace(/[\u0000-\u001f]/g, "").trim();
+  return cleaned.length > 80 ? cleaned.slice(0, 80).trimEnd() : cleaned;
+}
+
+function buildLayoutLegendFallbackFromRegions(regions, summary = "") {
+  const parts = [];
+  for (let i = 0; i < (regions || []).length && i < Stage1LayoutPalette.length; i++) {
+    const label = sanitizeLayoutMeaning(regions[i]?.label);
+    if (label) parts.push(`${Stage1LayoutPalette[i].name} = ${label}`);
+  }
+  const colorSentence = parts.length > 0 ? ` In the sketch: ${parts.join("; ")}.` : "";
+  const summarySentence = String(summary || "").trim() ? ` Spatial summary: ${String(summary).trim()}` : "";
+  return "Composition sketch legend: one attached image is a spatial map for the final image. Place each named subject where"
+    + " its mapped color, outline, scribble, or group of strokes appears, using roughly that share"
+    + " of the frame. Interpret sparse lines and repeated strokes as the approximate extent of one"
+    + " mapped region. The sketch colors identify subjects; choose the final palette, materials,"
+    + " lighting, and rendering style from the rest of this prompt and from each subject's natural"
+    + " appearance. White or unmarked areas are flexible background and negative space that may be"
+    + " used as needed to make the complete composition."
+    + colorSentence
+    + summarySentence
+    + " Create a complete new image from this map and use the legend words as instructions.";
+}
+
+function buildSketchStateFromLayoutMap(layoutMap) {
+  const regions = Array.isArray(layoutMap?.regions) ? layoutMap.regions : [];
+  const meanings = Stage1LayoutPalette.map((_, i) => sanitizeLayoutMeaning(regions[i]?.label || ""));
+  const w = Number(layoutMap?.sourceWidth) || 0;
+  const h = Number(layoutMap?.sourceHeight) || 0;
+  const aspect = w > 0 && h > 0 && typeof sketchNearestPublishedAspect === "function"
+    ? sketchNearestPublishedAspect(w, h)
+    : "square";
+  return {
+    version: 2,
+    aspect,
+    palette: Stage1LayoutPalette.map((p) => ({ name: p.name, hex: p.hex })),
+    meanings,
+  };
+}
+
+function applyComposerImageSelection(keys) {
+  const wanted = new Set(Array.isArray(keys) ? keys : []);
+  stage1SuppressImageChangeSync = true;
+  try {
+    for (const cb of gensRow.querySelectorAll("input")) {
+      const next = cb.dataset.available === "true" && wanted.has(cb.value);
+      cb.checked = next;
+      cb.closest(".gen-toggle")?.classList.toggle("checked", next);
+    }
+    updateGeneratorCompatibility();
+  } finally {
+    stage1SuppressImageChangeSync = false;
+  }
+}
+
+function savedDescribeVisualizersList() {
+  return Array.isArray(promptSplitSettings.describeVisualizers)
+    ? promptSplitSettings.describeVisualizers
+    : [Stage1DefaultDescribeVisualizer];
+}
+
+window.onComposerImageSelectionChanged = function onComposerImageSelectionChanged() {
+  if (stage1SuppressImageChangeSync || stage1Mode !== "describe") return;
+  promptSplitSettings.describeVisualizers = [...gensRow.querySelectorAll("input:checked")].map((cb) => cb.value);
+  try {
+    persistPersonalConfigurationSnapshot();
+  } catch {}
+  renderStage1ActionRow();
+};
+
+window.resetDescribeVisualizerDefaults = function resetDescribeVisualizerDefaults() {
+  promptSplitSettings.describeVisualizers = [Stage1DefaultDescribeVisualizer];
+  try {
+    persistPersonalConfigurationSnapshot();
+  } catch {}
+  if (stage1Mode === "describe") {
+    applyComposerImageSelection([Stage1DefaultDescribeVisualizer]);
+  }
+  renderStage1ActionRow();
+};
+
+function renderPendingDescribeSketchPill() {
+  if (!stage1DescribeSketchPill || !stage1DescribeSketchBtn) return;
+  const inDescribe = stage1Mode === "describe";
+  stage1DescribeSketchBtn.hidden = !inDescribe;
+  if (!inDescribe || !stage1PendingDescribeSketch) {
+    stage1DescribeSketchPill.hidden = true;
+    stage1DescribeSketchPill.replaceChildren();
+    stage1DescribeSketchBtn.textContent = "Sketch layout";
+    return;
+  }
+  stage1DescribeSketchBtn.textContent = "Edit sketch layout";
+  stage1DescribeSketchPill.hidden = false;
+  stage1DescribeSketchPill.replaceChildren();
+  const img = document.createElement("img");
+  img.src = stage1PendingDescribeSketch.previewUrl;
+  img.alt = "Custom layout sketch";
+  const label = document.createElement("span");
+  label.textContent = "custom sketch ready";
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "stage1-describe-sketch-clear";
+  clearBtn.textContent = "×";
+  clearBtn.title = "Remove custom layout sketch";
+  clearBtn.setAttribute("aria-label", "Remove custom layout sketch");
+  clearBtn.addEventListener("click", () => setPendingDescribeSketch(null));
+  stage1DescribeSketchPill.append(img, label, clearBtn);
+}
+
+function setPendingDescribeSketch(next) {
+  if (stage1PendingDescribeSketch?.previewUrl) {
+    URL.revokeObjectURL(stage1PendingDescribeSketch.previewUrl);
+  }
+  if (!next || !next.file) {
+    stage1PendingDescribeSketch = null;
+  } else {
+    stage1PendingDescribeSketch = {
+      file: next.file,
+      state: next.state,
+      legendParagraph: next.legendParagraph || "",
+      previewUrl: URL.createObjectURL(next.file),
+    };
+  }
+  renderPendingDescribeSketchPill();
+  renderStage1ActionRow();
+}
+
+function clonePendingDescribeSketchForCard() {
+  if (!stage1PendingDescribeSketch?.file) return null;
+  return {
+    file: stage1PendingDescribeSketch.file,
+    state: stage1PendingDescribeSketch.state,
+    legendParagraph: stage1PendingDescribeSketch.legendParagraph,
+    previewUrl: URL.createObjectURL(stage1PendingDescribeSketch.file),
+  };
+}
 
 function formatSplitPagesCopyBlock(pages) {
   return pages
@@ -172,8 +327,8 @@ function ensureStage1WritersForMode(mode) {
     const found = stage1FindWriter(mode, key);
     return found && found.available;
   });
-  // Preserve order while removing duplicates.
-  list = [...new Set(list)].slice(0, Stage1MaxWriters);
+  // Preserve order while removing duplicates (all available models may run in parallel).
+  list = [...new Set(list)];
   if (!list.length) {
     const def = stage1DefaultModelEntry(mode);
     if (def.key && def.available) {
@@ -620,9 +775,13 @@ function syncStage1DescribeInputsFromSettings({ force = false } = {}) {
       }
     }
   }
+  if (stage1DescribeLayoutToggle) {
+    stage1DescribeLayoutToggle.checked = !!promptSplitSettings.describeUseLayoutMap;
+  }
   renderStage1DescribeModels();
   renderStage1PresetSelector("describe");
   refreshStage1DescribeImageNotice();
+  renderPendingDescribeSketchPill();
 }
 
 window.applyDescribeStage1Config = function applyDescribeStage1Config() {
@@ -691,15 +850,11 @@ function renderStage1Writers() {
     stage1WriterChips.appendChild(chip);
   });
 
-  const canAddMore =
-    writers.length < Stage1MaxWriters &&
-    available.some((entry) => !writers.includes(entry.key));
+  const canAddMore = available.some((entry) => !writers.includes(entry.key));
   stage1AddWriterBtn.disabled = !canAddMore;
   stage1AddWriterBtn.title = canAddMore
-    ? "Run another text model in parallel and compare both results"
-    : writers.length >= Stage1MaxWriters
-      ? `At most ${Stage1MaxWriters} text models can run in parallel`
-      : "No other configured text models are available";
+    ? "Run another text model in parallel and compare all results"
+    : "Every configured text model is already selected";
 
   const slot = stage1SlotForMode(stage1Mode);
   const currentDefault = resolvePromptAssistantModel(slot);
@@ -721,14 +876,37 @@ function renderStage1ActionRow() {
   if (stage1AutoRenderInput) {
     stage1AutoRenderInput.checked = !!promptSplitSettings.stage1AutoRender;
   }
+  const inDescribe = mode === "describe";
+  if (stage1DescribeLayoutLabel) {
+    stage1DescribeLayoutLabel.hidden = !inDescribe;
+    const layoutGen = generators.find((g) => g.key === "layout-map");
+    if (stage1DescribeLayoutToggle) {
+      stage1DescribeLayoutToggle.disabled = !!layoutGen && !layoutGen.available;
+      stage1DescribeLayoutToggle.checked = !!promptSplitSettings.describeUseLayoutMap;
+    }
+    stage1DescribeLayoutLabel.title = layoutGen && !layoutGen.available
+      ? `Gemini 3.8 Flash layout map unavailable: ${layoutGen.availabilityProblem || "not configured"}`
+      : "Also run Gemini 3.8 Flash layout map so you can attach a clean spatial sketch to sketch-capable visualizers";
+  }
+  renderPendingDescribeSketchPill();
   if (mode === "direct") {
     stage1Summary.textContent = "";
     return;
   }
   const autoRender = !!promptSplitSettings.stage1AutoRender;
   const selectedImageGens = checkedGeneratorKeys().filter((key) => !isDescribeGenKey(key));
-  if (mode === "describe") {
+  if (inDescribe) {
     const selectedDescribers = selectedAvailableDescribeKeys();
+    const layoutGen = generators.find((g) => g.key === "layout-map");
+    const wantGeminiLayout = !!promptSplitSettings.describeUseLayoutMap && (!layoutGen || layoutGen.available);
+    const hasPendingSketch = !!stage1PendingDescribeSketch;
+    const layoutActive = hasPendingSketch || wantGeminiLayout;
+    const nonSketchSelected = layoutActive
+      ? selectedImageGens.filter((key) => {
+        const g = generators.find((item) => item.key === key);
+        return g && !g.sketchCapable;
+      })
+      : [];
     if (selectedDescribers.length === 0) {
       stage1RunBtn.disabled = true;
       stage1RunBtn.textContent = stage1AvailableDescribeOptions().length === 0
@@ -741,25 +919,39 @@ function renderStage1ActionRow() {
       stage1Summary.textContent = problem;
       return;
     }
+    if (autoRender && nonSketchSelected.length > 0) {
+      stage1RunBtn.disabled = true;
+      stage1RunBtn.textContent = "Layout requires sketch visualizers";
+      stage1RunNote.textContent = `Cannot auto-visualize with layout map: ${nonSketchSelected.map(genLabel).join(", ")} cannot follow sketches. Uncheck them below or uncheck auto-render.`;
+      stage1Summary.textContent = "layout requires sketch-capable visualizers";
+      return;
+    }
     stage1RunBtn.disabled = false;
     const baseLabel = selectedDescribers.length === 1
       ? `Describe with ${genLabel(selectedDescribers[0])}`
       : `Describe with ${selectedDescribers.length} models`;
+    const layoutTag = hasPendingSketch
+      ? " + custom sketch"
+      : wantGeminiLayout
+        ? " + Gemini 3.8 layout map"
+        : "";
     if (autoRender) {
       stage1RunBtn.textContent = selectedImageGens.length > 0
         ? `${baseLabel} & visualize (${selectedImageGens.length})`
         : `${baseLabel} & visualize`;
       stage1RunNote.textContent = selectedImageGens.length > 0
-        ? `Auto-visualizes each description (text-only) to ${selectedImageGens.map(genLabel).join(", ")}.`
+        ? `Auto-visualizes each description${layoutTag ? ` (${layoutTag.slice(3)})` : " (text-only)"} to ${selectedImageGens.map(genLabel).join(", ")}.`
         : "Select at least one visualizer image model below to auto-visualize.";
     } else {
-      stage1RunBtn.textContent = baseLabel;
-      stage1RunNote.textContent = "Review or edit each description below, then visualize all to your chosen image model(s).";
+      stage1RunBtn.textContent = wantGeminiLayout ? `${baseLabel} + layout map` : baseLabel;
+      stage1RunNote.textContent = layoutActive
+        ? "Runs descriptions + spatial layout map below, then lets you review or edit the sketch before visualizing."
+        : "Review or edit each description below, then visualize all to your chosen image model(s).";
     }
     const describeNames = selectedDescribers.length <= 2
       ? selectedDescribers.map(genLabel).join(" · ")
       : `${selectedDescribers.length} describe endpoints`;
-    stage1Summary.textContent = autoRender ? `${describeNames} · auto-visualize` : describeNames;
+    stage1Summary.textContent = `${describeNames}${layoutTag}${autoRender ? " · auto-visualize" : ""}`;
     return;
   }
   const writers = ensureStage1WritersForMode(mode);
@@ -803,10 +995,24 @@ function renderStage1ActionRow() {
 
 function setStage1Mode(nextMode, { focus = false } = {}) {
   if (!["direct", "rewrite", "split", "describe"].includes(nextMode)) return;
-  if (stage1Mode !== nextMode) {
+  const prevMode = stage1Mode;
+  if (prevMode !== nextMode) {
     trackTelemetry("stage1.mode", { mode: nextMode });
   }
   stage1Mode = nextMode;
+  if (prevMode !== "describe" && nextMode === "describe") {
+    directModeImageSelection = [...gensRow.querySelectorAll("input:checked")].map((cb) => cb.value);
+    applyComposerImageSelection(savedDescribeVisualizersList());
+  } else if (prevMode === "describe" && nextMode !== "describe") {
+    if (Array.isArray(directModeImageSelection)) {
+      applyComposerImageSelection(directModeImageSelection);
+      directModeImageSelection = null;
+    } else if (typeof updateGeneratorCompatibility === "function") {
+      updateGeneratorCompatibility();
+    }
+  } else if (prevMode !== nextMode && typeof updateGeneratorCompatibility === "function") {
+    updateGeneratorCompatibility();
+  }
   stage1Error.textContent = "";
   for (const tab of stage1Bar.querySelectorAll("[data-stage1-mode]")) {
     const active = tab.dataset.stage1Mode === stage1Mode;
@@ -900,6 +1106,9 @@ function removeStage1Card(cardState) {
     clearInterval(cardState.timer);
     cardState.timer = 0;
   }
+  if (cardState.customSketch?.previewUrl) {
+    URL.revokeObjectURL(cardState.customSketch.previewUrl);
+  }
   cardState.el?.remove();
   const idx = stage1Cards.indexOf(cardState);
   if (idx >= 0) stage1Cards.splice(idx, 1);
@@ -946,6 +1155,7 @@ function saveStage1TraySnapshot() {
           sourceInputIndex: card.sourceInputIndex || 0,
           selectedGens: [...card.selectedGens],
           selectedShape: card.selectedShape || "auto",
+          layoutEnabled: !!card.layoutEnabled,
           editedTextsByKey,
           excludedKeys,
         });
@@ -1094,6 +1304,7 @@ async function hydrateSavedStage1Tray() {
           selectedShape: entry.selectedShape || "auto",
           editedTextsByKey: entry.editedTextsByKey,
           excludedKeys: entry.excludedKeys,
+          layoutEnabled: typeof entry.layoutEnabled === "boolean" ? entry.layoutEnabled : undefined,
         });
         addStage1Card(cardState);
       } catch {
@@ -1281,8 +1492,24 @@ function seriesShapeNoteText(cardState) {
   return "applies to every page";
 }
 
+function cardUsesDescribeLayoutSketch(cardState) {
+  return cardState.kind === "describe"
+    && !!cardState.layoutEnabled
+    && (Boolean(cardState.customSketch) || Boolean(cardState.layoutMap?.ok));
+}
+
+function effectiveDescribeEntryPrompt(cardState, entry) {
+  const baseText = String(entry?.text || "");
+  if (!cardUsesDescribeLayoutSketch(cardState)) return baseText;
+  if (baseText.includes("Composition sketch legend:")) return baseText;
+  const legend = cardState.customSketch?.legendParagraph || cardState.layoutMap?.sketchLegend || "";
+  if (!legend) return baseText;
+  return `${baseText.trimEnd()}\n\n${legend}`;
+}
+
 function visibleAvailableImageGeneratorsForCard(cardState) {
-  const hasImage = cardState.kind === "describe" ? false : cardState.images.length > 0;
+  const usesLayout = cardUsesDescribeLayoutSketch(cardState);
+  const hasImage = cardState.kind === "describe" ? usesLayout : cardState.images.length > 0;
   const explicitAr = effectiveShapeForCard(cardState) !== "auto";
   const listed = new Set(
     [...allGeneratorInputs()]
@@ -1300,19 +1527,22 @@ function visibleAvailableImageGeneratorsForCard(cardState) {
       g.imageCapable &&
       explicitAr &&
       !g.imageAspectOverride;
-    return { gen: g, aspectIncompatible };
+    const sketchIncompatible = usesLayout && !g.sketchCapable;
+    return { gen: g, aspectIncompatible, sketchIncompatible };
   });
 }
 
 function checkStage1CardPromptLimits(cardState) {
   const chosen = [...cardState.selectedGens];
   if (!chosen.length) return [];
-  const hasImage = cardState.kind === "describe" ? false : cardState.images.length > 0;
+  const hasImage = cardState.kind === "describe"
+    ? cardUsesDescribeLayoutSketch(cardState)
+    : cardState.images.length > 0;
   const promptsToCheck = [];
   if (cardState.kind === "describe") {
     for (const entry of cardState.entries) {
       if (entry.status === "ready" && entry.included && String(entry.text || "").trim()) {
-        promptsToCheck.push({ label: entry.label, text: entry.text });
+        promptsToCheck.push({ label: entry.label, text: effectiveDescribeEntryPrompt(cardState, entry) });
       }
     }
   } else if (cardState.kind === "split" && cardState.plan?.imageCount >= 2) {
@@ -1371,14 +1601,17 @@ function refreshStage1CardPicker(cardState) {
   const grid = cardState.pickerHost.querySelector(".stage1-gen-list");
   if (grid) {
     grid.replaceChildren();
-    for (const { gen, aspectIncompatible } of items) {
+    for (const { gen, aspectIncompatible, sketchIncompatible } of items) {
       const pill = document.createElement("label");
       pill.className = "stage1-gen-pill";
       const checked = !aspectIncompatible && cardState.selectedGens.has(gen.key);
       pill.classList.toggle("checked", checked);
       pill.classList.toggle("unavailable", aspectIncompatible);
+      pill.classList.toggle("sketch-incompatible", sketchIncompatible);
       if (aspectIncompatible) {
         pill.title = `${genLabel(gen.key)} cannot override output AR with an input image; choose match input image to enable it`;
+      } else if (sketchIncompatible) {
+        pill.title = `${genLabel(gen.key)} cannot follow a spatial layout sketch; uncheck it or disable the layout map`;
       }
       const input = document.createElement("input");
       input.type = "checkbox";
@@ -1389,14 +1622,47 @@ function refreshStage1CardPicker(cardState) {
         if (input.checked) cardState.selectedGens.add(gen.key);
         else cardState.selectedGens.delete(gen.key);
         pill.classList.toggle("checked", input.checked);
-        refreshStage1CardRenderState(cardState);
+        refreshStage1CardPicker(cardState);
         saveStage1TraySnapshot();
       });
       const text = document.createElement("span");
-      text.textContent = genLabel(gen.key);
+      text.textContent = sketchIncompatible ? `${genLabel(gen.key)} (no sketch)` : genLabel(gen.key);
       pill.append(input, text);
       grid.appendChild(pill);
     }
+  }
+
+  let sketchNotice = cardState.pickerHost.querySelector(".stage1-sketch-notice");
+  const blockedBySketch = items
+    .filter((x) => x.sketchIncompatible && cardState.selectedGens.has(x.gen.key))
+    .map((x) => x.gen.key);
+  if (blockedBySketch.length > 0) {
+    if (!sketchNotice) {
+      sketchNotice = document.createElement("div");
+      sketchNotice.className = "stage1-sketch-notice";
+      sketchNotice.setAttribute("role", "status");
+      if (grid && grid.nextSibling) {
+        cardState.pickerHost.insertBefore(sketchNotice, grid.nextSibling);
+      } else {
+        cardState.pickerHost.appendChild(sketchNotice);
+      }
+    }
+    const msg = document.createElement("span");
+    msg.textContent = `Layout map requires sketch-capable endpoints; ${blockedBySketch.map(genLabel).join(", ")} cannot follow sketches.`;
+    const fixBtn = document.createElement("button");
+    fixBtn.type = "button";
+    fixBtn.className = "sketch-compat-fix";
+    fixBtn.textContent = "Deselect non-sketch endpoints";
+    fixBtn.addEventListener("click", () => {
+      for (const key of blockedBySketch) cardState.selectedGens.delete(key);
+      refreshStage1CardPicker(cardState);
+      saveStage1TraySnapshot();
+    });
+    sketchNotice.replaceChildren(msg, fixBtn);
+    sketchNotice.hidden = false;
+  } else if (sketchNotice) {
+    sketchNotice.hidden = true;
+    sketchNotice.replaceChildren();
   }
 
   let aspectNotice = cardState.pickerHost.querySelector(".stage1-aspect-notice");
@@ -1413,12 +1679,15 @@ function refreshStage1CardPicker(cardState) {
       }
     }
     const shapeKey = effectiveShapeForCard(cardState);
-    const shapeLabel = stage1ShapeLabel(shapeKey, cardState.images.length > 0);
+    const usesLayout = cardUsesDescribeLayoutSketch(cardState);
+    const shapeLabel = stage1ShapeLabel(shapeKey, usesLayout || cardState.images.length > 0);
     const msg = document.createElement("span");
     const listText = typeof formatAspectDisabledModelList === "function"
       ? formatAspectDisabledModelList(blockedByAspect)
       : blockedByAspect.map(genLabel).join(", ");
-    msg.textContent = `Output AR (${shapeLabel}) disables ${listText} while an image is attached.`;
+    msg.textContent = usesLayout
+      ? `Output AR (${shapeLabel}) disables ${listText} while sending a layout sketch.`
+      : `Output AR (${shapeLabel}) disables ${listText} while an image is attached.`;
     const fixBtn = document.createElement("button");
     fixBtn.type = "button";
     fixBtn.className = "aspect-compat-fix";
@@ -1482,15 +1751,30 @@ function refreshStage1CardRenderState(cardState) {
     const busy = cardState.rendering;
     if (cardState.kind === "describe") {
       const hasPending = cardState.entries.some((entry) => entry.status === "running");
+      const layoutPending = !!cardState.layoutRequested && !cardState.layoutMap && !cardState.customSketch;
+      const usesLayout = cardUsesDescribeLayoutSketch(cardState);
+      const nonSketchSelected = usesLayout
+        ? [...cardState.selectedGens].filter((key) => {
+          const g = generators.find((item) => item.key === key);
+          return g && !g.sketchCapable;
+        })
+        : [];
       const readyIncluded = cardState.entries.filter(
         (entry) => entry.included && entry.status === "ready" && String(entry.text || "").trim());
       const hasEmptyIncluded = cardState.entries.some(
         (entry) => entry.included && entry.status === "ready" && !String(entry.text || "").trim());
-      renderBtn.disabled = busy || hasPending || count === 0 || hasEmptyIncluded || readyIncluded.length === 0;
+      renderBtn.disabled =
+        busy || hasPending || layoutPending || count === 0 || hasEmptyIncluded
+        || readyIncluded.length === 0 || nonSketchSelected.length > 0;
+      const layoutTag = usesLayout ? " + layout map" : "";
       if (busy) {
         renderBtn.textContent = `Starting ${readyIncluded.length} visualization job${readyIncluded.length === 1 ? "" : "s"}…`;
       } else if (hasPending) {
         renderBtn.textContent = "Waiting for describers…";
+      } else if (layoutPending) {
+        renderBtn.textContent = "Waiting for Gemini 3.8 layout map…";
+      } else if (nonSketchSelected.length > 0) {
+        renderBtn.textContent = "Deselect non-sketch visualizers";
       } else if (hasEmptyIncluded) {
         renderBtn.textContent = "Included description is empty";
       } else if (readyIncluded.length === 0) {
@@ -1499,14 +1783,16 @@ function refreshStage1CardRenderState(cardState) {
         renderBtn.textContent = "Pick visualizer models to run";
       } else {
         renderBtn.textContent =
-          `Visualize ${readyIncluded.length} description${readyIncluded.length === 1 ? "" : "s"} × ${count} model${count === 1 ? "" : "s"}`;
+          `Visualize ${readyIncluded.length} description${readyIncluded.length === 1 ? "" : "s"} × ${count} model${count === 1 ? "" : "s"}${layoutTag}`;
       }
       for (const entry of cardState.entries) {
         const entryBtn = cardState.el.querySelector(
           `.stage1-describe-entry[data-entry-key="${CSS.escape(entry.key)}"] .stage1-describe-entry-viz`);
         if (entryBtn) {
           entryBtn.disabled =
-            busy || entry.rendering || count === 0 || entry.status !== "ready" || !String(entry.text || "").trim();
+            busy || entry.rendering || layoutPending || count === 0
+            || entry.status !== "ready" || !String(entry.text || "").trim()
+            || nonSketchSelected.length > 0;
         }
       }
       return;
@@ -2158,6 +2444,25 @@ function buildDescribeEntriesFromApi(apiData, inputIndex, editedTextsByKey, excl
   return entries;
 }
 
+function findApiLayoutMap(apiData, inputIndex) {
+  const list = Array.isArray(apiData?.layoutMaps) ? apiData.layoutMaps : [];
+  const raw = list.find((m) => Number(m.inputIndex) === Number(inputIndex)) || null;
+  if (!raw) return null;
+  if (!raw.ok) {
+    return { ok: false, error: raw.error || "Gemini 3.8 layout map failed." };
+  }
+  return {
+    ok: true,
+    error: "",
+    summary: raw.summary || "",
+    sourceWidth: raw.sourceWidth || 512,
+    sourceHeight: raw.sourceHeight || 512,
+    regions: Array.isArray(raw.regions) ? raw.regions : [],
+    sketchLegend: raw.sketchLegend || buildLayoutLegendFallbackFromRegions(raw.regions, raw.summary || ""),
+    sketchUrl: raw.sketchUrl || `api/jobs/${encodeURIComponent(apiData.jobId)}/layout-map-sketch/${Number(inputIndex) || 0}`,
+  };
+}
+
 function createDescribeCardStateFromApi(apiData, {
   inputIndex = 0,
   initialGens = null,
@@ -2166,6 +2471,7 @@ function createDescribeCardStateFromApi(apiData, {
   excludedKeys = null,
   autoRender = false,
   capturedOptions = null,
+  layoutEnabled = undefined,
 } = {}) {
   const inputCount = Math.max(1, Number(apiData.inputCount) || 1);
   const clampedIdx = Math.min(Math.max(0, Number(inputIndex) || 0), inputCount - 1);
@@ -2173,6 +2479,7 @@ function createDescribeCardStateFromApi(apiData, {
     ? initialGens.filter((key) => !isDescribeGenKey(key))
     : checkedGeneratorKeys().filter((key) => !isDescribeGenKey(key));
   const entries = buildDescribeEntriesFromApi(apiData, clampedIdx, editedTextsByKey, excludedKeys);
+  const layoutMap = findApiLayoutMap(apiData, clampedIdx);
   const hasRunning = entries.some((entry) => entry.status === "running");
   const hasReady = entries.some((entry) => entry.status === "ready");
   return {
@@ -2187,6 +2494,10 @@ function createDescribeCardStateFromApi(apiData, {
     imageMeta: null,
     describeKeys: entries.map((entry) => entry.key),
     entries,
+    layoutRequested: false,
+    layoutMap,
+    customSketch: null,
+    layoutEnabled: typeof layoutEnabled === "boolean" ? layoutEnabled : Boolean(layoutMap?.ok),
     status: hasRunning ? "running" : (hasReady ? "ready" : "error"),
     selectedGens: new Set(resolvedGens),
     autoRender: !!autoRender,
@@ -2205,6 +2516,284 @@ function createDescribeCardStateFromApi(apiData, {
     el: null,
     pickerHost: null,
   };
+}
+
+function replaceCardCustomSketch(cardState, next) {
+  if (cardState.customSketch?.previewUrl) {
+    URL.revokeObjectURL(cardState.customSketch.previewUrl);
+  }
+  if (!next || !next.file) {
+    cardState.customSketch = null;
+  } else {
+    cardState.customSketch = {
+      file: next.file,
+      state: next.state,
+      legendParagraph: next.legendParagraph || "",
+      previewUrl: URL.createObjectURL(next.file),
+    };
+    cardState.layoutEnabled = true;
+  }
+}
+
+async function openCardLayoutSketchEditor(cardState) {
+  if (typeof window.openSketchEditorForCallback !== "function") {
+    throw new Error("Sketch editor is not loaded.");
+  }
+  if (cardState.customSketch?.file && cardState.customSketch?.state) {
+    await window.openSketchEditorForCallback({
+      blob: cardState.customSketch.file,
+      state: cardState.customSketch.state,
+      notice: "Editing your custom Stage-1 layout sketch. Attach Sketch to update it.",
+      onAttach: (result) => {
+        replaceCardCustomSketch(cardState, result);
+        refreshDescribeLayoutBox(cardState);
+        refreshStage1CardPicker(cardState);
+        saveStage1TraySnapshot();
+      },
+    });
+    return;
+  }
+  if (cardState.layoutMap?.ok && cardState.layoutMap.sketchUrl) {
+    const resp = await fetch(apiUrl(cardState.layoutMap.sketchUrl));
+    if (!resp.ok) {
+      throw new Error(`Could not load Gemini layout sketch (HTTP ${resp.status}).`);
+    }
+    const blob = await resp.blob();
+    const state = buildSketchStateFromLayoutMap(cardState.layoutMap);
+    await window.openSketchEditorForCallback({
+      blob,
+      state,
+      notice: "Editing Gemini 3.8 Flash layout map. Attach Sketch to use your edited version.",
+      onAttach: (result) => {
+        replaceCardCustomSketch(cardState, result);
+        refreshDescribeLayoutBox(cardState);
+        refreshStage1CardPicker(cardState);
+        saveStage1TraySnapshot();
+      },
+    });
+    return;
+  }
+  await window.openSketchEditorForCallback({
+    width: cardState.imageMeta?.width || 0,
+    height: cardState.imageMeta?.height || 0,
+    notice: "Draw colored regions to lay out the visualized scene. Attach Sketch to use it with sketch-capable visualizers.",
+    onAttach: (result) => {
+      replaceCardCustomSketch(cardState, result);
+      refreshDescribeLayoutBox(cardState);
+      refreshStage1CardPicker(cardState);
+      saveStage1TraySnapshot();
+    },
+  });
+}
+
+function buildDescribeLayoutBox(cardState) {
+  const box = document.createElement("div");
+  box.className = "stage1-describe-layout-box";
+
+  if (cardState.customSketch) {
+    const head = document.createElement("div");
+    head.className = "stage1-describe-layout-head";
+    const label = document.createElement("label");
+    label.className = "stage1-describe-layout-send-label";
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.className = "stage1-describe-layout-send";
+    toggle.checked = !!cardState.layoutEnabled;
+    toggle.addEventListener("change", () => {
+      cardState.layoutEnabled = toggle.checked;
+      refreshDescribeLayoutBox(cardState);
+      refreshStage1CardPicker(cardState);
+      saveStage1TraySnapshot();
+    });
+    const span = document.createElement("span");
+    span.textContent = "Send custom sketch map to visualizer (sketch-capable only)";
+    label.append(toggle, span);
+    head.appendChild(label);
+
+    const actions = document.createElement("div");
+    actions.className = "stage1-describe-layout-actions";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "stage1-describe-layout-edit";
+    editBtn.textContent = "Edit in sketch editor";
+    editBtn.addEventListener("click", () => {
+      openCardLayoutSketchEditor(cardState).catch((err) => {
+        setStage1CardActionStatus(cardState, `Sketch editor failed: ${err.message || err}`, "error");
+      });
+    });
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "stage1-describe-layout-reset";
+    resetBtn.textContent = cardState.layoutMap?.ok ? "Reset to Gemini map" : "Remove custom sketch";
+    resetBtn.addEventListener("click", () => {
+      replaceCardCustomSketch(cardState, null);
+      if (!cardState.layoutMap?.ok) cardState.layoutEnabled = false;
+      else cardState.layoutEnabled = true;
+      refreshDescribeLayoutBox(cardState);
+      refreshStage1CardPicker(cardState);
+      saveStage1TraySnapshot();
+    });
+    actions.append(editBtn, resetBtn);
+    head.appendChild(actions);
+    box.appendChild(head);
+
+    const preview = document.createElement("div");
+    preview.className = "stage1-describe-layout-preview";
+    const img = document.createElement("img");
+    img.src = cardState.customSketch.previewUrl;
+    img.alt = "Custom layout sketch map";
+    preview.appendChild(img);
+
+    const chips = document.createElement("div");
+    chips.className = "stage1-describe-layout-regions";
+    const meanings = Array.isArray(cardState.customSketch.state?.meanings)
+      ? cardState.customSketch.state.meanings
+      : [];
+    meanings.forEach((meaning, idx) => {
+      if (!meaning) return;
+      const chip = document.createElement("span");
+      chip.className = "stage1-layout-region-chip";
+      const dot = document.createElement("span");
+      dot.className = "stage1-layout-swatch";
+      dot.style.background = Stage1LayoutPalette[idx]?.hex || "#888";
+      const txt = document.createElement("span");
+      txt.textContent = meaning;
+      chip.append(dot, txt);
+      chips.appendChild(chip);
+    });
+    preview.appendChild(chips);
+    box.appendChild(preview);
+    return box;
+  }
+
+  if (cardState.layoutRequested && !cardState.layoutMap) {
+    const waitLine = document.createElement("p");
+    waitLine.className = "stage1-describe-layout-status";
+    waitLine.textContent = "Running Gemini 3.8 Flash layout map…";
+    box.appendChild(waitLine);
+    return box;
+  }
+
+  if (cardState.layoutMap && !cardState.layoutMap.ok) {
+    const errRow = document.createElement("div");
+    errRow.className = "stage1-describe-layout-head";
+    const errText = document.createElement("span");
+    errText.className = "stage1-describe-layout-error";
+    errText.textContent = `Gemini 3.8 layout map failed: ${cardState.layoutMap.error}`;
+    const drawBtn = document.createElement("button");
+    drawBtn.type = "button";
+    drawBtn.className = "stage1-describe-layout-draw";
+    drawBtn.textContent = "Sketch layout map";
+    drawBtn.addEventListener("click", () => {
+      openCardLayoutSketchEditor(cardState).catch((err) => {
+        setStage1CardActionStatus(cardState, `Sketch editor failed: ${err.message || err}`, "error");
+      });
+    });
+    errRow.append(errText, drawBtn);
+    box.appendChild(errRow);
+    return box;
+  }
+
+  if (cardState.layoutMap?.ok) {
+    const head = document.createElement("div");
+    head.className = "stage1-describe-layout-head";
+    const label = document.createElement("label");
+    label.className = "stage1-describe-layout-send-label";
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.className = "stage1-describe-layout-send";
+    toggle.checked = !!cardState.layoutEnabled;
+    toggle.addEventListener("change", () => {
+      cardState.layoutEnabled = toggle.checked;
+      refreshDescribeLayoutBox(cardState);
+      refreshStage1CardPicker(cardState);
+      saveStage1TraySnapshot();
+    });
+    const span = document.createElement("span");
+    span.textContent = "Send Gemini 3.8 layout map to visualizer (sketch-capable only)";
+    label.append(toggle, span);
+    head.appendChild(label);
+
+    const actions = document.createElement("div");
+    actions.className = "stage1-describe-layout-actions";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "stage1-describe-layout-edit";
+    editBtn.textContent = "Edit in sketch editor";
+    editBtn.addEventListener("click", () => {
+      openCardLayoutSketchEditor(cardState).catch((err) => {
+        setStage1CardActionStatus(cardState, `Sketch editor failed: ${err.message || err}`, "error");
+      });
+    });
+    actions.appendChild(editBtn);
+    head.appendChild(actions);
+    box.appendChild(head);
+
+    const preview = document.createElement("div");
+    preview.className = "stage1-describe-layout-preview";
+    const img = document.createElement("img");
+    img.src = apiUrl(cardState.layoutMap.sketchUrl);
+    img.alt = "Clean 8-color Gemini 3.8 layout map";
+    preview.appendChild(img);
+
+    const meta = document.createElement("div");
+    meta.className = "stage1-describe-layout-meta";
+    if (cardState.layoutMap.summary) {
+      const sum = document.createElement("p");
+      sum.className = "stage1-describe-layout-summary";
+      sum.textContent = cardState.layoutMap.summary;
+      meta.appendChild(sum);
+    }
+    const chips = document.createElement("div");
+    chips.className = "stage1-describe-layout-regions";
+    (cardState.layoutMap.regions || []).forEach((region, idx) => {
+      const chip = document.createElement("span");
+      chip.className = "stage1-layout-region-chip";
+      const dot = document.createElement("span");
+      dot.className = "stage1-layout-swatch";
+      dot.style.background = Stage1LayoutPalette[idx]?.hex || "#888";
+      const txt = document.createElement("span");
+      txt.textContent = region.label || `Region ${idx + 1}`;
+      chip.append(dot, txt);
+      chips.appendChild(chip);
+    });
+    meta.appendChild(chips);
+    preview.appendChild(meta);
+    box.appendChild(preview);
+    return box;
+  }
+
+  const idleRow = document.createElement("div");
+  idleRow.className = "stage1-describe-layout-head";
+  const drawBtn = document.createElement("button");
+  drawBtn.type = "button";
+  drawBtn.className = "stage1-describe-layout-draw";
+  drawBtn.textContent = "+ Sketch layout map";
+  drawBtn.title = "Draw an 8-color spatial layout sketch to send alongside these descriptions";
+  drawBtn.addEventListener("click", () => {
+    openCardLayoutSketchEditor(cardState).catch((err) => {
+      setStage1CardActionStatus(cardState, `Sketch editor failed: ${err.message || err}`, "error");
+    });
+  });
+  const idleNote = document.createElement("span");
+  idleNote.className = "stage1-describe-layout-idle-note";
+  idleNote.textContent = "Optional: guide composition with a custom 8-color spatial sketch.";
+  idleRow.append(drawBtn, idleNote);
+  box.appendChild(idleRow);
+  return box;
+}
+
+function refreshDescribeLayoutBox(cardState) {
+  if (!cardState.el?.isConnected) return;
+  const existing = cardState.el.querySelector(":scope > .stage1-card-body > .stage1-describe-layout-box");
+  const next = buildDescribeLayoutBox(cardState);
+  if (existing) existing.replaceWith(next);
+  const note = cardState.el.querySelector(".stage1-describe-source-note");
+  if (note) {
+    note.textContent = cardUsesDescribeLayoutSketch(cardState)
+      ? "Visualizations send each description plus the clean layout sketch without re-attaching the original image."
+      : "Visualizations run text-only from each description without re-attaching this image.";
+  }
 }
 
 function syncDescribeEntryDom(cardState, entryKey) {
@@ -2316,6 +2905,10 @@ function paintStage1DescribeCard(cardState) {
       const nextIdx = Number(inputSelect.value) || 0;
       cardState.sourceInputIndex = nextIdx;
       cardState.entries = buildDescribeEntriesFromApi(cardState.apiData, nextIdx, null, null);
+      cardState.layoutMap = findApiLayoutMap(cardState.apiData, nextIdx);
+      if (cardState.layoutMap?.ok && !cardState.customSketch) {
+        cardState.layoutEnabled = true;
+      }
       const hasReady = cardState.entries.some((e) => e.status === "ready");
       const hasRunning = cardState.entries.some((e) => e.status === "running");
       cardState.status = hasRunning ? "running" : (hasReady ? "ready" : "error");
@@ -2332,7 +2925,9 @@ function paintStage1DescribeCard(cardState) {
   if (cardState.instruction) instrLine.title = cardState.instruction;
   const textOnlyNote = document.createElement("p");
   textOnlyNote.className = "stage1-describe-source-note";
-  textOnlyNote.textContent = "Visualizations run text-only from each description without re-attaching this image.";
+  textOnlyNote.textContent = cardUsesDescribeLayoutSketch(cardState)
+    ? "Visualizations send each description plus the clean layout sketch without re-attaching the original image."
+    : "Visualizations run text-only from each description without re-attaching this image.";
   sourceText.append(step1Line, instrLine, textOnlyNote);
   sourceWrap.appendChild(sourceText);
   card.appendChild(sourceWrap);
@@ -2343,8 +2938,9 @@ function paintStage1DescribeCard(cardState) {
   if (cardState.autoRender && cardState.status === "running" && cardState.selectedGens.size > 0) {
     const autoNote = document.createElement("p");
     autoNote.className = "stage1-card-auto-note";
-    autoNote.textContent =
-      `Auto-visualize is on — will render each completed description (text-only) to ${[...cardState.selectedGens].map(genLabel).join(", ")}.`;
+    autoNote.textContent = cardUsesDescribeLayoutSketch(cardState)
+      ? `Auto-visualize is on — will render each description + layout sketch to ${[...cardState.selectedGens].map(genLabel).join(", ")}.`
+      : `Auto-visualize is on — will render each completed description (text-only) to ${[...cardState.selectedGens].map(genLabel).join(", ")}.`;
     body.appendChild(autoNote);
   }
 
@@ -2354,6 +2950,8 @@ function paintStage1DescribeCard(cardState) {
     entriesHost.appendChild(buildDescribeEntryElement(cardState, entry));
   }
   body.appendChild(entriesHost);
+
+  body.appendChild(buildDescribeLayoutBox(cardState));
 
   const picker = buildStage1ChildPicker(cardState);
   cardState.pickerHost = picker;
@@ -2395,8 +2993,15 @@ async function submitDescribeVisualizationJob({
   groupIndex = 0,
   groupCount = 0,
 }) {
+  const usesLayout = cardUsesDescribeLayoutSketch(cardState);
+  const layoutMode = !usesLayout
+    ? ""
+    : cardState.customSketch
+      ? "custom-sketch"
+      : "gemini-layout";
+  const submittedPrompt = effectiveDescribeEntryPrompt(cardState, entry);
   const form = new FormData();
-  form.append("prompt", entry.text);
+  form.append("prompt", submittedPrompt);
   form.append("user", user);
   form.append("generators", gens.join(","));
   for (const [name, value] of Object.entries(opts)) {
@@ -2406,6 +3011,13 @@ async function submitDescribeVisualizationJob({
   form.append("describeJobId", cardState.describeJobId);
   form.append("describeGenerator", entry.key);
   form.append("describeInputIndex", String(cardState.sourceInputIndex || 0));
+  if (layoutMode) {
+    form.append("describeLayoutMode", layoutMode);
+  }
+  if (layoutMode === "custom-sketch" && cardState.customSketch?.file) {
+    form.append("images", cardState.customSketch.file, "sketch.png");
+    form.append("sketchComposer", JSON.stringify({ ...cardState.customSketch.state, inputIndex: 0 }));
+  }
   if (groupId) {
     form.append("describeGroupId", groupId);
     form.append("describeGroupIndex", String(groupIndex));
@@ -2420,7 +3032,7 @@ async function submitDescribeVisualizationJob({
       status: parsed.status,
       reason: parsed.code || "http_error",
       json: parsed.json,
-      hasImage: false,
+      hasImage: usesLayout,
       shape: opts.shape || "auto",
       genCount: gens.length,
     });
@@ -2432,11 +3044,11 @@ async function submitDescribeVisualizationJob({
   ownedJobIds.add(body.id);
   addJobCard(
     body.id,
-    entry.text,
+    body.prompt || submittedPrompt,
     gens,
-    false,
+    usesLayout,
     Date.now(),
-    0,
+    usesLayout ? 1 : 0,
     {
       user: body.user || user,
       originalUser: body.originalUser || body.user || user,
@@ -2494,7 +3106,7 @@ async function visualizeDescribeEntry(cardState, entry) {
         status: 0,
         reason: "network_error",
         json: false,
-        hasImage: false,
+        hasImage: cardUsesDescribeLayoutSketch(cardState),
         shape: opts.shape || "auto",
         genCount: gens.length,
       });
@@ -2576,7 +3188,7 @@ async function renderStage1DescribeCard(cardState, { auto = false } = {}) {
         status: 0,
         reason: "network_error",
         json: false,
-        hasImage: false,
+        hasImage: cardUsesDescribeLayoutSketch(cardState),
         shape: opts.shape || "auto",
         genCount: gens.length,
       });
@@ -2597,7 +3209,8 @@ async function renderStage1DescribeCard(cardState, { auto = false } = {}) {
 
 function finalizeDescribeCardIfComplete(cardState) {
   const hasRunning = cardState.entries.some((entry) => entry.status === "running");
-  if (hasRunning) return;
+  const layoutPending = !!cardState.layoutRequested && !cardState.layoutMap && !cardState.customSketch;
+  if (hasRunning || layoutPending) return;
   if (cardState.timer) {
     clearInterval(cardState.timer);
     cardState.timer = 0;
@@ -2608,7 +3221,8 @@ function finalizeDescribeCardIfComplete(cardState) {
     cardState.el.dataset.status = cardState.status;
     updateStage1DescribeCardBadge(cardState);
     cardState.el.querySelector(".stage1-card-auto-note")?.remove();
-    refreshStage1CardRenderState(cardState);
+    refreshDescribeLayoutBox(cardState);
+    refreshStage1CardPicker(cardState);
     updateStage1TrayHeader();
     if (cardState.status === "ready") saveStage1TraySnapshot();
   }
@@ -2618,6 +3232,13 @@ function finalizeDescribeCardIfComplete(cardState) {
     readyCount,
     durMs: Math.max(0, Date.now() - cardState.startedAt),
   });
+  const usesLayout = cardUsesDescribeLayoutSketch(cardState);
+  const nonSketchSelected = usesLayout
+    ? [...cardState.selectedGens].filter((key) => {
+      const g = generators.find((item) => item.key === key);
+      return g && !g.sketchCapable;
+    })
+    : [];
   if (cardState.status === "ready"
       && cardState.autoRender
       && !cardState.autoVisualized
@@ -2629,6 +3250,12 @@ function finalizeDescribeCardIfComplete(cardState) {
         cardState,
         "Auto-visualize paused: select at least one visualizer image model below, then click Visualize.",
         "error");
+    } else if (nonSketchSelected.length > 0) {
+      cardState.autoVisualized = true;
+      setStage1CardActionStatus(
+        cardState,
+        `Auto-visualize paused: layout map requires sketch-capable endpoints (${nonSketchSelected.map(genLabel).join(", ")} cannot accept sketches).`,
+        "error");
     } else if (checkStage1CardPromptLimits(cardState).some((issue) => issue.action === "fail")) {
       cardState.autoVisualized = true;
       setStage1CardActionStatus(
@@ -2639,6 +3266,27 @@ function finalizeDescribeCardIfComplete(cardState) {
       void renderStage1DescribeCard(cardState, { auto: true });
     }
   }
+}
+
+function hydrateDescribeLayoutMapFromApi(cardState) {
+  if (!cardState.describeJobId || cardState._layoutHydrating) return;
+  cardState._layoutHydrating = true;
+  fetch(apiUrl(`api/jobs/${encodeURIComponent(cardState.describeJobId)}/describe-results`))
+    .then((resp) => readApiResponse(resp))
+    .then((parsed) => {
+      if (!parsed.ok) return;
+      const lm = findApiLayoutMap(parsed.data, cardState.sourceInputIndex || 0);
+      if (!lm) return;
+      cardState.layoutMap = lm;
+      if (lm.ok && !cardState.customSketch) cardState.layoutEnabled = true;
+      refreshDescribeLayoutBox(cardState);
+      refreshStage1CardPicker(cardState);
+      finalizeDescribeCardIfComplete(cardState);
+    })
+    .catch(() => {})
+    .finally(() => {
+      cardState._layoutHydrating = false;
+    });
 }
 
 function syncStage1DescribeCardFromJobDom(cardState) {
@@ -2671,6 +3319,20 @@ function syncStage1DescribeCardFromJobDom(cardState) {
       syncDescribeEntryDom(cardState, entry.key);
     }
   }
+  if (cardState.layoutRequested && !cardState.layoutMap) {
+    const layoutCell = jobCard.querySelector('.cell[data-gen="layout-map"]');
+    if (layoutCell?.dataset.state === "done") {
+      hydrateDescribeLayoutMapFromApi(cardState);
+    } else if (layoutCell?.dataset.state === "error") {
+      cardState.layoutMap = {
+        ok: false,
+        error: layoutCell.querySelector(".cell-status")?.textContent || "Gemini 3.8 layout map failed.",
+      };
+      refreshDescribeLayoutBox(cardState);
+      refreshStage1CardPicker(cardState);
+      updatedAny = true;
+    }
+  }
   if (jobCard.dataset.state === "done" || jobCard.dataset.state === "error") {
     for (const entry of cardState.entries) {
       if (entry.status === "running") {
@@ -2679,6 +3341,16 @@ function syncStage1DescribeCardFromJobDom(cardState) {
         entry.included = false;
         syncDescribeEntryDom(cardState, entry.key);
       }
+    }
+    if (cardState.layoutRequested && !cardState.layoutMap) {
+      const layoutCell = jobCard.querySelector('.cell[data-gen="layout-map"]');
+      if (layoutCell?.dataset.state === "done") {
+        hydrateDescribeLayoutMapFromApi(cardState);
+        return;
+      }
+      cardState.layoutMap = { ok: false, error: "Gemini 3.8 layout map did not complete." };
+      refreshDescribeLayoutBox(cardState);
+      refreshStage1CardPicker(cardState);
     }
     finalizeDescribeCardIfComplete(cardState);
   } else if (updatedAny) {
@@ -2691,7 +3363,33 @@ window.onStage1DescribeJobEvent = function onStage1DescribeJobEvent(jobId, evt) 
   const matching = stage1Cards.filter((card) => card.kind === "describe" && card.describeJobId === jobId);
   if (!matching.length) return;
   for (const cardState of matching) {
-    if (evt.type === "gen-result" && evt.gen && cardState.describeKeys.includes(evt.gen)) {
+    if (evt.type === "gen-result" && evt.gen === "layout-map" && cardState.layoutRequested) {
+      if (evt.ok && Array.isArray(evt.layouts)) {
+        const idx = cardState.sourceInputIndex || 0;
+        const matched = evt.layouts.find((l) => Number(l.inputIndex) === idx) || (idx === 0 ? evt.layouts[0] : null);
+        if (matched && Array.isArray(matched.regions) && matched.regions.length > 0) {
+          cardState.layoutMap = {
+            ok: true,
+            error: "",
+            summary: matched.summary || "",
+            sourceWidth: matched.sourceWidth || 512,
+            sourceHeight: matched.sourceHeight || 512,
+            regions: matched.regions,
+            sketchLegend: buildLayoutLegendFallbackFromRegions(matched.regions, matched.summary || ""),
+            sketchUrl: `api/jobs/${encodeURIComponent(cardState.describeJobId)}/layout-map-sketch/${idx}`,
+          };
+          if (!cardState.customSketch) cardState.layoutEnabled = true;
+        } else {
+          cardState.layoutMap = { ok: false, error: "Layout map returned no spatial regions." };
+        }
+      } else {
+        cardState.layoutMap = { ok: false, error: evt.error || "Gemini 3.8 layout map failed." };
+      }
+      refreshDescribeLayoutBox(cardState);
+      refreshStage1CardPicker(cardState);
+      finalizeDescribeCardIfComplete(cardState);
+      saveStage1TraySnapshot();
+    } else if (evt.type === "gen-result" && evt.gen && cardState.describeKeys.includes(evt.gen)) {
       let entry = cardState.entries.find((e) => e.key === evt.gen);
       if (!entry) {
         entry = {
@@ -2731,6 +3429,7 @@ window.onStage1DescribeJobEvent = function onStage1DescribeJobEvent(jobId, evt) 
       }
       syncDescribeEntryDom(cardState, entry.key);
       if (entry.status === "ready") saveStage1TraySnapshot();
+      finalizeDescribeCardIfComplete(cardState);
     } else if (evt.type === "job-done") {
       for (const entry of cardState.entries) {
         if (entry.status === "running") {
@@ -2739,6 +3438,11 @@ window.onStage1DescribeJobEvent = function onStage1DescribeJobEvent(jobId, evt) 
           entry.included = false;
           syncDescribeEntryDom(cardState, entry.key);
         }
+      }
+      if (cardState.layoutRequested && !cardState.layoutMap) {
+        cardState.layoutMap = { ok: false, error: "Gemini 3.8 layout map did not complete." };
+        refreshDescribeLayoutBox(cardState);
+        refreshStage1CardPicker(cardState);
       }
       finalizeDescribeCardIfComplete(cardState);
     }
@@ -2798,10 +3502,24 @@ async function startStage1DescribeRun(via = "click") {
   }
   const initialGens = checkedGeneratorKeys().filter((key) => !isDescribeGenKey(key));
   const autoRender = !!promptSplitSettings.stage1AutoRender;
+  const layoutGen = generators.find((g) => g.key === "layout-map");
+  const useLayoutMap = !!promptSplitSettings.describeUseLayoutMap && !!layoutGen?.available;
+  const hasPendingSketch = !!stage1PendingDescribeSketch;
   if (autoRender && !initialGens.length) {
     stage1Error.textContent =
       "Select at least one visualizer image model below to auto-visualize, or uncheck auto-render to review descriptions first.";
     return;
+  }
+  if (autoRender && (useLayoutMap || hasPendingSketch)) {
+    const nonSketch = initialGens.filter((key) => {
+      const g = generators.find((item) => item.key === key);
+      return g && !g.sketchCapable;
+    });
+    if (nonSketch.length > 0) {
+      stage1Error.textContent =
+        `Cannot auto-visualize with layout map: ${nonSketch.map(genLabel).join(", ")} cannot follow sketches. Uncheck them or uncheck auto-render.`;
+      return;
+    }
   }
 
   const instruction = stage1DescribeInstruction ? stage1DescribeInstruction.value : "";
@@ -2809,6 +3527,7 @@ async function startStage1DescribeRun(via = "click") {
   const duplicate = stage1Cards.find((card) =>
     card.kind === "describe"
     && card.status === "running"
+    && !!card.layoutRequested === useLayoutMap
     && card.instruction === instruction
     && card.describeKeys.join(",") === selectedDescribers.join(",")
     && card.imageMeta?.name === imageMeta.name
@@ -2819,13 +3538,14 @@ async function startStage1DescribeRun(via = "click") {
     return;
   }
 
+  const requestGens = useLayoutMap ? [...selectedDescribers, "layout-map"] : [...selectedDescribers];
   const capturedOptions = currentOutputOptions(true);
   stage1RunBtn.disabled = true;
   try {
     const form = new FormData();
     form.append("prompt", instruction);
     form.append("user", user);
-    form.append("generators", selectedDescribers.join(","));
+    form.append("generators", requestGens.join(","));
     form.append("shape", "auto");
     form.append("n", "1");
     form.append("generatorExtraTexts", "{}");
@@ -2841,7 +3561,7 @@ async function startStage1DescribeRun(via = "click") {
         json: parsed.json,
         hasImage: true,
         shape: "auto",
-        genCount: selectedDescribers.length,
+        genCount: requestGens.length,
       });
       const err = new Error(parsed.error || `HTTP ${parsed.status}`);
       err._submitTelemetryTracked = true;
@@ -2849,12 +3569,14 @@ async function startStage1DescribeRun(via = "click") {
     }
     const body = parsed.data;
     ownedJobIds.add(body.id);
+    const pendingSketch = clonePendingDescribeSketchForCard();
+    if (pendingSketch) setPendingDescribeSketch(null);
     const recordedPrompt = body.prompt || instruction || describeConfig?.defaultInstruction || "";
     if (typeof addJobCard === "function") {
       addJobCard(
         body.id,
         recordedPrompt,
-        selectedDescribers,
+        requestGens,
         true,
         Date.now(),
         1,
@@ -2889,6 +3611,10 @@ async function startStage1DescribeRun(via = "click") {
         renderedCount: 0,
         lastVizJobId: "",
       })),
+      layoutRequested: useLayoutMap,
+      layoutMap: null,
+      customSketch: pendingSketch,
+      layoutEnabled: Boolean(pendingSketch) || useLayoutMap,
       status: "running",
       selectedGens: new Set(initialGens),
       autoRender,
@@ -2916,6 +3642,8 @@ async function startStage1DescribeRun(via = "click") {
       mode: "describe",
       via: triggerVia,
       describerCount: selectedDescribers.length,
+      layoutRequested: useLayoutMap,
+      hasCustomSketch: !!pendingSketch,
       autoRender,
       hasImage: true,
       genCount: initialGens.length,
@@ -2932,7 +3660,7 @@ async function startStage1DescribeRun(via = "click") {
         json: false,
         hasImage: true,
         shape: "auto",
-        genCount: selectedDescribers.length,
+        genCount: requestGens.length,
       });
     }
     stage1Error.textContent = `Could not start describe job: ${error.message || error}`;
@@ -3505,7 +4233,7 @@ async function startStage1Run(via = "click") {
       && card.sourcePrompt === prompt
       && card.instruction === instruction);
     rewriteBatchId = existingBatchCard ? existingBatchCard.batchId : generateRewriteBatchId();
-    rewriteBatchCount = Math.min(8, Math.max(writers.length, existingBatchCard?.batchCount || 0));
+    rewriteBatchCount = Math.min(32, Math.max(writers.length, existingBatchCard?.batchCount || 0));
   }
 
   // Add cards in reverse so Writer 1 appears first at the top-left of the tray.
@@ -3614,6 +4342,146 @@ function setComposerFromSplitSource(sourcePrompt, blobs) {
   if (mcpheeCtl) mcpheeCtl.refresh();
   if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
 }
+
+function restoreComposerOutputOptionsFromCard(jobCard) {
+  const recorded = jobCard?.dataset || {};
+  if (recorded.optShape) el("opt-shape").value = recorded.optShape;
+  if (recorded.optDetail) el("opt-detail").value = recorded.optDetail;
+  if (recorded.optQuality) el("opt-quality").value = recorded.optQuality;
+  if (recorded.optModeration) el("opt-moderation").value = recorded.optModeration;
+  if (recorded.optN) el("opt-n").value = recorded.optN;
+  if (typeof updateShapeOptionLabel === "function") updateShapeOptionLabel();
+}
+
+function restoreComposerImageMakersFromCard(jobCard) {
+  if (!jobCard) return [];
+  const recorded = [...jobCard.querySelectorAll(".cell")]
+    .map((c) => c.dataset.gen)
+    .filter((key) => key && !isDescribeGenKey(key));
+  if (recorded.length > 0) {
+    applyComposerImageSelection(recorded);
+  }
+  return recorded;
+}
+
+window.restoreRewriteSetupFromJob = async function restoreRewriteSetupFromJob({
+  jobId = "",
+  card = null,
+  rewrite = null,
+  writerKeys = [],
+  openRewrite = true,
+} = {}) {
+  const jobCard = card || (jobId ? el(`job-${jobId}`) : null);
+  const blobs = jobId ? await fetchPrimaryJobInputBlobs(jobId) : [];
+  let restoredSketch = null;
+  let sketchNotice = "";
+  if (blobs.length > 0 && jobCard?.dataset?.sketchComposer) {
+    let parsed;
+    try {
+      parsed = JSON.parse(jobCard.dataset.sketchComposer);
+    } catch {
+      parsed = null;
+    }
+    if (parsed && typeof normalizeRecordedSketchState === "function" && typeof prepareRestoredSketch === "function") {
+      const state = normalizeRecordedSketchState(parsed, blobs.length);
+      restoredSketch = await prepareRestoredSketch(blobs[state.inputIndex], state);
+    }
+  } else if (blobs.length > 0 && typeof promptHasSketchLegend === "function"
+      && promptHasSketchLegend(rewrite?.sourcePrompt || "")) {
+    sketchNotice = jobCard?.dataset?.sketchComposerKnown === "true"
+      ? "This prompt has composition guidance but no linked editable sketch. The editor starts blank; existing attachments are unchanged."
+      : "This job predates recorded sketch identity, so no attachment can safely be chosen for editing. The editor starts blank; existing attachments are unchanged.";
+  }
+  if (blobs.length > 0) {
+    setImagesFromBlobs(blobs, { restoredSketch, sketchNotice });
+  } else {
+    clearImage();
+  }
+  MultiImageTextEntry.replace(promptBox, rewrite?.sourcePrompt || "");
+  if (typeof clearPromptAdviceLink === "function") clearPromptAdviceLink();
+  if (mcpheeCtl) mcpheeCtl.refresh();
+  if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+  restoreComposerOutputOptionsFromCard(jobCard);
+  setStage1Mode(openRewrite ? "rewrite" : "direct");
+  restoreComposerImageMakersFromCard(jobCard);
+
+  if (openRewrite) {
+    const resolvedWriters = [];
+    for (const rawKey of writerKeys || []) {
+      const found = stage1FindWriter("rewrite", rawKey);
+      if (found?.available && !resolvedWriters.includes(found.key)) {
+        resolvedWriters.push(found.key);
+      }
+    }
+    if (resolvedWriters.length > 0) {
+      stage1WritersByMode.rewrite = resolvedWriters;
+      stage1WritersCustomized.rewrite = true;
+      renderStage1Writers();
+    }
+    MultiImageTextEntry.replace(stage1RewriteInstruction, rewrite?.instruction || "");
+    stage1RewriteClearBtn.hidden = stage1RewriteInstruction.value.length === 0;
+    renderStage1PresetSelector("rewrite");
+    renderStage1ActionRow();
+    stage1Bar.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    promptBox.focus({ preventScroll: true });
+    return;
+  }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  promptBox.focus({ preventScroll: true });
+};
+
+window.restoreDescribeSetupFromJob = async function restoreDescribeSetupFromJob({
+  sourceJobId = "",
+  sourceInputIndex = 0,
+  vizCard = null,
+  describerKeys = [],
+  instruction = "",
+  layoutMode = "",
+} = {}) {
+  const blob = await fetchJobInputImageBlob(sourceJobId, sourceInputIndex);
+  setImagesFromBlobs([blob]);
+  setPendingDescribeSketch(null);
+  const availDescribers = new Set(stage1AvailableDescribeOptions().map((g) => g.key));
+  const resolvedDescribers = [...new Set((describerKeys || []).filter((k) => availDescribers.has(k)))];
+  if (resolvedDescribers.length > 0) {
+    setStage1DescribeModels(resolvedDescribers);
+  }
+  promptSplitSettings.describeUseLayoutMap = layoutMode === "gemini-layout";
+  if (stage1DescribeLayoutToggle) {
+    stage1DescribeLayoutToggle.checked = !!promptSplitSettings.describeUseLayoutMap;
+  }
+  if (vizCard) {
+    restoreComposerOutputOptionsFromCard(vizCard);
+    const recordedViz = [...vizCard.querySelectorAll(".cell")]
+      .map((c) => c.dataset.gen)
+      .filter((key) => key && !isDescribeGenKey(key));
+    if (recordedViz.length > 0) {
+      promptSplitSettings.describeVisualizers = recordedViz;
+    }
+  }
+  try {
+    persistPersonalConfigurationSnapshot();
+  } catch {}
+  setStage1Mode("describe");
+  if (vizCard) {
+    const recordedViz = [...vizCard.querySelectorAll(".cell")]
+      .map((c) => c.dataset.gen)
+      .filter((key) => key && !isDescribeGenKey(key));
+    if (recordedViz.length > 0) {
+      applyComposerImageSelection(recordedViz);
+    }
+  }
+  if (stage1DescribeInstruction) {
+    const instr = instruction || describeConfig?.defaultInstruction || "";
+    MultiImageTextEntry.replace(stage1DescribeInstruction, instr);
+    saveStage1DescribeSettings();
+    renderStage1PresetSelector("describe");
+  }
+  refreshStage1DescribeImageNotice();
+  renderStage1ActionRow();
+  stage1Bar.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  stage1DescribeInstruction?.focus({ preventScroll: true });
+};
 
 function collectSplitSeriesPageVariants(group, gen) {
   const partsHost = group.querySelector(":scope > .split-group-parts");
@@ -4122,11 +4990,13 @@ function enhanceRewriteGroupHeader(group, rewrite, card) {
     showError("");
     setSourceBtn.disabled = true;
     try {
-      const blobs = await fetchPrimaryJobInputBlobs(group.dataset.rewritePrimaryJobId);
-      setComposerFromSplitSource(rewrite.sourcePrompt || "", blobs);
-      if (typeof clearPromptAdviceLink === "function") clearPromptAdviceLink();
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      promptBox.focus({ preventScroll: true });
+      const primaryJobId = group.dataset.rewritePrimaryJobId;
+      await window.restoreRewriteSetupFromJob({
+        jobId: primaryJobId,
+        card: primaryJobId ? el(`job-${primaryJobId}`) : null,
+        rewrite,
+        openRewrite: false,
+      });
     } catch (error) {
       showError(`Could not load user prompt: ${error.message || error}`);
     } finally {
@@ -4138,10 +5008,7 @@ function enhanceRewriteGroupHeader(group, rewrite, card) {
     showError("");
     rerewriteBtn.disabled = true;
     try {
-      const blobs = await fetchPrimaryJobInputBlobs(group.dataset.rewritePrimaryJobId);
-      setComposerFromSplitSource(rewrite.sourcePrompt || "", blobs);
-      if (typeof clearPromptAdviceLink === "function") clearPromptAdviceLink();
-
+      const primaryJobId = group.dataset.rewritePrimaryJobId;
       const writerKeys = [];
       for (const jobCard of group.querySelectorAll(".rewrite-group-items > .job")) {
         let rw = null;
@@ -4152,16 +5019,13 @@ function enhanceRewriteGroupHeader(group, rewrite, card) {
           writerKeys.push(found.key);
         }
       }
-      if (writerKeys.length > 0) {
-        stage1WritersByMode.rewrite = writerKeys.slice(0, Stage1MaxWriters);
-        stage1WritersCustomized.rewrite = true;
-      }
-      setStage1Mode("rewrite");
-      MultiImageTextEntry.replace(stage1RewriteInstruction, rewrite.instruction || "");
-      stage1RewriteClearBtn.hidden = stage1RewriteInstruction.value.length === 0;
-      renderStage1PresetSelector("rewrite");
-      stage1Bar.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      promptBox.focus();
+      await window.restoreRewriteSetupFromJob({
+        jobId: primaryJobId,
+        card: primaryJobId ? el(`job-${primaryJobId}`) : null,
+        rewrite,
+        writerKeys,
+        openRewrite: true,
+      });
     } catch (error) {
       showError(`Could not prepare re-rewrite: ${error.message || error}`);
     } finally {
@@ -4335,29 +5199,23 @@ function enhanceDescribeVizGroupHeader(group, describeViz) {
     try {
       const sourceId = group.dataset.describeVizSourceJobId || describeViz.sourceJobId;
       const inputIdx = Number(group.dataset.describeVizSourceInputIndex ?? describeViz.sourceInputIndex ?? 0) || 0;
-      const blob = await fetchJobInputImageBlob(sourceId, inputIdx);
-      setImagesFromBlobs([blob]);
+      const cards = [...group.querySelectorAll(":scope > .describe-viz-group-items > .job")];
       const describerKeys = [];
-      for (const jobCard of group.querySelectorAll(":scope > .describe-viz-group-items > .job")) {
+      for (const jobCard of cards) {
         let dv = null;
         try { dv = jobCard.dataset.describeViz ? JSON.parse(jobCard.dataset.describeViz) : null; } catch {}
         if (dv?.describerKey && !describerKeys.includes(dv.describerKey)) {
           describerKeys.push(dv.describerKey);
         }
       }
-      if (describerKeys.length > 0) {
-        setStage1DescribeModels(describerKeys);
-      }
-      setStage1Mode("describe");
-      if (stage1DescribeInstruction) {
-        const instr = describeViz.instruction || describeConfig?.defaultInstruction || "";
-        MultiImageTextEntry.replace(stage1DescribeInstruction, instr);
-        saveStage1DescribeSettings();
-        renderStage1PresetSelector("describe");
-      }
-      refreshStage1DescribeImageNotice();
-      stage1Bar.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      stage1DescribeInstruction?.focus();
+      await window.restoreDescribeSetupFromJob({
+        sourceJobId: sourceId,
+        sourceInputIndex: inputIdx,
+        vizCard: cards[0] || null,
+        describerKeys,
+        instruction: describeViz.instruction || "",
+        layoutMode: describeViz.layoutMode || "",
+      });
     } catch (error) {
       showError(`Could not prepare re-describe: ${error.message || error}`);
     } finally {
@@ -4381,7 +5239,6 @@ if (promptSplitBtn) {
 stage1AddWriterBtn.addEventListener("click", () => {
   if (stage1Mode !== "rewrite" && stage1Mode !== "split") return;
   const writers = ensureStage1WritersForMode(stage1Mode);
-  if (writers.length >= Stage1MaxWriters) return;
   const next = stage1AvailableWriterOptions(stage1Mode)
     .find((entry) => !writers.includes(entry.key));
   if (!next) return;
@@ -4497,6 +5354,39 @@ for (const stage1Field of [
 }
 if (stage1AutoRenderInput) {
   stage1AutoRenderInput.addEventListener("change", saveStage1AutoRenderSetting);
+}
+if (stage1DescribeLayoutToggle) {
+  stage1DescribeLayoutToggle.addEventListener("change", () => {
+    promptSplitSettings.describeUseLayoutMap = !!stage1DescribeLayoutToggle.checked;
+    try {
+      persistPersonalConfigurationSnapshot();
+      stage1Error.textContent = "";
+    } catch (error) {
+      stage1Error.textContent = `Could not save layout toggle: ${error.message || error}`;
+    }
+    trackTelemetry("stage1.describe_layout_toggle", { enabled: !!stage1DescribeLayoutToggle.checked });
+    renderStage1ActionRow();
+  });
+}
+if (stage1DescribeSketchBtn) {
+  stage1DescribeSketchBtn.addEventListener("click", () => {
+    if (typeof window.openSketchEditorForCallback !== "function") return;
+    trackTelemetry("stage1.describe_sketch_open", { hasExisting: !!stage1PendingDescribeSketch });
+    const opts = stage1PendingDescribeSketch
+      ? {
+        blob: stage1PendingDescribeSketch.file,
+        state: stage1PendingDescribeSketch.state,
+        notice: "Editing custom Stage-1 Describe layout sketch. Attach Sketch to save it for this run.",
+        onAttach: (result) => setPendingDescribeSketch(result),
+      }
+      : {
+        notice: "Draw an 8-color layout sketch for Stage-1 Describe visualizers. Attach Sketch to use it.",
+        onAttach: (result) => setPendingDescribeSketch(result),
+      };
+    window.openSketchEditorForCallback(opts).catch((error) => {
+      stage1Error.textContent = `Could not open sketch editor: ${error.message || error}`;
+    });
+  });
 }
 
 if (stage1ResultsCancelRunningBtn) {

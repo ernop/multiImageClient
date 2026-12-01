@@ -95,6 +95,8 @@ test("version 2 migration preserves endpoint settings and declares empty global 
     describeInstruction: "",
     describePresets: [],
     describeModels: [],
+    describeVisualizers: ["gpt26-flare"],
+    describeUseLayoutMap: false,
   });
   assert.deepEqual(migrated.generatorPreferences,
     { ...old.generatorPreferences, defaultSelectedKeys: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46"] });
@@ -120,7 +122,7 @@ test("version 3 migration adds Ideogram 4.5 once to the saved default list", () 
     generatorPreferences: { ...old.generatorPreferences, defaultSelectedKeys: ["gpt2", "ideogram", "ideogram-v45"] } });
   assert.deepEqual(schema.parseStored(JSON.stringify(old)), {
     ...migrated,
-    version: 11,
+    version: 12,
     generatorPreferences: {
       ...old.generatorPreferences,
       defaultSelectedKeys: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46"],
@@ -137,6 +139,8 @@ test("version 3 migration adds Ideogram 4.5 once to the saved default list", () 
       describeInstruction: "",
       describePresets: [],
       describeModels: [],
+      describeVisualizers: ["gpt26-flare"],
+      describeUseLayoutMap: false,
     },
   });
   assert.deepEqual(old.generatorPreferences.defaultSelectedKeys, ["gpt2", "ideogram"]);
@@ -205,20 +209,31 @@ test("version 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 -> 11 migrations add split text, 
       defaultSelectedKeys: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46"],
     },
   });
-  const migrated = schema.parseStored(JSON.stringify(old));
-  assert.deepEqual(migrated, {
-    ...v10,
-    version: 11,
+  const v11 = schema.migrateVersion10(v10);
+  const v12Expected = {
+    ...v11,
+    version: 12,
     promptTools: {
-      ...v10.promptTools,
-      describeInstruction: "",
-      describePresets: [],
-      describeModels: [],
+      ...v11.promptTools,
+      describeVisualizers: ["gpt26-flare"],
+      describeUseLayoutMap: false,
     },
-  });
+  };
+  const migrated = schema.parseStored(JSON.stringify(old));
+  assert.deepEqual(migrated, v12Expected);
   assert.equal(old.version, 4);
   assert.deepEqual(old.promptTools, { claudeAdviceInstruction: "Keep my instruction", globalAppendText: "Daylight." });
-  assert.deepEqual(schema.migrateVersion10(v10), migrated);
+  assert.deepEqual(schema.migrateVersion11(v11), migrated);
+  for (const promptTools of [
+    undefined,
+    [],
+    { ...v11.promptTools, describeVisualizers: ["gpt26-flare"] },
+    { ...v11.promptTools, describeUseLayoutMap: false },
+  ]) {
+    assert.throws(() => schema.migrateVersion11({ ...v11, promptTools }), /invalid version 11/);
+  }
+  assert.throws(() => schema.migrateVersion11({ ...v11, version: 10 }), /invalid version 11/);
+  assert.throws(() => schema.migrateVersion11({ ...v11, format: "other" }), /invalid version 11/);
   for (const promptTools of [
     undefined,
     [],
@@ -351,6 +366,8 @@ test("first chooser save preserves legacy browser preferences in the complete do
       "describeInstruction",
       "describeModels",
       "describePresets",
+      "describeUseLayoutMap",
+      "describeVisualizers",
       "globalAppendText",
       "models",
       "rewritePresets",
@@ -368,6 +385,8 @@ test("first chooser save preserves legacy browser preferences in the complete do
   assert.equal(saved.promptTools.describeInstruction, "");
   assert.deepEqual(saved.promptTools.describePresets, []);
   assert.deepEqual(saved.promptTools.describeModels, []);
+  assert.deepEqual(saved.promptTools.describeVisualizers, ["gpt26-flare"]);
+  assert.equal(saved.promptTools.describeUseLayoutMap, false);
   assert.deepEqual(Object.keys(saved).sort(), [
     "format", "version", "creatingAs", "peopleFilters", "generatorPreferences", "uiSettings",
     "promptTools", "spelling", "inspirationLibrary", "viewer", "videoAudio", "costSummaryCollapsed",

@@ -872,7 +872,8 @@ function updateGeneratorCompatibility() {
   // describe section disappears rather than showing a row of disabled chips.
   // (Any checked describe chips are unchecked below via requiresImage.)
   const showDescribeSection = generatorPreferences?.showDescribeSection !== false;
-  describeSection.hidden = !showDescribeSection || !manualHasImage || describeRow.children.length === 0;
+  const inStage1Describe = typeof stage1Mode === "string" && stage1Mode === "describe";
+  describeSection.hidden = inStage1Describe || !showDescribeSection || !manualHasImage || describeRow.children.length === 0;
   for (const btn of document.querySelectorAll("#gen-controls .image-only-action")) {
     btn.hidden = !hasImage;
   }
@@ -909,7 +910,7 @@ function updateGeneratorCompatibility() {
     {
       cb.checked = false;
     }
-    else if (gainedFirstImage && isDescribe && showDescribeSection && describeSectionIsOpen())
+    else if (gainedFirstImage && isDescribe && !inStage1Describe && showDescribeSection && describeSectionIsOpen())
     {
       cb.checked = generatorPreferences.defaultSelectedKeys.includes(cb.value);
     }
@@ -1002,6 +1003,9 @@ function updateGeneratorCount() {
   // generator-selection change still funnels through here, so this remains
   // the recompute point for the prompt-length notice and Stage-1 auto-render.
   updatePromptLimitNotice();
+  if (typeof window.onComposerImageSelectionChanged === "function") {
+    window.onComposerImageSelectionChanged();
+  }
   if (typeof renderStage1ActionRow === "function") renderStage1ActionRow();
 }
 
@@ -1110,6 +1114,10 @@ const promptSplitSettings = {
   describeModels: Array.isArray(storedPersonalField("promptTools")?.describeModels)
     ? [...storedPersonalField("promptTools").describeModels]
     : [],
+  describeVisualizers: Array.isArray(storedPersonalField("promptTools")?.describeVisualizers)
+    ? [...storedPersonalField("promptTools").describeVisualizers]
+    : ["gpt26-flare"],
+  describeUseLayoutMap: storedPersonalField("promptTools")?.describeUseLayoutMap === true,
 };
 const promptToolModels = {
   ...PersonalConfigurationSchema.defaultPromptAssistantModels(),
@@ -1774,6 +1782,8 @@ function personalConfigurationFields() {
         describeInstruction: promptSplitSettings.describeInstruction,
         describePresets: promptSplitSettings.describePresets.map((p) => ({ name: p.name, text: p.text })),
         describeModels: [...promptSplitSettings.describeModels],
+        describeVisualizers: [...promptSplitSettings.describeVisualizers],
+        describeUseLayoutMap: !!promptSplitSettings.describeUseLayoutMap,
       }),
       normalize: normalizeImportedPromptTools,
     },
@@ -1949,6 +1959,19 @@ function normalizeImportedDescribeModels(raw) {
   return list;
 }
 
+function normalizeImportedDescribeVisualizers(raw) {
+  const list = requireConfigStringArray(raw, "promptTools.describeVisualizers", {
+    maxItems: 64,
+    maxItemLength: 80,
+  });
+  for (const key of list) {
+    if (key.startsWith("describe-") || key === "layout-map") {
+      throw new Error(`promptTools.describeVisualizers cannot include analysis endpoint "${key}"`);
+    }
+  }
+  return list;
+}
+
 function normalizeImportedPromptTools(raw) {
   const promptTools = requireConfigObject(
     raw,
@@ -1965,6 +1988,8 @@ function normalizeImportedPromptTools(raw) {
       "describeInstruction",
       "describePresets",
       "describeModels",
+      "describeVisualizers",
+      "describeUseLayoutMap",
     ]);
   return {
     globalAppendText: requireConfigString(promptTools.globalAppendText, "promptTools.globalAppendText", 16000, true),
@@ -1982,6 +2007,8 @@ function normalizeImportedPromptTools(raw) {
     describeInstruction: requireConfigString(promptTools.describeInstruction, "promptTools.describeInstruction", 4000, true),
     describePresets: normalizeImportedInstructionPresets(promptTools.describePresets, "promptTools.describePresets"),
     describeModels: normalizeImportedDescribeModels(promptTools.describeModels),
+    describeVisualizers: normalizeImportedDescribeVisualizers(promptTools.describeVisualizers),
+    describeUseLayoutMap: requireConfigBoolean(promptTools.describeUseLayoutMap, "promptTools.describeUseLayoutMap"),
   };
 }
 
@@ -2171,33 +2198,37 @@ function migratePersonalConfiguration(raw, targetVersion) {
     migrateVersion8,
     migrateVersion9,
     migrateVersion10,
+    migrateVersion11,
   } = PersonalConfigurationSchema;
+  if (raw?.version === 11 && targetVersion === ConfigTransferVersion) {
+    return migrateVersion11(raw);
+  }
   if (raw?.version === 10 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion10(raw);
+    return migrateVersion11(migrateVersion10(raw));
   }
   if (raw?.version === 9 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion10(migrateVersion9(raw));
+    return migrateVersion11(migrateVersion10(migrateVersion9(raw)));
   }
   if (raw?.version === 8 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion10(migrateVersion9(migrateVersion8(raw)));
+    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(raw))));
   }
   if (raw?.version === 7 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(raw))));
+    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(raw)))));
   }
   if (raw?.version === 6 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(raw)))));
+    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(raw))))));
   }
   if (raw?.version === 5 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(raw))))));
+    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(raw)))))));
   }
   if (raw?.version === 4 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(raw)))))));
+    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(raw))))))));
   }
   if (raw?.version === 3 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(raw))))))));
+    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(raw)))))))));
   }
   if (raw?.version === 2 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(migrateVersion2(raw)))))))));
+    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(migrateVersion2(raw))))))))));
   }
   if (raw?.version !== 1 || targetVersion !== ConfigTransferVersion) {
     throw new Error(
@@ -2234,12 +2265,12 @@ function migratePersonalConfiguration(raw, targetVersion) {
   const portable = { ...raw };
   delete portable.gptImage2Guidance;
   delete portable.version;
-  return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3({
+  return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3({
     ...portable,
     version: 3,
     generatorPreferences: preferences,
     promptTools: { ...raw.promptTools, globalAppendText: "" },
-  }))))))));
+  })))))))));
 }
 
 function normalizeImportedPersonalConfiguration(raw) {
@@ -2602,11 +2633,7 @@ function describeSectionIsOpen() {
 }
 
 function bulkGeneratorInputs() {
-  const inputs = [...gensRow.querySelectorAll("input:not(:disabled)")];
-  if (describeSectionIsOpen()) {
-    inputs.push(...describeRow.querySelectorAll("input:not(:disabled)"));
-  }
-  return inputs;
+  return [...gensRow.querySelectorAll("input:not(:disabled)")];
 }
 
 initializeGeneratorBulkControls();
@@ -2622,9 +2649,8 @@ function setGeneratorsByImageCapability(wantCapable, checked) {
 el("gens-enable-image-capable").addEventListener("click", () => setGeneratorsByImageCapability(true, true));
 el("gens-disable-text-only").addEventListener("click", () => setGeneratorsByImageCapability(false, false));
 // Inner describe all/none still act on that section alone. Outer Enable all /
-// Disable all / Toggle all / Default include describe chips only while the
-// describe section is open. A collapsed or preference-hidden section is left
-// unchanged: the outer close dominates.
+// Disable all / Toggle all / Enable image-capable / Disable text-only always
+// scope strictly to #gens-row (image makers) so they never toggle #describe-row.
 function setAllDescribers(checked) {
   for (const cb of describeRow.querySelectorAll("input:not(:disabled)")) {
     cb.checked = checked;
@@ -5005,6 +5031,8 @@ document.addEventListener("click", (event) => {
       trackTelemetry("feed.action", { action: "rewrite_sheet" });
     } else if (target.classList.contains("rewrite-group-rerewrite")) {
       trackTelemetry("feed.action", { action: "rewrite_rerewrite" });
+    } else if (target.classList.contains("job-rewrite-restore-setup")) {
+      trackTelemetry("feed.action", { action: "rewrite_restore_setup" });
     } else if (target.classList.contains("rewrite-group-set-source") || target.classList.contains("job-rewrite-set-source")) {
       trackTelemetry("feed.action", { action: "rewrite_set_source" });
     } else if (target.classList.contains("describe-viz-group-sheet-link")) {
@@ -5013,6 +5041,8 @@ document.addEventListener("click", (event) => {
       trackTelemetry("feed.action", { action: "describe_viz_revis" });
     } else if (target.classList.contains("describe-viz-group-redesc")) {
       trackTelemetry("feed.action", { action: "describe_viz_redesc" });
+    } else if (target.classList.contains("job-describe-viz-redescribe")) {
+      trackTelemetry("feed.action", { action: "describe_viz_redescribe" });
     } else if (target.classList.contains("describe-visualize-btn")) {
       trackTelemetry("feed.action", { action: "describe_visualize" });
     } else if (target.classList.contains("describe-use-prompt")) {
@@ -7425,6 +7455,9 @@ async function setActiveFromJob(id, card) {
     // browser setting (settings modal, localStorage), not per-job composer state.
     updateShapeOptionLabel();
 
+    if (typeof stage1Mode === "string" && stage1Mode === "describe" && typeof setStage1Mode === "function") {
+      setStage1Mode("direct");
+    }
     const wanted = new Set([...card.querySelectorAll(".cell")].map((cell) => cell.dataset.gen));
     // Both sections restore: describe selections come back too (the input image
     // is already re-attached above, so their image requirement is satisfied).
@@ -7719,29 +7752,61 @@ function buildRewriteLineageElement(id, rewrite, gens) {
   setSourceBtn.type = "button";
   setSourceBtn.className = "job-rewrite-set-source";
   setSourceBtn.textContent = "set source active";
-  setSourceBtn.title = "Load the original user prompt and input images into the composer";
+  setSourceBtn.title = "Load the original user prompt, inputs, makers, and options into the composer";
   setSourceBtn.addEventListener("click", async () => {
     setSourceBtn.disabled = true;
     try {
-      const blobs = typeof fetchPrimaryJobInputBlobs === "function"
-        ? await fetchPrimaryJobInputBlobs(id)
-        : [];
-      if (blobs.length > 0) setImagesFromBlobs(blobs);
-      else clearImage();
-      MultiImageTextEntry.replace(promptBox, rewrite.sourcePrompt || "");
-      clearPromptAdviceLink();
-      if (mcpheeCtl) mcpheeCtl.refresh();
-      if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      promptBox.focus({ preventScroll: true });
+      if (typeof window.restoreRewriteSetupFromJob === "function") {
+        await window.restoreRewriteSetupFromJob({
+          jobId: id,
+          card: setSourceBtn.closest(".job"),
+          rewrite,
+          openRewrite: false,
+        });
+      } else {
+        const blobs = typeof fetchPrimaryJobInputBlobs === "function"
+          ? await fetchPrimaryJobInputBlobs(id)
+          : [];
+        if (blobs.length > 0) setImagesFromBlobs(blobs);
+        else clearImage();
+        MultiImageTextEntry.replace(promptBox, rewrite.sourcePrompt || "");
+        clearPromptAdviceLink();
+        if (mcpheeCtl) mcpheeCtl.refresh();
+        if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        promptBox.focus({ preventScroll: true });
+      }
     } catch (err) {
-      sendError.textContent = `set source active failed: ${err}`;
+      sendError.textContent = `set source active failed: ${err?.message || err}`;
       window.scrollTo({ top: 0, behavior: "smooth" });
     } finally {
       setSourceBtn.disabled = false;
     }
   });
-  sourceHead.append(sourceLabel, modeTag, setSourceBtn);
+  const restoreSetupBtn = document.createElement("button");
+  restoreSetupBtn.type = "button";
+  restoreSetupBtn.className = "job-rewrite-restore-setup";
+  restoreSetupBtn.textContent = "restore rewrite setup";
+  restoreSetupBtn.title = "Restore the original prompt, inputs, output options, image makers, writer model, and instruction in Stage 1 Rewrite";
+  restoreSetupBtn.addEventListener("click", async () => {
+    if (typeof window.restoreRewriteSetupFromJob !== "function") return;
+    restoreSetupBtn.disabled = true;
+    try {
+      await window.restoreRewriteSetupFromJob({
+        jobId: id,
+        card: restoreSetupBtn.closest(".job"),
+        rewrite,
+        writerKeys: rewrite.model ? [rewrite.model] : [],
+        openRewrite: true,
+      });
+    } catch (err) {
+      sendError.textContent = `restore rewrite setup failed: ${err?.message || err}`;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } finally {
+      restoreSetupBtn.disabled = false;
+    }
+  });
+  sourceHead.append(sourceLabel, modeTag, setSourceBtn, restoreSetupBtn);
 
   const sourceText = document.createElement("pre");
   sourceText.className = "rewrite-source-text";
@@ -7937,7 +8002,14 @@ function buildDescribeVizLineageElement(id, describeViz, gens) {
   sourceLabel.textContent = "1. Source image";
   const textOnlyTag = document.createElement("span");
   textOnlyTag.className = "rewrite-mode-tag";
-  textOnlyTag.textContent = "text-only";
+  textOnlyTag.textContent = describeViz.layoutMode === "gemini-layout"
+    ? "+ Gemini 3.8 layout map"
+    : describeViz.layoutMode === "custom-sketch"
+      ? "+ custom sketch map"
+      : "text-only";
+  if (describeViz.layoutMode) {
+    textOnlyTag.classList.add("describe-viz-layout-tag");
+  }
   const revisBtn = document.createElement("button");
   revisBtn.type = "button";
   revisBtn.className = "describe-visualize-btn";
@@ -7955,7 +8027,31 @@ function buildDescribeVizLineageElement(id, describeViz, gens) {
       revisBtn.disabled = false;
     }
   });
-  sourceHead.append(sourceLabel, textOnlyTag, revisBtn);
+  const redescBtn = document.createElement("button");
+  redescBtn.type = "button";
+  redescBtn.className = "job-describe-viz-redescribe";
+  redescBtn.textContent = "re-describe";
+  redescBtn.title = "Restore the original image, describer, instruction, layout toggle, visualizers, and output options into Stage 1 Describe";
+  redescBtn.addEventListener("click", async () => {
+    if (typeof window.restoreDescribeSetupFromJob !== "function") return;
+    redescBtn.disabled = true;
+    try {
+      await window.restoreDescribeSetupFromJob({
+        sourceJobId: describeViz.sourceJobId,
+        sourceInputIndex: srcIdx,
+        vizCard: redescBtn.closest(".job"),
+        describerKeys: describeViz.describerKey ? [describeViz.describerKey] : [],
+        instruction: describeViz.instruction || "",
+        layoutMode: describeViz.layoutMode || "",
+      });
+    } catch (err) {
+      sendError.textContent = `re-describe failed: ${err?.message || err}`;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } finally {
+      redescBtn.disabled = false;
+    }
+  });
+  sourceHead.append(sourceLabel, textOnlyTag, revisBtn, redescBtn);
   sourceMeta.appendChild(sourceHead);
   if (describeViz.instruction) {
     const instrLine = document.createElement("div");
