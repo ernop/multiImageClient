@@ -21,13 +21,20 @@ namespace MultiImageClient
         string SourcePrompt,
         string Instruction,
         bool Edited);
+    public sealed record UiPublicShareDescribeViz(
+        string DescriberKey,
+        string DescriberLabel,
+        string Instruction,
+        bool Edited);
     public sealed record UiPublicShareSnapshot(
         string Prompt,
         List<UiPublicShareAsset> Assets,
         List<UiPublicShareText> Additions,
         List<UiPublicShareText> TextOutputs,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        UiPublicShareRewrite? Rewrite = null);
+        UiPublicShareRewrite? Rewrite = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        UiPublicShareDescribeViz? DescribeViz = null);
     public sealed record UiPublicSeriesPage(
         int Index,
         int Count,
@@ -513,7 +520,14 @@ namespace MultiImageClient
                     job.Rewrite.SourcePrompt,
                     job.Rewrite.Instruction,
                     job.Rewrite.Edited);
-            return new(job.Prompt, assets, additions, texts, rewrite);
+            var describeViz = job.DescribeViz == null
+                ? null
+                : new UiPublicShareDescribeViz(
+                    job.DescribeViz.DescriberKey,
+                    job.DescribeViz.DescriberLabel,
+                    job.DescribeViz.Instruction,
+                    job.DescribeViz.Edited);
+            return new(job.Prompt, assets, additions, texts, rewrite, describeViz);
         }
 
         public static readonly string SeriesReaderScript = """
@@ -755,6 +769,36 @@ namespace MultiImageClient
                 }
                 body.Append("<h2 id=\"prompt\">2. Rewritten prompt (")
                     .Append(E(writerLabel))
+                    .Append(")</h2><pre>")
+                    .Append(E(record.Snapshot.Prompt))
+                    .Append("</pre>");
+            }
+            else if (record.Snapshot.DescribeViz is { } dv)
+            {
+                var describerLabel = dv.Edited ? $"{dv.DescriberLabel} (edited)" : dv.DescriberLabel;
+                var endpointNames = record.Snapshot.Assets
+                    .Where(asset => asset.Kind is "image" or "video")
+                    .Select(asset => GeneratorPresentation.UiDisplayName(asset.Generator))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                var endpointText = endpointNames.Count > 0 ? string.Join(", ", endpointNames) : "image endpoints";
+                body.Append("<p><strong>Process:</strong> Source image &rArr; Described by ")
+                    .Append(E(describerLabel))
+                    .Append(" &rArr; Visualized by ")
+                    .Append(E(endpointText))
+                    .Append("</p>");
+                if (!string.IsNullOrWhiteSpace(dv.Instruction))
+                {
+                    body.Append("<details><summary>Describe instruction</summary><pre>")
+                        .Append(E(dv.Instruction))
+                        .Append("</pre></details>");
+                }
+                else if (string.Equals(dv.DescriberKey, UiJobRunner.KeyDescribeIdeogram, StringComparison.Ordinal))
+                {
+                    body.Append("<p><em>Ideogram /describe used its fixed built-in captioner; no describe instruction was sent.</em></p>");
+                }
+                body.Append("<h2 id=\"prompt\">2. Description prompt (")
+                    .Append(E(describerLabel))
                     .Append(")</h2><pre>")
                     .Append(E(record.Snapshot.Prompt))
                     .Append("</pre>");

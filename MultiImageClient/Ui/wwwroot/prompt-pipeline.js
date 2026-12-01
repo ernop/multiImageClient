@@ -1,20 +1,44 @@
-// Stage-1 text pipeline bar (Direct / Rewrite / Split multi-page),
+// Stage-1 prompt pipeline bar (Direct / Rewrite / Split multi-page / Describe),
 // intermediate Stage-1 results tray with per-model review & child-model
-// selection, and feed split-group round-trip controls.
+// selection, and feed split/rewrite/describe-viz round-trip controls.
 // Loaded as a classic script after app.js; shares composer globals and helpers.
 
 const Stage1MaxWriters = 4;
 const Stage1MaxPersonalPresets = 20;
 const Stage1TrayStorageKey = "mic_stage1_tray_v1";
 const Stage1TrayMaxSaved = 8;
+const Stage1DefaultDescribePriority = [
+  "describe-openai",
+  "describe-claude",
+  "describe-gemini-neon",
+  "describe-grok",
+  "describe-ideogram",
+];
 
 const promptSplitBtn = el("prompt-split");
 const stage1Bar = el("stage1-bar");
 const stage1Summary = el("stage1-summary");
 const stage1Body = el("stage1-body");
+const stage1WritersRow = el("stage1-writers-row");
 const stage1WriterChips = el("stage1-writer-chips");
 const stage1AddWriterBtn = el("stage1-add-writer");
 const stage1MakeDefaultBtn = el("stage1-make-default");
+const stage1DescribeFields = el("stage1-describe-fields");
+const stage1DescribeImageNotice = el("stage1-describe-image-notice");
+const stage1DescribeModelsDefaultBtn = el("stage1-describe-models-default");
+const stage1DescribeModelsAllBtn = el("stage1-describe-models-all");
+const stage1DescribeModelsNoneBtn = el("stage1-describe-models-none");
+const stage1DescribeModelList = el("stage1-describe-model-list");
+const stage1DescribeInstruction = el("stage1-describe-instruction");
+const stage1DescribeDefaultBtn = el("stage1-describe-default");
+const stage1DescribePresetSelect = el("stage1-describe-preset");
+const stage1DescribePresetSaveBtn = el("stage1-describe-preset-save");
+const stage1DescribePresetDeleteBtn = el("stage1-describe-preset-delete");
+const stage1DescribePresetBar = el("stage1-describe-preset-bar");
+const stage1DescribePresetName = el("stage1-describe-preset-name");
+const stage1DescribePresetConfirmBtn = el("stage1-describe-preset-confirm");
+const stage1DescribePresetCancelBtn = el("stage1-describe-preset-cancel");
+const stage1DescribeContractText = el("stage1-describe-contract-text");
 const stage1RewriteFields = el("stage1-rewrite-fields");
 const stage1RewriteInstruction = el("stage1-rewrite-instruction");
 const stage1RewriteClearBtn = el("stage1-rewrite-clear");
@@ -47,7 +71,7 @@ const stage1ResultsCancelRunningBtn = el("stage1-results-cancel-running");
 const stage1ResultsClearBtn = el("stage1-results-clear");
 const stage1ResultsList = el("stage1-results-list");
 
-let stage1Mode = "direct"; // "direct" | "rewrite" | "split"
+let stage1Mode = "direct"; // "direct" | "rewrite" | "split" | "describe"
 const stage1WritersByMode = {
   rewrite: [],
   split: [],
@@ -58,6 +82,9 @@ const stage1WritersCustomized = {
 };
 let stage1SplitInputsHydrated = false;
 let stage1SyncingSplitInputs = false;
+let stage1DescribeInputsHydrated = false;
+let stage1SyncingDescribeInputs = false;
+let stage1DescribeExplicitEmpty = false;
 let stage1CardSeq = 0;
 const stage1Cards = [];
 const splitGroupExchangeCache = new Map();
@@ -169,14 +196,27 @@ function stage1BuiltinPresetsFor(mode) {
     const def = promptSplitConfig?.defaultInstruction || "";
     return def ? [{ id: "default", name: "Faithful split (default)", text: def }] : [];
   }
+  if (mode === "describe") {
+    if (Array.isArray(describeConfig?.presets) && describeConfig.presets.length) {
+      return describeConfig.presets;
+    }
+    const def = describeConfig?.defaultInstruction || "";
+    return def ? [{ id: "default", name: "Standard detailed description (default)", text: def }] : [];
+  }
   if (Array.isArray(claudeAdvice?.rewritePresets) && claudeAdvice.rewritePresets.length) {
     return claudeAdvice.rewritePresets;
   }
   return [{ id: "default", name: "Standard flesh-out (default)", text: "" }];
 }
 
+function stage1PersonalPresetKey(mode) {
+  if (mode === "split") return "splitPresets";
+  if (mode === "describe") return "describePresets";
+  return "rewritePresets";
+}
+
 function stage1PersonalPresetsFor(mode) {
-  const key = mode === "split" ? "splitPresets" : "rewritePresets";
+  const key = stage1PersonalPresetKey(mode);
   if (!Array.isArray(promptSplitSettings[key])) promptSplitSettings[key] = [];
   return promptSplitSettings[key];
 }
@@ -192,6 +232,18 @@ function stage1PresetDom(mode) {
       nameInput: stage1SplitPresetName,
       confirmBtn: stage1SplitPresetConfirmBtn,
       cancelBtn: stage1SplitPresetCancelBtn,
+    };
+  }
+  if (mode === "describe") {
+    return {
+      textarea: stage1DescribeInstruction,
+      select: stage1DescribePresetSelect,
+      saveBtn: stage1DescribePresetSaveBtn,
+      deleteBtn: stage1DescribePresetDeleteBtn,
+      bar: stage1DescribePresetBar,
+      nameInput: stage1DescribePresetName,
+      confirmBtn: stage1DescribePresetConfirmBtn,
+      cancelBtn: stage1DescribePresetCancelBtn,
     };
   }
   return {
@@ -258,6 +310,7 @@ function renderStage1PresetSelector(mode) {
 function refreshStage1PresetSelectors() {
   renderStage1PresetSelector("split");
   renderStage1PresetSelector("rewrite");
+  renderStage1PresetSelector("describe");
 }
 
 function applyStage1PresetSelection(mode) {
@@ -280,6 +333,8 @@ function applyStage1PresetSelection(mode) {
   MultiImageTextEntry.replace(dom.textarea, nextText);
   if (mode === "split") {
     saveStage1SplitSettings();
+  } else if (mode === "describe") {
+    saveStage1DescribeSettings();
   } else {
     stage1RewriteClearBtn.hidden = dom.textarea.value.length === 0;
   }
@@ -349,7 +404,7 @@ function saveStage1PersonalPreset(mode) {
     stage1RunNote.textContent = `Saved preset "${name}".`;
     renderStage1PresetSelector(mode);
   } catch (error) {
-    promptSplitSettings[mode === "split" ? "splitPresets" : "rewritePresets"] = backup;
+    promptSplitSettings[stage1PersonalPresetKey(mode)] = backup;
     stage1Error.textContent = `Could not save preset: ${error.message || error}`;
   }
 }
@@ -371,7 +426,7 @@ function deleteSelectedStage1PersonalPreset(mode) {
     stage1RunNote.textContent = `Deleted preset "${removed.name}".`;
     renderStage1PresetSelector(mode);
   } catch (error) {
-    promptSplitSettings[mode === "split" ? "splitPresets" : "rewritePresets"] = backup;
+    promptSplitSettings[stage1PersonalPresetKey(mode)] = backup;
     stage1Error.textContent = `Could not delete preset: ${error.message || error}`;
   }
 }
@@ -427,6 +482,156 @@ function saveStage1SplitSettings() {
     stage1Error.textContent = `Could not save split text: ${error.message || error}`;
   }
 }
+
+function stage1AllDescribeOptions() {
+  return generators.filter((g) => g.kind === "describe" && g.key !== "layout-map");
+}
+
+function stage1AvailableDescribeOptions() {
+  return stage1AllDescribeOptions().filter((g) => g.available);
+}
+
+function stage1DefaultDescribeSelection() {
+  const available = stage1AvailableDescribeOptions();
+  const availKeys = new Set(available.map((g) => g.key));
+  const preferred = Stage1DefaultDescribePriority.filter((key) => availKeys.has(key));
+  if (preferred.length > 0) return preferred;
+  return available.map((g) => g.key);
+}
+
+function selectedAvailableDescribeKeys() {
+  const available = stage1AvailableDescribeOptions();
+  const availKeys = new Set(available.map((g) => g.key));
+  if (stage1DescribeExplicitEmpty) return [];
+  const saved = Array.isArray(promptSplitSettings.describeModels)
+    ? promptSplitSettings.describeModels.filter((key) => availKeys.has(key))
+    : [];
+  if (saved.length > 0) return [...new Set(saved)];
+  return stage1DefaultDescribeSelection();
+}
+
+function setStage1DescribeModels(nextKeys, { explicitEmpty = false } = {}) {
+  const available = new Set(stage1AvailableDescribeOptions().map((g) => g.key));
+  const cleaned = [...new Set((nextKeys || []).filter((k) => available.has(k)))];
+  stage1DescribeExplicitEmpty = explicitEmpty && cleaned.length === 0;
+  promptSplitSettings.describeModels = cleaned;
+  try {
+    persistPersonalConfigurationSnapshot();
+    stage1Error.textContent = "";
+  } catch (error) {
+    stage1Error.textContent = `Could not save describe endpoints: ${error.message || error}`;
+  }
+  renderStage1DescribeModels();
+  renderStage1ActionRow();
+}
+
+function renderStage1DescribeModels() {
+  if (!stage1DescribeModelList) return;
+  const all = stage1AllDescribeOptions();
+  const selected = new Set(selectedAvailableDescribeKeys());
+  stage1DescribeModelList.replaceChildren();
+  for (const gen of all) {
+    const pill = document.createElement("label");
+    pill.className = "stage1-describe-pill";
+    const isChecked = gen.available && selected.has(gen.key);
+    pill.classList.toggle("checked", isChecked);
+    pill.classList.toggle("unavailable", !gen.available);
+    if (!gen.available) {
+      pill.title = gen.availabilityProblem || "Not configured";
+    } else if (gen.key === "describe-ideogram") {
+      pill.title = "Ideogram /describe uses a fixed built-in captioner and ignores your instruction text.";
+    }
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = gen.key;
+    cb.checked = isChecked;
+    cb.disabled = !gen.available;
+    cb.addEventListener("change", () => {
+      const next = new Set(selectedAvailableDescribeKeys());
+      if (cb.checked) next.add(gen.key);
+      else next.delete(gen.key);
+      setStage1DescribeModels([...next], { explicitEmpty: next.size === 0 });
+    });
+    const span = document.createElement("span");
+    span.textContent = genLabel(gen.key);
+    pill.append(cb, span);
+    stage1DescribeModelList.appendChild(pill);
+  }
+}
+
+function saveStage1DescribeSettings() {
+  if (stage1SyncingDescribeInputs || !stage1DescribeInstruction) return;
+  const instruction = stage1DescribeInstruction.value;
+  const def = describeConfig?.defaultInstruction || "";
+  promptSplitSettings.describeInstruction =
+    def && instruction.trim() === def ? "" : instruction;
+  try {
+    persistPersonalConfigurationSnapshot();
+    stage1Error.textContent = "";
+  } catch (error) {
+    stage1Error.textContent = `Could not save describe instruction: ${error.message || error}`;
+  }
+}
+
+function refreshStage1DescribeImageNotice() {
+  if (!stage1DescribeImageNotice) return;
+  const count = Array.isArray(inputImageItems) ? inputImageItems.length : 0;
+  if (count === 1) {
+    stage1DescribeImageNotice.hidden = true;
+    stage1DescribeImageNotice.replaceChildren();
+    return;
+  }
+  stage1DescribeImageNotice.replaceChildren();
+  const msg = document.createElement("span");
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "stage1-describe-image-action";
+  if (count === 0) {
+    msg.textContent = "Attach 1 image above to describe and visualize it.";
+    btn.textContent = "choose image";
+    btn.addEventListener("click", () => el("file-input")?.click());
+  } else {
+    msg.textContent = `Stage-1 Describe \u2192 Visualize takes 1 image at a time (${count} attached). Clear or remove extras above, or use Direct describe.`;
+    btn.textContent = "clear images";
+    btn.addEventListener("click", () => clearImage());
+  }
+  stage1DescribeImageNotice.append(msg, btn);
+  stage1DescribeImageNotice.hidden = false;
+}
+window.refreshStage1DescribeImageNotice = refreshStage1DescribeImageNotice;
+
+function syncStage1DescribeInputsFromSettings({ force = false } = {}) {
+  if (stage1DescribeContractText) {
+    stage1DescribeContractText.textContent =
+      describeConfig?.replyContract || "(JSON reply contract loads from server config)";
+  }
+  if (stage1DescribeInstruction) {
+    const def = describeConfig?.defaultInstruction || "";
+    if (!stage1DescribeInputsHydrated || force) {
+      stage1SyncingDescribeInputs = true;
+      try {
+        const nextInstruction = promptSplitSettings.describeInstruction || def;
+        if (stage1DescribeInstruction.value !== nextInstruction) {
+          MultiImageTextEntry.replace(stage1DescribeInstruction, nextInstruction);
+        }
+        if (def) stage1DescribeInputsHydrated = true;
+      } finally {
+        stage1SyncingDescribeInputs = false;
+      }
+    }
+  }
+  renderStage1DescribeModels();
+  renderStage1PresetSelector("describe");
+  refreshStage1DescribeImageNotice();
+}
+
+window.applyDescribeStage1Config = function applyDescribeStage1Config() {
+  syncStage1DescribeInputsFromSettings();
+  if (stage1Mode === "describe") {
+    renderStage1ActionRow();
+  }
+  refreshAllStage1CardPickers();
+};
 
 function renderStage1Writers() {
   if (stage1Mode !== "rewrite" && stage1Mode !== "split") return;
@@ -520,6 +725,43 @@ function renderStage1ActionRow() {
     stage1Summary.textContent = "";
     return;
   }
+  const autoRender = !!promptSplitSettings.stage1AutoRender;
+  const selectedImageGens = checkedGeneratorKeys().filter((key) => !isDescribeGenKey(key));
+  if (mode === "describe") {
+    const selectedDescribers = selectedAvailableDescribeKeys();
+    if (selectedDescribers.length === 0) {
+      stage1RunBtn.disabled = true;
+      stage1RunBtn.textContent = stage1AvailableDescribeOptions().length === 0
+        ? "Describe unavailable"
+        : "Pick describe endpoints";
+      const problem = stage1AvailableDescribeOptions().length === 0
+        ? "No describe endpoints are configured."
+        : "Select at least one describe endpoint above.";
+      stage1RunNote.textContent = problem;
+      stage1Summary.textContent = problem;
+      return;
+    }
+    stage1RunBtn.disabled = false;
+    const baseLabel = selectedDescribers.length === 1
+      ? `Describe with ${genLabel(selectedDescribers[0])}`
+      : `Describe with ${selectedDescribers.length} models`;
+    if (autoRender) {
+      stage1RunBtn.textContent = selectedImageGens.length > 0
+        ? `${baseLabel} & visualize (${selectedImageGens.length})`
+        : `${baseLabel} & visualize`;
+      stage1RunNote.textContent = selectedImageGens.length > 0
+        ? `Auto-visualizes each description (text-only) to ${selectedImageGens.map(genLabel).join(", ")}.`
+        : "Select at least one visualizer image model below to auto-visualize.";
+    } else {
+      stage1RunBtn.textContent = baseLabel;
+      stage1RunNote.textContent = "Review or edit each description below, then visualize all to your chosen image model(s).";
+    }
+    const describeNames = selectedDescribers.length <= 2
+      ? selectedDescribers.map(genLabel).join(" · ")
+      : `${selectedDescribers.length} describe endpoints`;
+    stage1Summary.textContent = autoRender ? `${describeNames} · auto-visualize` : describeNames;
+    return;
+  }
   const writers = ensureStage1WritersForMode(mode);
   const entries = writers
     .map((key) => stage1FindWriter(mode, key))
@@ -535,8 +777,6 @@ function renderStage1ActionRow() {
     stage1Summary.textContent = problem;
     return;
   }
-  const autoRender = !!promptSplitSettings.stage1AutoRender;
-  const selectedImageGens = checkedGeneratorKeys().filter((key) => !isDescribeGenKey(key));
   stage1RunBtn.disabled = false;
   const baseLabel = entries.length === 1
     ? `${verb} with ${entries[0].label}`
@@ -562,7 +802,7 @@ function renderStage1ActionRow() {
 }
 
 function setStage1Mode(nextMode, { focus = false } = {}) {
-  if (!["direct", "rewrite", "split"].includes(nextMode)) return;
+  if (!["direct", "rewrite", "split", "describe"].includes(nextMode)) return;
   if (stage1Mode !== nextMode) {
     trackTelemetry("stage1.mode", { mode: nextMode });
   }
@@ -575,14 +815,18 @@ function setStage1Mode(nextMode, { focus = false } = {}) {
   }
   const open = stage1Mode !== "direct";
   stage1Body.hidden = !open;
+  if (stage1WritersRow) stage1WritersRow.hidden = stage1Mode === "describe";
+  if (stage1DescribeFields) stage1DescribeFields.hidden = stage1Mode !== "describe";
   stage1RewriteFields.hidden = stage1Mode !== "rewrite";
   stage1SplitFields.hidden = stage1Mode !== "split";
   if (stage1Mode === "split") {
     syncStage1SplitInputsFromSettings();
   } else if (stage1Mode === "rewrite") {
     renderStage1PresetSelector("rewrite");
+  } else if (stage1Mode === "describe") {
+    syncStage1DescribeInputsFromSettings();
   }
-  if (open) {
+  if (open && stage1Mode !== "describe") {
     renderStage1Writers();
   }
   if (promptBox) {
@@ -590,13 +834,16 @@ function setStage1Mode(nextMode, { focus = false } = {}) {
       ? "Prompt… (Ctrl+Enter to split)"
       : stage1Mode === "rewrite"
         ? "Prompt… (Ctrl+Enter to rewrite)"
-        : "Prompt… (Ctrl+Enter to send)";
+        : stage1Mode === "describe"
+          ? "Prompt box unused in Describe mode — edit the describe instruction below (Ctrl+Enter to describe)"
+          : "Prompt… (Ctrl+Enter to send)";
   }
   renderStage1ActionRow();
   if (focus) {
     stage1Bar.scrollIntoView({ behavior: "smooth", block: "nearest" });
     if (stage1Mode === "split") stage1SplitInstruction.focus();
     else if (stage1Mode === "rewrite") stage1RewriteInstruction.focus();
+    else if (stage1Mode === "describe" && stage1DescribeInstruction) stage1DescribeInstruction.focus();
   }
 }
 
@@ -619,6 +866,7 @@ function applyPromptSplitAvailability() {
     }
   }
   syncStage1SplitInputsFromSettings();
+  syncStage1DescribeInputsFromSettings();
   if (stage1Mode !== "direct") {
     renderStage1Writers();
   }
@@ -680,6 +928,30 @@ function saveStage1TraySnapshot() {
   try {
     const items = [];
     for (const card of stage1Cards) {
+      if (card.kind === "describe") {
+        if (!card.describeJobId) continue;
+        const hasReady = card.entries.some((e) => e.status === "ready");
+        if (!hasReady && card.status !== "ready") continue;
+        const editedTextsByKey = {};
+        const excludedKeys = [];
+        for (const entry of card.entries) {
+          if (entry.status === "ready" && entry.text !== entry.originalText) {
+            editedTextsByKey[entry.key] = entry.text;
+          }
+          if (!entry.included) excludedKeys.push(entry.key);
+        }
+        items.push({
+          kind: "describe",
+          describeJobId: card.describeJobId,
+          sourceInputIndex: card.sourceInputIndex || 0,
+          selectedGens: [...card.selectedGens],
+          selectedShape: card.selectedShape || "auto",
+          editedTextsByKey,
+          excludedKeys,
+        });
+        if (items.length >= Stage1TrayMaxSaved) break;
+        continue;
+      }
       if (card.status !== "ready" || !card.exchangeId) continue;
       if (card.images.length > 0 && !card.sourceJobId) continue;
       const editedPartPrompts = splitCardHasPartEdits(card)
@@ -798,7 +1070,38 @@ async function hydrateSavedStage1Tray() {
   const fallbackGens = checkedGeneratorKeys().filter((key) => !isDescribeGenKey(key));
   for (let i = Math.min(saved.length, Stage1TrayMaxSaved) - 1; i >= 0; i--) {
     const entry = saved[i];
-    if (!entry || typeof entry.exchangeId !== "string" || !entry.exchangeId) continue;
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.kind === "describe") {
+      if (typeof entry.describeJobId !== "string" || !entry.describeJobId) continue;
+      const inputIdx = Number.isInteger(entry.sourceInputIndex) ? entry.sourceInputIndex : 0;
+      if (stage1Cards.some((card) =>
+        card.kind === "describe"
+        && card.describeJobId === entry.describeJobId
+        && card.sourceInputIndex === inputIdx)) {
+        continue;
+      }
+      const restoredGens = Array.isArray(entry.selectedGens)
+        ? entry.selectedGens.filter((key) => availableGenKeys.has(key))
+        : [];
+      const chosenGens = restoredGens.length ? restoredGens : fallbackGens;
+      try {
+        const resp = await fetch(apiUrl(`api/jobs/${encodeURIComponent(entry.describeJobId)}/describe-results`));
+        const parsed = await readApiResponse(resp);
+        if (!parsed.ok) continue;
+        const cardState = createDescribeCardStateFromApi(parsed.data, {
+          inputIndex: inputIdx,
+          initialGens: chosenGens,
+          selectedShape: entry.selectedShape || "auto",
+          editedTextsByKey: entry.editedTextsByKey,
+          excludedKeys: entry.excludedKeys,
+        });
+        addStage1Card(cardState);
+      } catch {
+        // Drop entries whose describe job is no longer reachable.
+      }
+      continue;
+    }
+    if (typeof entry.exchangeId !== "string" || !entry.exchangeId) continue;
     if (stage1Cards.some((card) => card.kind === entry.kind && card.exchangeId === entry.exchangeId)) {
       continue;
     }
@@ -941,7 +1244,7 @@ function resolveInitialSeriesShape(requestedShape, hasImage, suggestedShape) {
 }
 
 function effectiveShapeForCard(cardState) {
-  if (isMultiPartSplitCard(cardState) && isKnownShapeKey(cardState.selectedShape)) {
+  if ((isMultiPartSplitCard(cardState) || cardState?.kind === "describe") && isKnownShapeKey(cardState.selectedShape)) {
     return cardState.selectedShape;
   }
   return el("opt-shape")?.value || "auto";
@@ -979,7 +1282,7 @@ function seriesShapeNoteText(cardState) {
 }
 
 function visibleAvailableImageGeneratorsForCard(cardState) {
-  const hasImage = cardState.images.length > 0;
+  const hasImage = cardState.kind === "describe" ? false : cardState.images.length > 0;
   const explicitAr = effectiveShapeForCard(cardState) !== "auto";
   const listed = new Set(
     [...allGeneratorInputs()]
@@ -1004,9 +1307,15 @@ function visibleAvailableImageGeneratorsForCard(cardState) {
 function checkStage1CardPromptLimits(cardState) {
   const chosen = [...cardState.selectedGens];
   if (!chosen.length) return [];
-  const hasImage = cardState.images.length > 0;
+  const hasImage = cardState.kind === "describe" ? false : cardState.images.length > 0;
   const promptsToCheck = [];
-  if (cardState.kind === "split" && cardState.plan?.imageCount >= 2) {
+  if (cardState.kind === "describe") {
+    for (const entry of cardState.entries) {
+      if (entry.status === "ready" && entry.included && String(entry.text || "").trim()) {
+        promptsToCheck.push({ label: entry.label, text: entry.text });
+      }
+    }
+  } else if (cardState.kind === "split" && cardState.plan?.imageCount >= 2) {
     cardState.plan.images.forEach((part, idx) => {
       promptsToCheck.push({ label: `Part ${idx + 1}`, text: part.prompt });
     });
@@ -1051,7 +1360,11 @@ function refreshStage1CardPicker(cardState) {
 
   const headCount = cardState.pickerHost.querySelector(".stage1-child-count");
   if (headCount) {
-    const prefix = cardState.kind === "rewrite" ? "3. Image models" : "Image models";
+    const prefix = cardState.kind === "rewrite"
+      ? "3. Image models"
+      : cardState.kind === "describe"
+        ? "3. Visualizer image models"
+        : "Image models";
     headCount.textContent = `${prefix} (${cardState.selectedGens.size} selected)`;
   }
 
@@ -1142,7 +1455,11 @@ function refreshStage1CardRenderState(cardState) {
   if (!cardState.pickerHost) return;
   const headCount = cardState.pickerHost.querySelector(".stage1-child-count");
   if (headCount) {
-    const prefix = cardState.kind === "rewrite" ? "3. Image models" : "Image models";
+    const prefix = cardState.kind === "rewrite"
+      ? "3. Image models"
+      : cardState.kind === "describe"
+        ? "3. Visualizer image models"
+        : "Image models";
     headCount.textContent = `${prefix} (${cardState.selectedGens.size} selected)`;
   }
   const limitsEl = cardState.el.querySelector(".stage1-card-limits");
@@ -1163,6 +1480,37 @@ function refreshStage1CardRenderState(cardState) {
   if (renderBtn) {
     const count = cardState.selectedGens.size;
     const busy = cardState.rendering;
+    if (cardState.kind === "describe") {
+      const hasPending = cardState.entries.some((entry) => entry.status === "running");
+      const readyIncluded = cardState.entries.filter(
+        (entry) => entry.included && entry.status === "ready" && String(entry.text || "").trim());
+      const hasEmptyIncluded = cardState.entries.some(
+        (entry) => entry.included && entry.status === "ready" && !String(entry.text || "").trim());
+      renderBtn.disabled = busy || hasPending || count === 0 || hasEmptyIncluded || readyIncluded.length === 0;
+      if (busy) {
+        renderBtn.textContent = `Starting ${readyIncluded.length} visualization job${readyIncluded.length === 1 ? "" : "s"}…`;
+      } else if (hasPending) {
+        renderBtn.textContent = "Waiting for describers…";
+      } else if (hasEmptyIncluded) {
+        renderBtn.textContent = "Included description is empty";
+      } else if (readyIncluded.length === 0) {
+        renderBtn.textContent = "Check at least 1 description to visualize";
+      } else if (count === 0) {
+        renderBtn.textContent = "Pick visualizer models to run";
+      } else {
+        renderBtn.textContent =
+          `Visualize ${readyIncluded.length} description${readyIncluded.length === 1 ? "" : "s"} × ${count} model${count === 1 ? "" : "s"}`;
+      }
+      for (const entry of cardState.entries) {
+        const entryBtn = cardState.el.querySelector(
+          `.stage1-describe-entry[data-entry-key="${CSS.escape(entry.key)}"] .stage1-describe-entry-viz`);
+        if (entryBtn) {
+          entryBtn.disabled =
+            busy || entry.rendering || count === 0 || entry.status !== "ready" || !String(entry.text || "").trim();
+        }
+      }
+      return;
+    }
     const hasEmptyPart = isMultiPartSplitCard(cardState)
       && cardState.plan.images.some((part) => !String(part.prompt || "").trim());
     const hasEmptyRewrite = cardState.kind === "rewrite" && !String(cardState.rewriteText || "").trim();
@@ -1245,12 +1593,52 @@ function buildStage1SeriesArRow(cardState) {
   return row;
 }
 
+function buildStage1DescribeArRow(cardState) {
+  const row = document.createElement("div");
+  row.className = "stage1-series-ar stage1-describe-ar";
+
+  const label = document.createElement("label");
+  label.className = "stage1-series-ar-label";
+
+  const heading = document.createElement("strong");
+  heading.textContent = "Visualizer AR";
+
+  const select = document.createElement("select");
+  select.className = "stage1-series-ar-select";
+  select.setAttribute("aria-label", `Visualizer aspect ratio for describe job ${cardState.describeJobId || ""}`);
+
+  for (const entry of stage1AvailableShapes()) {
+    const opt = document.createElement("option");
+    opt.value = entry.key;
+    opt.textContent = stage1ShapeLabel(entry.key, false);
+    select.appendChild(opt);
+  }
+  select.value = effectiveShapeForCard(cardState);
+
+  const note = document.createElement("span");
+  note.className = "stage1-series-ar-note";
+  note.textContent = "Text-only visualization (input image stays on describe step only)";
+
+  select.addEventListener("change", () => {
+    cardState.selectedShape = select.value;
+    cardState.shapeCustomized = true;
+    refreshStage1CardPicker(cardState);
+    saveStage1TraySnapshot();
+  });
+
+  label.append(heading, select);
+  row.append(label, note);
+  return row;
+}
+
 function buildStage1ChildPicker(cardState) {
   const picker = document.createElement("div");
   picker.className = "stage1-child-picker";
 
   if (isMultiPartSplitCard(cardState)) {
     picker.appendChild(buildStage1SeriesArRow(cardState));
+  } else if (cardState.kind === "describe") {
+    picker.appendChild(buildStage1DescribeArRow(cardState));
   }
 
   const head = document.createElement("div");
@@ -1317,6 +1705,10 @@ function currentOutputOptions(includeN) {
 }
 
 async function renderStage1Card(cardState, { auto = false } = {}) {
+  if (cardState.kind === "describe") {
+    await renderStage1DescribeCard(cardState, { auto });
+    return;
+  }
   if (cardState.rendering || cardState.status !== "ready") return;
   const gens = [...cardState.selectedGens];
   if (!gens.length) return;
@@ -1517,6 +1909,7 @@ async function renderStage1Card(cardState, { auto = false } = {}) {
 }
 
 function setStage1CardActionStatus(cardState, text, mode, jobId = "") {
+  cardState.actionStatus = text ? { text, mode: mode || "", jobId: jobId || "" } : null;
   const statusEl = cardState.el?.querySelector(".stage1-card-action-status");
   if (!statusEl) return;
   statusEl.replaceChildren();
@@ -1529,7 +1922,8 @@ function setStage1CardActionStatus(cardState, text, mode, jobId = "") {
     jumpBtn.addEventListener("click", () => {
       const target = el(`job-${jobId}`);
       if (target) {
-        (target.closest(".rewrite-group") || target).scrollIntoView({ behavior: "smooth", block: "nearest" });
+        (target.closest(".rewrite-group") || target.closest(".describe-viz-group") || target)
+          .scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     });
     statusEl.append(document.createTextNode(" "), jumpBtn);
@@ -1538,7 +1932,1020 @@ function setStage1CardActionStatus(cardState, text, mode, jobId = "") {
   statusEl.hidden = !text;
 }
 
+function updateStage1DescribeCardBadge(cardState) {
+  const badge = cardState.el?.querySelector(":scope > .stage1-card-head > .stage1-card-badge");
+  if (!badge) return;
+  const entries = cardState.entries || [];
+  const total = entries.length;
+  const done = entries.filter((entry) => entry.status !== "running").length;
+  const ready = entries.filter((entry) => entry.status === "ready").length;
+  const edited = entries.filter((entry) => entry.status === "ready" && entry.text !== entry.originalText).length;
+  if (cardState.status === "running") {
+    const secs = Math.floor((Date.now() - cardState.startedAt) / 1000);
+    badge.textContent = `${done}/${total} described · ${secs} s`;
+  } else if (cardState.status === "ready") {
+    badge.textContent = edited > 0
+      ? `${ready}/${total} description${total === 1 ? "" : "s"} · ${edited} edited`
+      : `${ready}/${total} description${total === 1 ? "" : "s"}`;
+  } else {
+    badge.textContent = "Failed";
+  }
+}
+
+function buildDescribeEntryElement(cardState, entry) {
+  const box = document.createElement("div");
+  box.className = "stage1-describe-entry";
+  box.dataset.entryKey = entry.key;
+  box.dataset.status = entry.status;
+
+  const head = document.createElement("div");
+  head.className = "stage1-describe-entry-head";
+
+  const titleWrap = document.createElement("label");
+  titleWrap.className = "stage1-describe-entry-title";
+  if (entry.status === "ready") {
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "stage1-describe-entry-include";
+    cb.checked = entry.included !== false;
+    cb.setAttribute("aria-label", `Include ${entry.label} when visualizing all`);
+    cb.addEventListener("change", () => {
+      entry.included = cb.checked;
+      box.classList.toggle("excluded", !entry.included);
+      refreshStage1CardPicker(cardState);
+      saveStage1TraySnapshot();
+    });
+    titleWrap.appendChild(cb);
+  }
+  const nameSpan = document.createElement("strong");
+  nameSpan.textContent = `2. ${entry.label}`;
+  titleWrap.appendChild(nameSpan);
+  if (entry.key === "describe-ideogram") {
+    const fixedNote = document.createElement("span");
+    fixedNote.className = "stage1-describe-entry-fixed";
+    fixedNote.textContent = "(fixed captioner)";
+    titleWrap.appendChild(fixedNote);
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "stage1-part-meta";
+  if (entry.status === "running") {
+    const waitBadge = document.createElement("span");
+    waitBadge.className = "stage1-describe-entry-state";
+    waitBadge.textContent = "Describing…";
+    meta.appendChild(waitBadge);
+  } else if (entry.status === "error") {
+    const errBadge = document.createElement("span");
+    errBadge.className = "stage1-describe-entry-state error";
+    errBadge.textContent = "Failed";
+    meta.appendChild(errBadge);
+  } else {
+    const originalText = typeof entry.originalText === "string" ? entry.originalText : entry.text;
+    const isModified = entry.text !== originalText;
+    const charsBadge = document.createElement("span");
+    charsBadge.className = "stage1-describe-entry-chars";
+    charsBadge.textContent = `${entry.text.length.toLocaleString()} chars`;
+    const editedTag = document.createElement("span");
+    editedTag.className = "stage1-rewrite-edited-badge";
+    editedTag.textContent = "edited";
+    editedTag.hidden = !isModified;
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "stage1-part-reset";
+    resetBtn.textContent = "reset";
+    resetBtn.title = `Restore ${entry.label}'s exact description`;
+    resetBtn.hidden = !isModified;
+    const useBtn = document.createElement("button");
+    useBtn.type = "button";
+    useBtn.className = "stage1-describe-entry-use";
+    useBtn.textContent = "use in prompt";
+    useBtn.title = `Load ${entry.label}'s description into the main prompt box`;
+    useBtn.addEventListener("click", () => {
+      if (typeof MultiImageTextEntry !== "undefined") {
+        MultiImageTextEntry.replace(promptBox, entry.text);
+      } else {
+        promptBox.value = entry.text;
+      }
+      if (typeof clearPromptAdviceLink === "function") clearPromptAdviceLink();
+      updatePromptLimitNotice?.();
+      trackTelemetry("stage1.card_action", { mode: "describe", action: "use_in_composer" });
+      setStage1CardActionStatus(cardState, `Loaded ${entry.label}'s description into the prompt box.`, "done");
+      promptBox.focus();
+    });
+    const vizBtn = document.createElement("button");
+    vizBtn.type = "button";
+    vizBtn.className = "stage1-describe-entry-viz";
+    vizBtn.textContent = "visualize";
+    vizBtn.title = `Render only ${entry.label}'s description (text-only) to the chosen visualizer model(s)`;
+    vizBtn.addEventListener("click", () => { void visualizeDescribeEntry(cardState, entry); });
+    meta.append(charsBadge, editedTag, resetBtn, useBtn, vizBtn);
+  }
+  head.append(titleWrap, meta);
+  box.appendChild(head);
+
+  box.classList.toggle("excluded", entry.status === "ready" && entry.included === false);
+
+  if (entry.status === "running") {
+    const waiting = document.createElement("p");
+    waiting.className = "stage1-describe-entry-wait";
+    waiting.textContent = `Waiting for ${entry.label}…`;
+    box.appendChild(waiting);
+    return box;
+  }
+  if (entry.status === "error") {
+    const errP = document.createElement("p");
+    errP.className = "stage1-describe-entry-err";
+    errP.textContent = entry.error || "Describe failed.";
+    box.appendChild(errP);
+    return box;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.className = "stage1-describe-entry-text";
+  textarea.rows = 3;
+  textarea.value = entry.text;
+  textarea.setAttribute("aria-label", `Description from ${entry.label}`);
+  const charsBadge = box.querySelector(".stage1-describe-entry-chars");
+  const editedTag = box.querySelector(".stage1-rewrite-edited-badge");
+  const resetBtn = box.querySelector(".stage1-part-reset");
+  const originalText = typeof entry.originalText === "string" ? entry.originalText : entry.text;
+  const syncEdit = () => {
+    entry.text = textarea.value;
+    const modified = entry.text !== originalText;
+    if (charsBadge) charsBadge.textContent = `${entry.text.length.toLocaleString()} chars`;
+    if (editedTag) editedTag.hidden = !modified;
+    if (resetBtn) resetBtn.hidden = !modified;
+    updateStage1DescribeCardBadge(cardState);
+    refreshStage1CardPicker(cardState);
+    saveStage1TraySnapshot();
+  };
+  textarea.addEventListener("input", syncEdit);
+  resetBtn?.addEventListener("click", () => {
+    textarea.value = originalText;
+    syncEdit();
+    textarea.focus();
+  });
+  box.appendChild(textarea);
+
+  const commentsText = typeof entry.comments === "string"
+    ? entry.comments.trim()
+    : (Array.isArray(entry.comments) ? entry.comments.join(" · ").trim() : "");
+  if (commentsText) {
+    const commentsP = document.createElement("p");
+    commentsP.className = "stage1-describe-entry-comments";
+    commentsP.textContent = `Notes: ${commentsText}`;
+    box.appendChild(commentsP);
+  }
+  return box;
+}
+
+function buildDescribeEntriesFromApi(apiData, inputIndex, editedTextsByKey, excludedKeys) {
+  const excludedSet = new Set(Array.isArray(excludedKeys) ? excludedKeys : []);
+  const editedMap = editedTextsByKey && typeof editedTextsByKey === "object" ? editedTextsByKey : {};
+  const entries = [];
+  for (const item of apiData.items || []) {
+    const textItem = Array.isArray(item.texts)
+      ? item.texts.find((t) => t.inputIndex === inputIndex)
+      : null;
+    const isPending = !apiData.done && !item.ok && (!item.texts || item.texts.length === 0)
+      && item.error === "Waiting for description...";
+    if (isPending) {
+      entries.push({
+        key: item.key,
+        label: item.label || genLabel(item.key),
+        status: "running",
+        text: "",
+        originalText: "",
+        comments: "",
+        error: "",
+        included: true,
+        rendering: false,
+        renderedCount: 0,
+        lastVizJobId: "",
+      });
+    } else if (item.ok && textItem && typeof textItem.text === "string" && textItem.text.trim()) {
+      const original = textItem.text;
+      const edited = typeof editedMap[item.key] === "string" ? editedMap[item.key] : original;
+      entries.push({
+        key: item.key,
+        label: item.label || genLabel(item.key),
+        status: "ready",
+        text: edited,
+        originalText: original,
+        comments: typeof textItem.comments === "string" ? textItem.comments.trim() : "",
+        error: "",
+        included: !excludedSet.has(item.key),
+        rendering: false,
+        renderedCount: 0,
+        lastVizJobId: "",
+      });
+    } else {
+      entries.push({
+        key: item.key,
+        label: item.label || genLabel(item.key),
+        status: "error",
+        text: "",
+        originalText: "",
+        comments: "",
+        error: item.error || "No description recorded for this image.",
+        included: false,
+        rendering: false,
+        renderedCount: 0,
+        lastVizJobId: "",
+      });
+    }
+  }
+  return entries;
+}
+
+function createDescribeCardStateFromApi(apiData, {
+  inputIndex = 0,
+  initialGens = null,
+  selectedShape = "auto",
+  editedTextsByKey = null,
+  excludedKeys = null,
+  autoRender = false,
+  capturedOptions = null,
+} = {}) {
+  const inputCount = Math.max(1, Number(apiData.inputCount) || 1);
+  const clampedIdx = Math.min(Math.max(0, Number(inputIndex) || 0), inputCount - 1);
+  const resolvedGens = Array.isArray(initialGens)
+    ? initialGens.filter((key) => !isDescribeGenKey(key))
+    : checkedGeneratorKeys().filter((key) => !isDescribeGenKey(key));
+  const entries = buildDescribeEntriesFromApi(apiData, clampedIdx, editedTextsByKey, excludedKeys);
+  const hasRunning = entries.some((entry) => entry.status === "running");
+  const hasReady = entries.some((entry) => entry.status === "ready");
+  return {
+    id: `s1-${++stage1CardSeq}`,
+    kind: "describe",
+    describeJobId: apiData.jobId || "",
+    sourceInputIndex: clampedIdx,
+    inputCount,
+    apiData,
+    user: currentUsername(),
+    instruction: apiData.prompt || "",
+    imageMeta: null,
+    describeKeys: entries.map((entry) => entry.key),
+    entries,
+    status: hasRunning ? "running" : (hasReady ? "ready" : "error"),
+    selectedGens: new Set(resolvedGens),
+    autoRender: !!autoRender,
+    autoVisualized: false,
+    capturedOptions: capturedOptions || null,
+    requestedShape: "auto",
+    selectedShape: isKnownShapeKey(selectedShape) ? selectedShape : "auto",
+    shapeCustomized: selectedShape && selectedShape !== "auto",
+    error: null,
+    rendering: false,
+    renderHistory: [],
+    actionStatus: null,
+    startedAt: Date.now(),
+    controller: null,
+    timer: 0,
+    el: null,
+    pickerHost: null,
+  };
+}
+
+function syncDescribeEntryDom(cardState, entryKey) {
+  if (!cardState.el?.isConnected) return;
+  const host = cardState.el.querySelector(":scope > .stage1-card-body > .stage1-describe-entries");
+  const entry = cardState.entries.find((e) => e.key === entryKey);
+  if (!host || !entry) {
+    paintStage1DescribeCard(cardState);
+    return;
+  }
+  const existing = [...host.children].find((node) => node.dataset.entryKey === entryKey);
+  const nextNode = buildDescribeEntryElement(cardState, entry);
+  if (existing) existing.replaceWith(nextNode);
+  else host.appendChild(nextNode);
+  cardState.el.dataset.status = cardState.status;
+  updateStage1DescribeCardBadge(cardState);
+  refreshStage1CardPicker(cardState);
+}
+
+function paintStage1DescribeCard(cardState) {
+  const card = cardState.el;
+  if (!card) return;
+  card.dataset.status = cardState.status;
+  card.dataset.kind = "describe";
+  cardState.pickerHost = null;
+  card.replaceChildren();
+
+  const head = document.createElement("div");
+  head.className = "stage1-card-head";
+
+  const title = document.createElement("h4");
+  title.className = "stage1-card-title";
+  title.textContent = "Describe → Visualize";
+
+  const badge = document.createElement("span");
+  badge.className = "stage1-card-badge";
+
+  const headRight = document.createElement("div");
+  headRight.className = "stage1-card-head-actions";
+  if (cardState.describeJobId && el(`job-${cardState.describeJobId}`)) {
+    const viewJobBtn = document.createElement("button");
+    viewJobBtn.type = "button";
+    viewJobBtn.className = "stage1-card-retry";
+    viewJobBtn.textContent = "view describe job";
+    viewJobBtn.addEventListener("click", () => {
+      el(`job-${cardState.describeJobId}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    headRight.appendChild(viewJobBtn);
+  }
+  const bailBtn = document.createElement("button");
+  bailBtn.type = "button";
+  bailBtn.className = "stage1-card-bail";
+  bailBtn.textContent = "Bail";
+  bailBtn.title = "Discard this Describe step card";
+  bailBtn.addEventListener("click", () => {
+    trackTelemetry("stage1.card_action", {
+      mode: "describe",
+      action: "bail",
+      rendered: cardState.renderHistory.length > 0,
+    });
+    removeStage1Card(cardState);
+  });
+  headRight.appendChild(bailBtn);
+
+  head.append(title, badge, headRight);
+  card.appendChild(head);
+  updateStage1DescribeCardBadge(cardState);
+
+  const sourceWrap = document.createElement("div");
+  sourceWrap.className = "stage1-describe-card-source";
+  if (cardState.describeJobId) {
+    const thumbUrl = apiUrl(
+      `api/jobs/${encodeURIComponent(cardState.describeJobId)}/images/input/${cardState.sourceInputIndex || 0}`);
+    const thumbLink = document.createElement("a");
+    thumbLink.className = "stage1-describe-source-thumb-link";
+    thumbLink.href = thumbUrl;
+    thumbLink.target = "_blank";
+    thumbLink.rel = "noopener";
+    thumbLink.title = "Open source input image";
+    const thumbImg = document.createElement("img");
+    thumbImg.className = "stage1-describe-source-thumb";
+    thumbImg.src = `${thumbUrl}?thumb=1`;
+    thumbImg.alt = "Source image sent to describers";
+    thumbLink.appendChild(thumbImg);
+    sourceWrap.appendChild(thumbLink);
+  }
+
+  const sourceText = document.createElement("div");
+  sourceText.className = "stage1-describe-source-meta";
+  const step1Line = document.createElement("div");
+  step1Line.className = "stage1-describe-source-heading";
+  const step1Strong = document.createElement("strong");
+  step1Strong.textContent = cardState.inputCount >= 2
+    ? `1. Source image (${cardState.sourceInputIndex + 1} of ${cardState.inputCount})`
+    : "1. Source image";
+  step1Line.appendChild(step1Strong);
+  if (cardState.inputCount >= 2 && cardState.apiData) {
+    const inputSelect = document.createElement("select");
+    inputSelect.className = "stage1-describe-input-select";
+    inputSelect.setAttribute("aria-label", "Choose described input image");
+    for (let i = 0; i < cardState.inputCount; i++) {
+      const opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = `Input image ${i + 1}`;
+      inputSelect.appendChild(opt);
+    }
+    inputSelect.value = String(cardState.sourceInputIndex || 0);
+    inputSelect.addEventListener("change", () => {
+      const nextIdx = Number(inputSelect.value) || 0;
+      cardState.sourceInputIndex = nextIdx;
+      cardState.entries = buildDescribeEntriesFromApi(cardState.apiData, nextIdx, null, null);
+      const hasReady = cardState.entries.some((e) => e.status === "ready");
+      const hasRunning = cardState.entries.some((e) => e.status === "running");
+      cardState.status = hasRunning ? "running" : (hasReady ? "ready" : "error");
+      paintStage1DescribeCard(cardState);
+      saveStage1TraySnapshot();
+    });
+    step1Line.appendChild(inputSelect);
+  }
+  const instrLine = document.createElement("p");
+  instrLine.className = "stage1-describe-source-instr";
+  const instrCollapsed = (cardState.instruction || "").replace(/\s+/g, " ").trim();
+  const instrPreview = instrCollapsed.length > 180 ? `${instrCollapsed.slice(0, 180)}…` : instrCollapsed;
+  instrLine.textContent = instrPreview ? `Instruction: ${instrPreview}` : "Instruction: (server default)";
+  if (cardState.instruction) instrLine.title = cardState.instruction;
+  const textOnlyNote = document.createElement("p");
+  textOnlyNote.className = "stage1-describe-source-note";
+  textOnlyNote.textContent = "Visualizations run text-only from each description without re-attaching this image.";
+  sourceText.append(step1Line, instrLine, textOnlyNote);
+  sourceWrap.appendChild(sourceText);
+  card.appendChild(sourceWrap);
+
+  const body = document.createElement("div");
+  body.className = "stage1-card-body";
+
+  if (cardState.autoRender && cardState.status === "running" && cardState.selectedGens.size > 0) {
+    const autoNote = document.createElement("p");
+    autoNote.className = "stage1-card-auto-note";
+    autoNote.textContent =
+      `Auto-visualize is on — will render each completed description (text-only) to ${[...cardState.selectedGens].map(genLabel).join(", ")}.`;
+    body.appendChild(autoNote);
+  }
+
+  const entriesHost = document.createElement("div");
+  entriesHost.className = "stage1-describe-entries";
+  for (const entry of cardState.entries) {
+    entriesHost.appendChild(buildDescribeEntryElement(cardState, entry));
+  }
+  body.appendChild(entriesHost);
+
+  const picker = buildStage1ChildPicker(cardState);
+  cardState.pickerHost = picker;
+  body.appendChild(picker);
+
+  const actions = document.createElement("div");
+  actions.className = "stage1-card-actions";
+  const renderBtn = document.createElement("button");
+  renderBtn.type = "button";
+  renderBtn.className = "stage1-card-render primary";
+  renderBtn.addEventListener("click", () => renderStage1DescribeCard(cardState, { auto: false }));
+  actions.appendChild(renderBtn);
+
+  const actionStatus = document.createElement("span");
+  actionStatus.className = "stage1-card-action-status";
+  actionStatus.setAttribute("role", "status");
+  actionStatus.hidden = true;
+  actions.appendChild(actionStatus);
+  body.appendChild(actions);
+
+  card.appendChild(body);
+  refreshStage1CardPicker(cardState);
+  if (cardState.actionStatus) {
+    setStage1CardActionStatus(
+      cardState,
+      cardState.actionStatus.text,
+      cardState.actionStatus.mode,
+      cardState.actionStatus.jobId);
+  }
+}
+
+async function submitDescribeVisualizationJob({
+  cardState,
+  entry,
+  gens,
+  opts,
+  user,
+  groupId = "",
+  groupIndex = 0,
+  groupCount = 0,
+}) {
+  const form = new FormData();
+  form.append("prompt", entry.text);
+  form.append("user", user);
+  form.append("generators", gens.join(","));
+  for (const [name, value] of Object.entries(opts)) {
+    form.append(name, value);
+  }
+  form.append("generatorExtraTexts", JSON.stringify(generatorExtraTextsFor(gens)));
+  form.append("describeJobId", cardState.describeJobId);
+  form.append("describeGenerator", entry.key);
+  form.append("describeInputIndex", String(cardState.sourceInputIndex || 0));
+  if (groupId) {
+    form.append("describeGroupId", groupId);
+    form.append("describeGroupIndex", String(groupIndex));
+    form.append("describeGroupCount", String(groupCount));
+  }
+  const response = await fetch(apiUrl("api/jobs"), { method: "POST", body: form });
+  if (response.status === 401) { location.reload(); return null; }
+  const parsed = await readApiResponse(response);
+  if (!parsed.ok) {
+    trackSubmitError({
+      stage: "stage1_describe_viz",
+      status: parsed.status,
+      reason: parsed.code || "http_error",
+      json: parsed.json,
+      hasImage: false,
+      shape: opts.shape || "auto",
+      genCount: gens.length,
+    });
+    const err = new Error(parsed.error || `HTTP ${parsed.status}`);
+    err._submitTelemetryTracked = true;
+    throw err;
+  }
+  const body = parsed.data;
+  ownedJobIds.add(body.id);
+  addJobCard(
+    body.id,
+    entry.text,
+    gens,
+    false,
+    Date.now(),
+    0,
+    {
+      user: body.user || user,
+      originalUser: body.originalUser || body.user || user,
+      ownerId: body.ownerId || "",
+      canHide: authInfo.localVisibilityManagement === true || !!authInfo.user,
+      describeViz: body.describeViz || null,
+    });
+  entry.renderedCount = (entry.renderedCount || 0) + 1;
+  entry.lastVizJobId = body.id;
+  return body;
+}
+
+async function visualizeDescribeEntry(cardState, entry) {
+  if (cardState.rendering || entry.rendering) return;
+  if (entry.status !== "ready" || !String(entry.text || "").trim()) return;
+  const gens = [...cardState.selectedGens];
+  if (!gens.length) {
+    setStage1CardActionStatus(cardState, "Pick at least one visualizer image model first.", "error");
+    return;
+  }
+  const user = currentUsername();
+  if (!user) {
+    setStage1CardActionStatus(cardState, "Choose a username first, at the top of the page.", "error");
+    return;
+  }
+  const shape = effectiveShapeForCard(cardState);
+  const opts = { ...currentOutputOptions(true), shape };
+  entry.rendering = true;
+  refreshStage1CardRenderState(cardState);
+  setStage1CardActionStatus(
+    cardState,
+    `Starting ${entry.label} visualization to ${gens.map(genLabel).join(", ")}…`,
+    "done");
+  try {
+    const body = await submitDescribeVisualizationJob({ cardState, entry, gens, opts, user });
+    if (!body) return;
+    trackTelemetry("stage1.card_action", {
+      mode: "describe",
+      action: "render_one",
+      genCount: gens.length,
+      parts: 1,
+      group: false,
+    });
+    cardState.lastJobId = body.id;
+    cardState.renderHistory.push(`${entry.label} × ${gens.map(genLabel).join(", ")}`);
+    setStage1CardActionStatus(
+      cardState,
+      `Started ${entry.label} visualization for ${gens.map(genLabel).join(", ")}.`,
+      "done",
+      body.id);
+  } catch (error) {
+    if (!error?._submitTelemetryTracked) {
+      trackSubmitError({
+        stage: "stage1_describe_viz",
+        status: 0,
+        reason: "network_error",
+        json: false,
+        hasImage: false,
+        shape: opts.shape || "auto",
+        genCount: gens.length,
+      });
+    }
+    setStage1CardActionStatus(cardState, `Could not start visualization: ${error.message || error}`, "error");
+  } finally {
+    entry.rendering = false;
+    refreshStage1CardRenderState(cardState);
+  }
+}
+
+async function renderStage1DescribeCard(cardState, { auto = false } = {}) {
+  if (cardState.rendering) return;
+  if (cardState.entries.some((entry) => entry.status === "running")) return;
+  const readyEntries = cardState.entries.filter(
+    (entry) => entry.included && entry.status === "ready" && String(entry.text || "").trim());
+  if (!readyEntries.length) return;
+  const gens = [...cardState.selectedGens];
+  if (!gens.length) return;
+  const user = currentUsername();
+  if (!user) {
+    setStage1CardActionStatus(cardState, "Choose a username first, at the top of the page.", "error");
+    return;
+  }
+  if (auto) cardState.autoVisualized = true;
+  const shape = effectiveShapeForCard(cardState);
+  const opts = auto && cardState.capturedOptions
+    ? { ...cardState.capturedOptions, shape }
+    : { ...currentOutputOptions(true), shape };
+
+  cardState.rendering = true;
+  setStage1CardActionStatus(
+    cardState,
+    auto
+      ? `Auto-visualizing ${readyEntries.length} description${readyEntries.length === 1 ? "" : "s"} to ${gens.map(genLabel).join(", ")}…`
+      : `Starting ${readyEntries.length} visualization job${readyEntries.length === 1 ? "" : "s"}…`,
+    auto ? "done" : "");
+  refreshStage1CardRenderState(cardState);
+
+  const useGroup = readyEntries.length >= 2;
+  const groupId = useGroup ? generateRewriteBatchId() : "";
+  const startedIds = [];
+  try {
+    for (let idx = 0; idx < readyEntries.length; idx++) {
+      const entry = readyEntries[idx];
+      const body = await submitDescribeVisualizationJob({
+        cardState,
+        entry,
+        gens,
+        opts,
+        user,
+        groupId,
+        groupIndex: useGroup ? idx + 1 : 0,
+        groupCount: useGroup ? readyEntries.length : 0,
+      });
+      if (!body) return;
+      startedIds.push(body.id);
+    }
+    trackTelemetry("stage1.card_action", {
+      mode: "describe",
+      action: auto ? "auto_render" : "render",
+      genCount: gens.length,
+      parts: startedIds.length,
+      group: useGroup,
+    });
+    cardState.lastJobId = startedIds[0] || cardState.lastJobId;
+    cardState.renderHistory.push(`${startedIds.length} × ${gens.map(genLabel).join(", ")}`);
+    setStage1CardActionStatus(
+      cardState,
+      auto
+        ? `Auto-started ${startedIds.length} text-only visualization job${startedIds.length === 1 ? "" : "s"} (${gens.map(genLabel).join(", ")}).`
+        : `Started ${startedIds.length} visualization job${startedIds.length === 1 ? "" : "s"} for ${gens.map(genLabel).join(", ")}.`,
+      "done",
+      startedIds[0] || "");
+  } catch (error) {
+    if (!error?._submitTelemetryTracked) {
+      trackSubmitError({
+        stage: "stage1_describe_viz",
+        status: 0,
+        reason: "network_error",
+        json: false,
+        hasImage: false,
+        shape: opts.shape || "auto",
+        genCount: gens.length,
+      });
+    }
+    const prefix = startedIds.length > 0
+      ? `Started ${startedIds.length} of ${readyEntries.length} jobs before error: `
+      : "Could not start visualization jobs: ";
+    setStage1CardActionStatus(
+      cardState,
+      `${prefix}${error.message || error}`,
+      "error",
+      startedIds[0] || "");
+  } finally {
+    cardState.rendering = false;
+    refreshStage1CardRenderState(cardState);
+  }
+}
+
+function finalizeDescribeCardIfComplete(cardState) {
+  const hasRunning = cardState.entries.some((entry) => entry.status === "running");
+  if (hasRunning) return;
+  if (cardState.timer) {
+    clearInterval(cardState.timer);
+    cardState.timer = 0;
+  }
+  const readyCount = cardState.entries.filter((entry) => entry.status === "ready").length;
+  cardState.status = readyCount > 0 ? "ready" : "error";
+  if (cardState.el?.isConnected) {
+    cardState.el.dataset.status = cardState.status;
+    updateStage1DescribeCardBadge(cardState);
+    cardState.el.querySelector(".stage1-card-auto-note")?.remove();
+    refreshStage1CardRenderState(cardState);
+    updateStage1TrayHeader();
+    if (cardState.status === "ready") saveStage1TraySnapshot();
+  }
+  trackTelemetry("stage1.card_done", {
+    mode: "describe",
+    describerCount: cardState.entries.length,
+    readyCount,
+    durMs: Math.max(0, Date.now() - cardState.startedAt),
+  });
+  if (cardState.status === "ready"
+      && cardState.autoRender
+      && !cardState.autoVisualized
+      && cardState.renderHistory.length === 0
+      && cardState.el?.isConnected) {
+    if (cardState.selectedGens.size === 0) {
+      cardState.autoVisualized = true;
+      setStage1CardActionStatus(
+        cardState,
+        "Auto-visualize paused: select at least one visualizer image model below, then click Visualize.",
+        "error");
+    } else if (checkStage1CardPromptLimits(cardState).some((issue) => issue.action === "fail")) {
+      cardState.autoVisualized = true;
+      setStage1CardActionStatus(
+        cardState,
+        "Auto-visualize paused: a description exceeds a selected visualizer's limit. Adjust models or edit text below.",
+        "error");
+    } else {
+      void renderStage1DescribeCard(cardState, { auto: true });
+    }
+  }
+}
+
+function syncStage1DescribeCardFromJobDom(cardState) {
+  const jobCard = el(`job-${cardState.describeJobId}`);
+  if (!jobCard) return;
+  let updatedAny = false;
+  for (const entry of cardState.entries) {
+    if (entry.status !== "running") continue;
+    const cell = jobCard.querySelector(`.cell[data-gen="${CSS.escape(entry.key)}"]`);
+    if (!cell) continue;
+    if (cell.dataset.state === "done") {
+      const blocks = [...cell.querySelectorAll(".describe-result")];
+      const block = blocks[cardState.sourceInputIndex || 0] || blocks[0];
+      const textEl = block?.querySelector(".describe-text");
+      const text = textEl ? textEl.textContent : "";
+      if (text && text.trim()) {
+        entry.status = "ready";
+        entry.text = text;
+        entry.originalText = text;
+        entry.error = "";
+        entry.included = true;
+        updatedAny = true;
+        syncDescribeEntryDom(cardState, entry.key);
+      }
+    } else if (cell.dataset.state === "error") {
+      entry.status = "error";
+      entry.error = cell.querySelector(".cell-status")?.textContent || "Describe failed.";
+      entry.included = false;
+      updatedAny = true;
+      syncDescribeEntryDom(cardState, entry.key);
+    }
+  }
+  if (jobCard.dataset.state === "done" || jobCard.dataset.state === "error") {
+    for (const entry of cardState.entries) {
+      if (entry.status === "running") {
+        entry.status = "error";
+        entry.error = "No description recorded before job finished.";
+        entry.included = false;
+        syncDescribeEntryDom(cardState, entry.key);
+      }
+    }
+    finalizeDescribeCardIfComplete(cardState);
+  } else if (updatedAny) {
+    saveStage1TraySnapshot();
+  }
+}
+
+window.onStage1DescribeJobEvent = function onStage1DescribeJobEvent(jobId, evt) {
+  if (!jobId || !evt) return;
+  const matching = stage1Cards.filter((card) => card.kind === "describe" && card.describeJobId === jobId);
+  if (!matching.length) return;
+  for (const cardState of matching) {
+    if (evt.type === "gen-result" && evt.gen && cardState.describeKeys.includes(evt.gen)) {
+      let entry = cardState.entries.find((e) => e.key === evt.gen);
+      if (!entry) {
+        entry = {
+          key: evt.gen,
+          label: evt.label || genLabel(evt.gen),
+          status: "running",
+          text: "",
+          originalText: "",
+          comments: "",
+          error: "",
+          included: true,
+          rendering: false,
+          renderedCount: 0,
+          lastVizJobId: "",
+        };
+        cardState.entries.push(entry);
+      }
+      if (evt.ok && evt.resultKind === "text" && Array.isArray(evt.texts)) {
+        const idx = cardState.sourceInputIndex || 0;
+        const matchedText = evt.texts.find((t) => t.inputIndex === idx) || (idx === 0 ? evt.texts[0] : null);
+        if (matchedText && typeof matchedText.text === "string" && matchedText.text.trim()) {
+          entry.status = "ready";
+          entry.text = matchedText.text;
+          entry.originalText = matchedText.text;
+          entry.comments = typeof matchedText.comments === "string" ? matchedText.comments.trim() : "";
+          entry.error = "";
+          entry.included = true;
+        } else {
+          entry.status = "error";
+          entry.error = "No description returned for this input image.";
+          entry.included = false;
+        }
+      } else {
+        entry.status = "error";
+        entry.error = evt.error || "Describe failed.";
+        entry.included = false;
+      }
+      syncDescribeEntryDom(cardState, entry.key);
+      if (entry.status === "ready") saveStage1TraySnapshot();
+    } else if (evt.type === "job-done") {
+      for (const entry of cardState.entries) {
+        if (entry.status === "running") {
+          entry.status = "error";
+          entry.error = "No description recorded before job finished.";
+          entry.included = false;
+          syncDescribeEntryDom(cardState, entry.key);
+        }
+      }
+      finalizeDescribeCardIfComplete(cardState);
+    }
+  }
+};
+
+window.openDescribeJobInStage1 = async function openDescribeJobInStage1(jobId, inputIndex = 0) {
+  if (!jobId) throw new Error("Describe job has no id.");
+  const targetIdx = Math.max(0, Number(inputIndex) || 0);
+  const existing = stage1Cards.find((card) =>
+    card.kind === "describe"
+    && card.describeJobId === jobId
+    && card.sourceInputIndex === targetIdx);
+  if (existing?.el) {
+    setStage1Mode("describe");
+    existing.el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return existing;
+  }
+  const resp = await fetch(apiUrl(`api/jobs/${encodeURIComponent(jobId)}/describe-results`));
+  const parsed = await readApiResponse(resp);
+  if (!parsed.ok) {
+    throw new Error(parsed.error || `HTTP ${parsed.status}`);
+  }
+  const cardState = createDescribeCardStateFromApi(parsed.data, { inputIndex: targetIdx });
+  setStage1Mode("describe");
+  addStage1Card(cardState);
+  saveStage1TraySnapshot();
+  trackTelemetry("stage1.card_action", {
+    mode: "describe",
+    action: "open_from_history",
+    entries: cardState.entries.length,
+  });
+  stage1ResultsSection.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  return cardState;
+};
+
+async function startStage1DescribeRun(via = "click") {
+  const triggerVia = typeof via === "string" && via ? via : "click";
+  stage1Error.textContent = "";
+  const images = Array.isArray(inputImageItems) ? [...inputImageItems] : [];
+  if (images.length !== 1) {
+    refreshStage1DescribeImageNotice();
+    stage1Error.textContent = images.length === 0
+      ? "Attach 1 image above before running Stage-1 Describe."
+      : `Stage-1 Describe → Visualize takes 1 image at a time (${images.length} attached).`;
+    return;
+  }
+  const user = currentUsername();
+  if (!user) {
+    stage1Error.textContent = "Choose a username first, at the top of the page.";
+    return;
+  }
+  const selectedDescribers = selectedAvailableDescribeKeys();
+  if (!selectedDescribers.length) {
+    stage1Error.textContent = "Select at least one describe endpoint first.";
+    return;
+  }
+  const initialGens = checkedGeneratorKeys().filter((key) => !isDescribeGenKey(key));
+  const autoRender = !!promptSplitSettings.stage1AutoRender;
+  if (autoRender && !initialGens.length) {
+    stage1Error.textContent =
+      "Select at least one visualizer image model below to auto-visualize, or uncheck auto-render to review descriptions first.";
+    return;
+  }
+
+  const instruction = stage1DescribeInstruction ? stage1DescribeInstruction.value : "";
+  const imageMeta = { name: images[0]?.name || "", size: images[0]?.file?.size || 0 };
+  const duplicate = stage1Cards.find((card) =>
+    card.kind === "describe"
+    && card.status === "running"
+    && card.instruction === instruction
+    && card.describeKeys.join(",") === selectedDescribers.join(",")
+    && card.imageMeta?.name === imageMeta.name
+    && card.imageMeta?.size === imageMeta.size);
+  if (duplicate?.el) {
+    stage1Error.textContent = "This image is already being described with these endpoints.";
+    duplicate.el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return;
+  }
+
+  const capturedOptions = currentOutputOptions(true);
+  stage1RunBtn.disabled = true;
+  try {
+    const form = new FormData();
+    form.append("prompt", instruction);
+    form.append("user", user);
+    form.append("generators", selectedDescribers.join(","));
+    form.append("shape", "auto");
+    form.append("n", "1");
+    form.append("generatorExtraTexts", "{}");
+    appendInputImages(form, images);
+    const response = await fetch(apiUrl("api/jobs"), { method: "POST", body: form });
+    if (response.status === 401) { location.reload(); return; }
+    const parsed = await readApiResponse(response);
+    if (!parsed.ok) {
+      trackSubmitError({
+        stage: "stage1_describe",
+        status: parsed.status,
+        reason: parsed.code || "http_error",
+        json: parsed.json,
+        hasImage: true,
+        shape: "auto",
+        genCount: selectedDescribers.length,
+      });
+      const err = new Error(parsed.error || `HTTP ${parsed.status}`);
+      err._submitTelemetryTracked = true;
+      throw err;
+    }
+    const body = parsed.data;
+    ownedJobIds.add(body.id);
+    const recordedPrompt = body.prompt || instruction || describeConfig?.defaultInstruction || "";
+    if (typeof addJobCard === "function") {
+      addJobCard(
+        body.id,
+        recordedPrompt,
+        selectedDescribers,
+        true,
+        Date.now(),
+        1,
+        {
+          user: body.user || user,
+          originalUser: body.originalUser || body.user || user,
+          ownerId: body.ownerId || "",
+          canHide: authInfo.localVisibilityManagement === true || !!authInfo.user,
+        });
+    }
+    const cardState = {
+      id: `s1-${++stage1CardSeq}`,
+      kind: "describe",
+      describeJobId: body.id,
+      sourceInputIndex: 0,
+      inputCount: 1,
+      apiData: null,
+      user,
+      instruction: recordedPrompt,
+      imageMeta,
+      describeKeys: [...selectedDescribers],
+      entries: selectedDescribers.map((key) => ({
+        key,
+        label: genLabel(key),
+        status: "running",
+        text: "",
+        originalText: "",
+        comments: "",
+        error: "",
+        included: true,
+        rendering: false,
+        renderedCount: 0,
+        lastVizJobId: "",
+      })),
+      status: "running",
+      selectedGens: new Set(initialGens),
+      autoRender,
+      autoVisualized: false,
+      capturedOptions,
+      requestedShape: "auto",
+      selectedShape: "auto",
+      shapeCustomized: false,
+      error: null,
+      rendering: false,
+      renderHistory: [],
+      actionStatus: null,
+      startedAt: Date.now(),
+      controller: null,
+      timer: 0,
+      el: null,
+      pickerHost: null,
+    };
+    addStage1Card(cardState);
+    cardState.timer = setInterval(() => {
+      if (cardState.status !== "running") return;
+      updateStage1DescribeCardBadge(cardState);
+    }, 1000);
+    trackTelemetry("stage1.run", {
+      mode: "describe",
+      via: triggerVia,
+      describerCount: selectedDescribers.length,
+      autoRender,
+      hasImage: true,
+      genCount: initialGens.length,
+      chars: recordedPrompt.length,
+    });
+    stage1ResultsSection.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    syncStage1DescribeCardFromJobDom(cardState);
+  } catch (error) {
+    if (!error?._submitTelemetryTracked) {
+      trackSubmitError({
+        stage: "stage1_describe",
+        status: 0,
+        reason: "network_error",
+        json: false,
+        hasImage: true,
+        shape: "auto",
+        genCount: selectedDescribers.length,
+      });
+    }
+    stage1Error.textContent = `Could not start describe job: ${error.message || error}`;
+  } finally {
+    renderStage1ActionRow();
+  }
+}
+
 function paintStage1Card(cardState) {
+  if (cardState.kind === "describe") {
+    paintStage1DescribeCard(cardState);
+    return;
+  }
   const card = cardState.el;
   card.dataset.status = cardState.status;
   card.dataset.kind = cardState.kind;
@@ -2002,6 +3409,10 @@ async function startStage1Run(via = "click") {
   const triggerVia = typeof via === "string" && via ? via : "click";
   stage1Error.textContent = "";
   const mode = stage1Mode;
+  if (mode === "describe") {
+    await startStage1DescribeRun(triggerVia);
+    return;
+  }
   if (mode !== "split" && mode !== "rewrite") return;
 
   const rawPrompt = promptBox.value.trim();
@@ -2759,6 +4170,202 @@ function enhanceRewriteGroupHeader(group, rewrite, card) {
   });
 }
 
+async function fetchJobInputImageBlob(jobId, inputIndex = 0) {
+  if (!jobId) throw new Error("Missing source job id.");
+  const idx = Math.max(0, Number(inputIndex) || 0);
+  const resp = await fetch(apiUrl(`api/jobs/${encodeURIComponent(jobId)}/images/input/${idx}`));
+  if (!resp.ok) throw new Error(`input image ${idx} fetch returned HTTP ${resp.status}`);
+  const blob = await resp.blob();
+  if (!blob.type.startsWith("image/")) {
+    throw new Error(`input image ${idx} returned ${blob.type || "an unknown content type"}`);
+  }
+  return blob;
+}
+
+function refreshDescribeVizGroupHeader(group) {
+  if (!group) return;
+  const groupId = group.dataset.describeVizGroup || "";
+  const itemsHost = group.querySelector(":scope > .describe-viz-group-items");
+  const cards = itemsHost ? [...itemsHost.querySelectorAll(":scope > .job")] : [];
+  const visibleCards = cards.filter((c) => !isPromptHidden(c.dataset.jobId));
+  const expectedCount = Number(group.dataset.describeVizExpectedCount || 0);
+
+  const heading = group.querySelector(":scope > .describe-viz-group-head > h3");
+  if (heading) {
+    const countLabel = expectedCount > visibleCards.length
+      ? `${visibleCards.length} of ${expectedCount} descriptions`
+      : `${visibleCards.length} description${visibleCards.length === 1 ? "" : "s"}`;
+    heading.textContent = `Describe → Visualize comparison · ${countLabel}`;
+  }
+
+  const flowLine = group.querySelector(":scope > .describe-viz-group-flow");
+  if (flowLine) {
+    const describers = [];
+    const endpoints = [];
+    for (const card of visibleCards) {
+      let dv = null;
+      try { dv = card.dataset.describeViz ? JSON.parse(card.dataset.describeViz) : null; } catch {}
+      if (dv?.describerLabel) {
+        const name = dv.edited ? `${dv.describerLabel} (edited)` : dv.describerLabel;
+        if (!describers.includes(name)) describers.push(name);
+      }
+      for (const cell of card.querySelectorAll(".job-cells > .cell")) {
+        const label = genLabel(cell.dataset.gen);
+        if (label && !endpoints.includes(label)) endpoints.push(label);
+      }
+    }
+    flowLine.replaceChildren();
+    const s1 = document.createElement("span");
+    s1.className = "rewrite-flow-step";
+    s1.textContent = "1. Source image";
+    const a1 = document.createElement("span");
+    a1.className = "rewrite-flow-arrow";
+    a1.textContent = "⇒";
+    const s2 = document.createElement("span");
+    s2.className = "rewrite-flow-step";
+    s2.textContent = describers.length ? `2. ${describers.join(" · ")}` : "2. Image descriptions";
+    const a2 = document.createElement("span");
+    a2.className = "rewrite-flow-arrow";
+    a2.textContent = "⇒";
+    const s3 = document.createElement("span");
+    s3.className = "rewrite-flow-step";
+    s3.textContent = endpoints.length ? `3. ${endpoints.join(" · ")}` : "3. Visualizer endpoints";
+    flowLine.append(s1, a1, s2, a2, s3);
+  }
+
+  if (itemsHost) {
+    const maxCellsPerCard = visibleCards.reduce(
+      (max, c) => Math.max(max, c.querySelectorAll(".job-cells > .cell").length),
+      0);
+    const useColumns = visibleCards.length >= 2 && maxCellsPerCard <= 1;
+    itemsHost.dataset.layout = useColumns ? "columns" : "rows";
+    itemsHost.style.setProperty(
+      "--describe-viz-columns",
+      String(Math.min(4, Math.max(1, visibleCards.length))));
+  }
+
+  const allDone = visibleCards.length >= 2 && visibleCards.every((c) => c.dataset.state === "done");
+  const hasHiddenImage = visibleCards.some((c) =>
+    [...hiddenImageKeys].some((key) => key.startsWith(`${c.dataset.jobId}|`)));
+  const ready = !!groupId && allDone && !hasHiddenImage;
+  for (const link of group.querySelectorAll(":scope > .describe-viz-group-head .describe-viz-group-sheet-link")) {
+    link.hidden = !ready;
+  }
+}
+
+function enhanceDescribeVizGroupHeader(group, describeViz) {
+  if (describeViz.groupCount && !group.dataset.describeVizExpectedCount) {
+    group.dataset.describeVizExpectedCount = String(describeViz.groupCount);
+  }
+  if (!group.dataset.describeVizSourceJobId && describeViz.sourceJobId) {
+    group.dataset.describeVizSourceJobId = describeViz.sourceJobId;
+    group.dataset.describeVizSourceInputIndex = String(describeViz.sourceInputIndex || 0);
+  }
+  if (group.dataset.describeVizControlsWired === "true") return;
+  group.dataset.describeVizControlsWired = "true";
+
+  const headRow = group.querySelector(":scope > .describe-viz-group-head");
+  if (!headRow) return;
+
+  const groupId = group.dataset.describeVizGroup || describeViz.groupId || "";
+  const actions = document.createElement("div");
+  actions.className = "describe-viz-group-actions";
+
+  const sheetFullLink = document.createElement("a");
+  sheetFullLink.className = "describe-viz-group-sheet-link describe-viz-group-sheet-full";
+  sheetFullLink.href = apiUrl(`api/describe-viz-groups/${encodeURIComponent(groupId)}/contact-sheet?text=full`);
+  sheetFullLink.target = "_blank";
+  sheetFullLink.rel = "noopener";
+  sheetFullLink.textContent = "comparison sheet (full text)";
+  sheetFullLink.title = "Open one combined PNG showing the source image, each describer's prompt, and every visualized image";
+  sheetFullLink.hidden = true;
+
+  const sheetNoTextLink = document.createElement("a");
+  sheetNoTextLink.className = "describe-viz-group-sheet-link describe-viz-group-sheet-notext";
+  sheetNoTextLink.href = apiUrl(`api/describe-viz-groups/${encodeURIComponent(groupId)}/contact-sheet?text=none`);
+  sheetNoTextLink.target = "_blank";
+  sheetNoTextLink.rel = "noopener";
+  sheetNoTextLink.textContent = "comparison sheet (no text)";
+  sheetNoTextLink.title = "Open one combined PNG showing the source image and each Describer => Visualizer panel";
+  sheetNoTextLink.hidden = true;
+
+  const revisBtn = document.createElement("button");
+  revisBtn.type = "button";
+  revisBtn.className = "describe-viz-group-revis";
+  revisBtn.textContent = "re-visualize descriptions";
+  revisBtn.title = "Load the recorded descriptions back into Stage 1 to edit or re-visualize with different image models";
+
+  const redescBtn = document.createElement("button");
+  redescBtn.type = "button";
+  redescBtn.className = "describe-viz-group-redesc";
+  redescBtn.textContent = "re-describe image";
+  redescBtn.title = "Load the source image and describe instruction back into Stage 1 Describe";
+
+  actions.append(sheetFullLink, sheetNoTextLink, revisBtn, redescBtn);
+  headRow.appendChild(actions);
+
+  const actionError = document.createElement("p");
+  actionError.className = "describe-viz-group-action-error";
+  actionError.setAttribute("role", "alert");
+  actionError.hidden = true;
+  headRow.after(actionError);
+
+  const showError = (text) => {
+    actionError.textContent = text;
+    actionError.hidden = !text;
+  };
+
+  revisBtn.addEventListener("click", async () => {
+    showError("");
+    revisBtn.disabled = true;
+    try {
+      const sourceId = group.dataset.describeVizSourceJobId || describeViz.sourceJobId;
+      const inputIdx = Number(group.dataset.describeVizSourceInputIndex ?? describeViz.sourceInputIndex ?? 0) || 0;
+      await window.openDescribeJobInStage1(sourceId, inputIdx);
+    } catch (error) {
+      showError(`Could not open descriptions: ${error.message || error}`);
+    } finally {
+      revisBtn.disabled = false;
+    }
+  });
+
+  redescBtn.addEventListener("click", async () => {
+    showError("");
+    redescBtn.disabled = true;
+    try {
+      const sourceId = group.dataset.describeVizSourceJobId || describeViz.sourceJobId;
+      const inputIdx = Number(group.dataset.describeVizSourceInputIndex ?? describeViz.sourceInputIndex ?? 0) || 0;
+      const blob = await fetchJobInputImageBlob(sourceId, inputIdx);
+      setImagesFromBlobs([blob]);
+      const describerKeys = [];
+      for (const jobCard of group.querySelectorAll(":scope > .describe-viz-group-items > .job")) {
+        let dv = null;
+        try { dv = jobCard.dataset.describeViz ? JSON.parse(jobCard.dataset.describeViz) : null; } catch {}
+        if (dv?.describerKey && !describerKeys.includes(dv.describerKey)) {
+          describerKeys.push(dv.describerKey);
+        }
+      }
+      if (describerKeys.length > 0) {
+        setStage1DescribeModels(describerKeys);
+      }
+      setStage1Mode("describe");
+      if (stage1DescribeInstruction) {
+        const instr = describeViz.instruction || describeConfig?.defaultInstruction || "";
+        MultiImageTextEntry.replace(stage1DescribeInstruction, instr);
+        saveStage1DescribeSettings();
+        renderStage1PresetSelector("describe");
+      }
+      refreshStage1DescribeImageNotice();
+      stage1Bar.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      stage1DescribeInstruction?.focus();
+    } catch (error) {
+      showError(`Could not prepare re-describe: ${error.message || error}`);
+    } finally {
+      redescBtn.disabled = false;
+    }
+  });
+}
+
 // ---------- Wire DOM Listeners ----------
 
 for (const tab of stage1Bar.querySelectorAll("[data-stage1-mode]")) {
@@ -2828,7 +4435,7 @@ stage1SplitDefaultBtn.addEventListener("click", () => {
   stage1SplitInstruction.focus();
 });
 
-for (const mode of ["split", "rewrite"]) {
+for (const mode of ["split", "rewrite", "describe"]) {
   const dom = stage1PresetDom(mode);
   dom.select?.addEventListener("change", () => applyStage1PresetSelection(mode));
   dom.saveBtn?.addEventListener("click", () => openStage1PresetSaveBar(mode));
@@ -2851,8 +4458,36 @@ for (const mode of ["split", "rewrite"]) {
 }
 refreshStage1PresetSelectors();
 
+stage1DescribeInstruction?.addEventListener("input", () => {
+  saveStage1DescribeSettings();
+  renderStage1PresetSelector("describe");
+});
+stage1DescribeDefaultBtn?.addEventListener("click", () => {
+  const def = describeConfig?.defaultInstruction || "";
+  if (stage1DescribeInstruction) {
+    MultiImageTextEntry.replace(stage1DescribeInstruction, def);
+    saveStage1DescribeSettings();
+    renderStage1PresetSelector("describe");
+    stage1DescribeInstruction.focus();
+  }
+});
+stage1DescribeModelsDefaultBtn?.addEventListener("click", () => {
+  setStage1DescribeModels(stage1DefaultDescribeSelection());
+});
+stage1DescribeModelsAllBtn?.addEventListener("click", () => {
+  setStage1DescribeModels(stage1AvailableDescribeOptions().map((g) => g.key));
+});
+stage1DescribeModelsNoneBtn?.addEventListener("click", () => {
+  setStage1DescribeModels([], { explicitEmpty: true });
+});
+
 stage1RunBtn.addEventListener("click", () => startStage1Run("click"));
-for (const stage1Field of [stage1RewriteInstruction, stage1SplitInstruction, stage1SplitStyle]) {
+for (const stage1Field of [
+  stage1RewriteInstruction,
+  stage1SplitInstruction,
+  stage1SplitStyle,
+  stage1DescribeInstruction,
+]) {
   stage1Field?.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();

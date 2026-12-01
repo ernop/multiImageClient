@@ -92,6 +92,9 @@ test("version 2 migration preserves endpoint settings and declares empty global 
     stage1AutoRender: false,
     splitPresets: [],
     rewritePresets: [],
+    describeInstruction: "",
+    describePresets: [],
+    describeModels: [],
   });
   assert.deepEqual(migrated.generatorPreferences,
     { ...old.generatorPreferences, defaultSelectedKeys: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46"] });
@@ -117,7 +120,7 @@ test("version 3 migration adds Ideogram 4.5 once to the saved default list", () 
     generatorPreferences: { ...old.generatorPreferences, defaultSelectedKeys: ["gpt2", "ideogram", "ideogram-v45"] } });
   assert.deepEqual(schema.parseStored(JSON.stringify(old)), {
     ...migrated,
-    version: 10,
+    version: 11,
     generatorPreferences: {
       ...old.generatorPreferences,
       defaultSelectedKeys: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46"],
@@ -131,6 +134,9 @@ test("version 3 migration adds Ideogram 4.5 once to the saved default list", () 
       stage1AutoRender: false,
       splitPresets: [],
       rewritePresets: [],
+      describeInstruction: "",
+      describePresets: [],
+      describeModels: [],
     },
   });
   assert.deepEqual(old.generatorPreferences.defaultSelectedKeys, ["gpt2", "ideogram"]);
@@ -161,7 +167,7 @@ function version4Document(promptTools = { claudeAdviceInstruction: "Keep my inst
     generatorPreferences: { hiddenGeneratorKeys: [], defaultSelectedKeys: ["gpt2"] } };
 }
 
-test("version 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 migrations add split text, assistant models, stage1AutoRender, instruction presets, darkMode, and SOTA defaults", () => {
+test("version 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 -> 11 migrations add split text, assistant models, stage1AutoRender, instruction presets, darkMode, SOTA defaults, and describe settings", () => {
   const old = version4Document();
   const v5 = schema.migrateVersion4(old);
   assert.deepEqual(v5, { ...old, version: 5,
@@ -190,8 +196,8 @@ test("version 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 migrations add split text, assist
     version: 9,
     uiSettings: { ...v8.uiSettings, darkMode: false },
   });
-  const migrated = schema.parseStored(JSON.stringify(old));
-  assert.deepEqual(migrated, {
+  const v10 = schema.migrateVersion9(v9);
+  assert.deepEqual(v10, {
     ...v9,
     version: 10,
     generatorPreferences: {
@@ -199,9 +205,31 @@ test("version 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 migrations add split text, assist
       defaultSelectedKeys: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46"],
     },
   });
+  const migrated = schema.parseStored(JSON.stringify(old));
+  assert.deepEqual(migrated, {
+    ...v10,
+    version: 11,
+    promptTools: {
+      ...v10.promptTools,
+      describeInstruction: "",
+      describePresets: [],
+      describeModels: [],
+    },
+  });
   assert.equal(old.version, 4);
   assert.deepEqual(old.promptTools, { claudeAdviceInstruction: "Keep my instruction", globalAppendText: "Daylight." });
-  assert.deepEqual(schema.migrateVersion9(v9), migrated);
+  assert.deepEqual(schema.migrateVersion10(v10), migrated);
+  for (const promptTools of [
+    undefined,
+    [],
+    { ...v10.promptTools, describeInstruction: "" },
+    { ...v10.promptTools, describePresets: [] },
+    { ...v10.promptTools, describeModels: [] },
+  ]) {
+    assert.throws(() => schema.migrateVersion10({ ...v10, promptTools }), /invalid version 10/);
+  }
+  assert.throws(() => schema.migrateVersion10({ ...v10, version: 9 }), /invalid version 10/);
+  assert.throws(() => schema.migrateVersion10({ ...v10, format: "other" }), /invalid version 10/);
   // Version 9 docs without generatorPreferences (e.g., companion-page darkMode save) migrate cleanly.
   const withoutPrefs = { ...v9 };
   delete withoutPrefs.generatorPreferences;
@@ -320,6 +348,9 @@ test("first chooser save preserves legacy browser preferences in the complete do
   assert.deepEqual(Object.keys(saved.promptTools).sort(),
     [
       "claudeAdviceInstruction",
+      "describeInstruction",
+      "describeModels",
+      "describePresets",
       "globalAppendText",
       "models",
       "rewritePresets",
@@ -334,6 +365,9 @@ test("first chooser save preserves legacy browser preferences in the complete do
   assert.equal(saved.promptTools.stage1AutoRender, false);
   assert.deepEqual(saved.promptTools.splitPresets, []);
   assert.deepEqual(saved.promptTools.rewritePresets, []);
+  assert.equal(saved.promptTools.describeInstruction, "");
+  assert.deepEqual(saved.promptTools.describePresets, []);
+  assert.deepEqual(saved.promptTools.describeModels, []);
   assert.deepEqual(Object.keys(saved).sort(), [
     "format", "version", "creatingAs", "peopleFilters", "generatorPreferences", "uiSettings",
     "promptTools", "spelling", "inspirationLibrary", "viewer", "videoAudio", "costSummaryCollapsed",

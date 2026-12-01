@@ -111,3 +111,27 @@ The four export regressions also passed after the final image-alignment adjustme
 Browser verification opened a 2400×2518 PNG from an archived job's **describe sheet** control.
 Visual inspection covered complete text, model comments, and a labeled layout-map fixture.
 The fixture's layout labels were synthetic; verification made no provider calls.
+
+## Describe → Visualize pipeline and lineage (2026-12-01)
+
+Stage 1 includes a `Describe` tab beside `Direct`, `Rewrite`, and `Split multi-page`.
+This pipeline runs one image through selected `describe-*` endpoints, shows editable descriptions, and visualizes each description text-only.
+
+### Workflow and rules
+
+- **Step 1 (input image and instruction):** Users attach one image, pick one or more `describe-*` endpoints, and edit the describe instruction.
+- **Instruction visibility:** The default instruction loads from server configuration beside three built-in presets, personal presets, and the expandable JSON reply contract (`UiJobRunner.DescribeJsonReplyContract`).
+- **Fixed captioners:** `describe-ideogram` displays a notice because its server endpoint does not accept instruction text.
+- **Step 2 (review and edit):** Descriptions stream into the `#stage1-results` card without disturbing active textarea focus.
+- **Per-entry editing:** Each ready description supports inclusion toggles, inline edits with an `edited` badge, exact `reset`, `use in prompt`, and single-entry `visualize`.
+- **Auto-visualize:** Checking `auto-render` submits each completed description automatically after the describe job finishes.
+- **Step 3 (text-only visualization):** Each visualization posts separately to `POST /api/jobs` with zero attached images so image generators render from description text rather than running image edits.
+- **Existing jobs:** Completed describe cards in the feed expose a `visualize descriptions` button beside `describe sheet` (`GET /api/jobs/{id}/describe-results`) and a `use as prompt` button on each `.describe-result`.
+
+### Verified lineage and comparison layout
+
+- **Server verification (`UiDescribeViz`):** `POST /api/jobs` validates `describeJobId`, `describeGenerator`, `describeInputIndex`, and comparison group slots against recorded describe job events, rejecting `layout-map`, attached images, failed describers, and missing entries.
+- **Comparison grouping:** Visualizing 2+ descriptions together assigns one `describeGroupId`.
+- **UI presentation:** `.describe-viz-group` aligns descriptions side by side when one image generator is used, shows the source thumbnail, and links full-text and no-text comparison sheets (`GET /api/describe-viz-groups/{groupId}/contact-sheet?text=full|none`).
+- **Viewer and public shares:** `#image-viewer-describe-viz` and `UiPublicShares` display the full chain `Source image ⇒ Described by <Describer> ⇒ Visualized by <Visualizer>`.
+- **Persistence and personal config:** `UiHistoryIndexCache` SchemaVersion `4` stores `describe_viz_group_id`, and `personal-config.js` Version `11` persists `describeInstruction`, `describePresets`, and `describeModels`.

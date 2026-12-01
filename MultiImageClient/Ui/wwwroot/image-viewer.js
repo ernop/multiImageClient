@@ -77,6 +77,14 @@ function pushImageViewerPrompt(prompts, card, scope) {
       rewrite = null;
     }
   }
+  let describeViz = null;
+  if (card.dataset.describeViz) {
+    try {
+      describeViz = JSON.parse(card.dataset.describeViz);
+    } catch {
+      describeViz = null;
+    }
+  }
   prompts.push({
     jobId,
     prompt: card.querySelector(".job-prompt").textContent,
@@ -88,6 +96,7 @@ function pushImageViewerPrompt(prompts, card, scope) {
     condensedPrompts: card.dataset.condensedPrompts ? JSON.parse(card.dataset.condensedPrompts) : [],
     splitLabel: card.dataset.splitLabel || "",
     rewrite,
+    describeViz,
     items,
   });
 }
@@ -775,6 +784,79 @@ function renderImageViewerRewrite(current) {
   imageViewerRewrite.hidden = false;
 }
 
+function renderImageViewerDescribeViz(current) {
+  if (!imageViewerDescribeViz) return;
+  imageViewerDescribeViz.replaceChildren();
+  const dv = current?.prompt?.describeViz || null;
+  if (!dv || !dv.sourceJobId) {
+    imageViewerDescribeViz.hidden = true;
+    return;
+  }
+  const describerName = dv.describerLabel || dv.describerKey || "Describer";
+  const describerLabel = dv.edited ? `${describerName} (edited)` : describerName;
+  const endpointLabel = current?.item?.generator ? genLabel(current.item.generator) : "Visualizer";
+
+  const flow = document.createElement("div");
+  flow.className = "viewer-describe-viz-flow";
+  const f1 = document.createElement("span");
+  f1.className = "rewrite-flow-step";
+  f1.textContent = "1. Source image";
+  const a1 = document.createElement("span");
+  a1.className = "rewrite-flow-arrow";
+  a1.textContent = "⇒";
+  const f2 = document.createElement("span");
+  f2.className = "rewrite-flow-step rewrite-flow-writer";
+  f2.textContent = `2. Described by ${describerLabel}`;
+  const a2 = document.createElement("span");
+  a2.className = "rewrite-flow-arrow";
+  a2.textContent = "⇒";
+  const f3 = document.createElement("span");
+  f3.className = "rewrite-flow-step";
+  f3.textContent = `3. Visualized by ${endpointLabel}`;
+  flow.append(f1, a1, f2, a2, f3);
+
+  const sourceWrap = document.createElement("div");
+  sourceWrap.className = "viewer-describe-viz-source";
+  const srcIdx = Number(dv.sourceInputIndex) || 0;
+  const srcUrl = apiUrl(`api/jobs/${encodeURIComponent(dv.sourceJobId)}/images/input/${srcIdx}`);
+  const thumbLink = document.createElement("a");
+  thumbLink.className = "viewer-describe-viz-thumb-link";
+  thumbLink.href = srcUrl;
+  thumbLink.target = "_blank";
+  thumbLink.rel = "noopener";
+  thumbLink.title = "Open source input image";
+  const thumbImg = document.createElement("img");
+  thumbImg.className = "viewer-describe-viz-thumb";
+  thumbImg.src = `${srcUrl}?thumb=1`;
+  thumbImg.alt = "Source input image";
+  thumbLink.appendChild(thumbImg);
+
+  const sourceMeta = document.createElement("div");
+  sourceMeta.className = "viewer-describe-viz-source-meta";
+  const sourceHead = document.createElement("div");
+  sourceHead.className = "viewer-describe-viz-source-head";
+  const sourceLead = document.createElement("strong");
+  sourceLead.textContent = "1. Source image";
+  sourceHead.appendChild(sourceLead);
+  sourceMeta.appendChild(sourceHead);
+  if (dv.instruction) {
+    const instr = document.createElement("div");
+    instr.className = "viewer-describe-viz-instruction";
+    const instrLead = document.createElement("strong");
+    instrLead.textContent = "Describe instruction: ";
+    instr.append(instrLead, document.createTextNode(dv.instruction));
+    sourceMeta.appendChild(instr);
+  }
+  sourceWrap.append(thumbLink, sourceMeta);
+
+  const outLabel = document.createElement("div");
+  outLabel.className = "viewer-describe-viz-output-label";
+  outLabel.textContent = `2. Description prompt (${describerLabel}):`;
+
+  imageViewerDescribeViz.append(flow, sourceWrap, outLabel);
+  imageViewerDescribeViz.hidden = false;
+}
+
 function imageViewerIdentityMatches(item) {
   return !!item && !!imageViewerState &&
     imageViewerState.jobId === item.jobId &&
@@ -1077,9 +1159,11 @@ function paintImageViewerChrome(target) {
     imageViewerPrompt.scrollTop = 0;
     imageViewerDescribe.scrollTop = 0;
     if (imageViewerRewrite) imageViewerRewrite.scrollTop = 0;
+    if (imageViewerDescribeViz) imageViewerDescribeViz.scrollTop = 0;
   }
   scheduleImageViewerPreloadHud();
   renderImageViewerRewrite(target);
+  renderImageViewerDescribeViz(target);
   imageViewerPrompt.textContent = target.prompt.prompt;
   renderImageViewerGuidance(target);
   renderImageViewerActiveActions(target);
@@ -1110,11 +1194,17 @@ function paintImageViewerChrome(target) {
     ? `${genLabel(target.item.generator)} — description of the submitted image`
     : genLabel(target.item.generator);
   const rewrite = target.prompt.rewrite;
+  const describeViz = target.prompt.describeViz;
   if (rewrite) {
     const writer = rewrite.edited
       ? `${rewrite.modelLabel || rewrite.model} (edited)`
       : (rewrite.modelLabel || rewrite.model);
     imageViewerGenerator.textContent = `Rewritten by ${writer} → ${generatorText}`;
+  } else if (describeViz) {
+    const describer = describeViz.edited
+      ? `${describeViz.describerLabel || describeViz.describerKey} (edited)`
+      : (describeViz.describerLabel || describeViz.describerKey);
+    imageViewerGenerator.textContent = `Described by ${describer} → Visualized by ${generatorText}`;
   } else {
     imageViewerGenerator.textContent = target.prompt.splitLabel
       ? `${generatorText} · ${target.prompt.splitLabel}`
@@ -1182,6 +1272,7 @@ function clearImageViewerPresentation() {
   imageViewerDescribe.hidden = true;
   imageViewerDescribe.textContent = "";
   renderImageViewerRewrite(null);
+  renderImageViewerDescribeViz(null);
   renderImageViewerGuidance(null);
   imageViewerGenerator.textContent = "";
   imageViewerDimensions.textContent = "";
@@ -1206,6 +1297,7 @@ async function renderImageViewer() {
     imageViewerDescribe.hidden = true;
     imageViewerDescribe.textContent = "";
     renderImageViewerRewrite(null);
+    renderImageViewerDescribeViz(null);
     renderImageViewerGuidance(null);
     renderImageViewerActiveActions(null);
     renderImageViewerFavorite(null);

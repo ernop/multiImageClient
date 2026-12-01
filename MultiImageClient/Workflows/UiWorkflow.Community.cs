@@ -728,6 +728,7 @@ namespace MultiImageClient
                 size = first.Size,
                 canHide,
                 rewrite = DirectedPromptRewrite.ToMetadata(job?.Rewrite),
+                describeViz = UiDescribeViz.ToMetadata(job?.DescribeViz),
                 users = records
                     .Select(record => profiles?.ResolveDisplay(
                         record.UserLogin,
@@ -775,6 +776,7 @@ namespace MultiImageClient
                 hasInputImage = first.HasInputImage,
                 canHide,
                 rewrite = DirectedPromptRewrite.ToMetadata(job?.Rewrite),
+                describeViz = UiDescribeViz.ToMetadata(job?.DescribeViz),
                 users = records
                     .Select(record => profiles?.ResolveDisplay(
                         record.UserLogin,

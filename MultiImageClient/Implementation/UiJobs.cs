@@ -61,6 +61,8 @@ namespace MultiImageClient
         public UiJobSplit? Split { get; init; }
         // Set when this job rendered a prompt produced by a text-model rewrite.
         public UiJobRewrite? Rewrite { get; init; }
+        // Set when this job visualized a description produced by a describe endpoint.
+        public UiJobDescribeViz? DescribeViz { get; init; }
 
         private readonly object _lock = new();
         // Events live on disk (events.jsonl). An in-RAM copy is kept only while

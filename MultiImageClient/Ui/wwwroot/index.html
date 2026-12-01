@@ -7,11 +7,11 @@
      the Referer header of outbound links (error-hint links, new tabs). -->
 <meta name="referrer" content="no-referrer">
 <script src="environment.js"></script>
-<script src="personal-config.js?v=20261128-sota-v10"></script>
+<script src="personal-config.js?v=20261201-describe-viz"></script>
 <script src="theme.js?v=20261128-dark-mode"></script>
 <title>MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="stylesheet" href="style.css?v=20261129-submit-recovery">
+<link rel="stylesheet" href="style.css?v=20261201-describe-viz">
 <link rel="stylesheet" href="mcphee/mcphee.css?v=20261128-mcphee-3-14-0">
 </head>
 <body class="composer-page">
@@ -166,7 +166,7 @@
       <button id="config-import-apply" type="button">import config</button>
     </div>
     <p class="settings-note" id="config-transfer-note">
-      Includes creating-as name, generator chooser, dark mode and display/activity settings, prompt tools, Stage-1 instruction presets and auto-render, prompt assistant models, spelling dictionary/settings, inspiration library, viewer behavior, and media preferences. Excludes logins, cookies, jobs, favorites, characters, and view history.
+      Includes creating-as name, generator chooser, dark mode and display/activity settings, prompt tools, Stage-1 describe/split/rewrite instruction presets, describe endpoints, and auto-render, prompt assistant models, spelling dictionary/settings, inspiration library, viewer behavior, and media preferences. Excludes logins, cookies, jobs, favorites, characters, and view history.
     </p>
   </section>
 </div>
@@ -429,13 +429,14 @@
       </nav>
     </section>
 
-    <section id="stage1-bar" aria-label="Stage 1: text step">
+    <section id="stage1-bar" aria-label="Stage 1: prompt step">
       <div id="stage1-head">
-        <strong id="stage1-title">Stage 1: text step</strong>
+        <strong id="stage1-title">Stage 1: prompt step</strong>
         <div id="stage1-modes" role="tablist" aria-label="Prompt step mode">
           <button type="button" role="tab" data-stage1-mode="direct" aria-selected="true" class="active">Direct</button>
           <button type="button" role="tab" data-stage1-mode="rewrite" aria-selected="false">Rewrite</button>
           <button type="button" role="tab" data-stage1-mode="split" aria-selected="false">Split multi-page</button>
+          <button type="button" role="tab" data-stage1-mode="describe" aria-selected="false">Describe</button>
         </div>
         <span id="stage1-summary"></span>
       </div>
@@ -445,6 +446,38 @@
           <div id="stage1-writer-chips"></div>
           <button id="stage1-add-writer" type="button">+ add model</button>
           <button id="stage1-make-default" type="button" hidden>make default</button>
+        </div>
+        <div id="stage1-describe-fields" hidden>
+          <div id="stage1-describe-image-notice" hidden role="status" aria-live="polite"></div>
+          <div id="stage1-describe-models-row">
+            <strong class="stage1-field-label">Describe endpoints</strong>
+            <div class="stage1-describe-quick">
+              <button id="stage1-describe-models-default" type="button">default</button>
+              <button id="stage1-describe-models-all" type="button">all</button>
+              <button id="stage1-describe-models-none" type="button">none</button>
+            </div>
+            <div id="stage1-describe-model-list" role="group" aria-label="Describe endpoints"></div>
+          </div>
+          <div class="stage1-field-head">
+            <label for="stage1-describe-instruction"><strong>Describe instruction</strong></label>
+            <div class="stage1-preset-controls">
+              <select id="stage1-describe-preset" class="stage1-preset-select" aria-label="Describe instruction preset"></select>
+              <button id="stage1-describe-preset-save" type="button">save preset</button>
+              <button id="stage1-describe-preset-delete" type="button" hidden>delete preset</button>
+              <button id="stage1-describe-default" type="button">use default</button>
+            </div>
+          </div>
+          <div id="stage1-describe-preset-bar" class="stage1-preset-save-bar" hidden>
+            <input id="stage1-describe-preset-name" type="text" maxlength="60" placeholder="Preset name (for example: Scene visualizer)" aria-label="New describe preset name">
+            <button id="stage1-describe-preset-confirm" type="button">save</button>
+            <button id="stage1-describe-preset-cancel" type="button">cancel</button>
+          </div>
+          <textarea id="stage1-describe-instruction" rows="3" maxlength="4000"></textarea>
+          <details id="stage1-describe-contract">
+            <summary>View appended server instructions (JSON reply contract)</summary>
+            <p class="stage1-describe-contract-note">Appended automatically to every instruction-capable describe endpoint. Ideogram describe uses its fixed built-in captioner and ignores prompt text.</p>
+            <pre id="stage1-describe-contract-text"></pre>
+          </details>
         </div>
         <div id="stage1-rewrite-fields" hidden>
           <div class="stage1-field-head">
@@ -679,6 +712,7 @@
            is the instruction that was sent). -->
       <div id="image-viewer-describe" hidden></div>
       <div id="image-viewer-rewrite" hidden></div>
+      <div id="image-viewer-describe-viz" hidden></div>
       <div id="image-viewer-prompt"></div>
       <div id="image-viewer-guidance" hidden></div>
     </div>
@@ -1085,10 +1119,10 @@
 <script src="prompt-characters.js?v=20261128-characters-gallery"></script>
 <script src="build-badge.js?v=20261126-build-telemetry"></script>
 <script src="telemetry.js?v=20261126-build-telemetry"></script>
-<script src="app.js?v=20261129-submit-recovery"></script>
+<script src="app.js?v=20261201-describe-viz"></script>
 <script src="activity-center.js?v=20261119-pipeline"></script>
 <script src="sketch-composer.js?v=20261119-pipeline"></script>
-<script src="image-viewer.js?v=20261129-rewrite-lineage"></script>
-<script src="prompt-pipeline.js?v=20261129-submit-recovery"></script>
+<script src="image-viewer.js?v=20261201-describe-viz"></script>
+<script src="prompt-pipeline.js?v=20261201-describe-viz"></script>
 </body>
 </html>

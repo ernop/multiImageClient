@@ -341,6 +341,7 @@ const imageViewerSetPrompt = el("image-viewer-set-prompt");
 const imageViewerSaveCharacter = el("image-viewer-save-character");
 const imageViewerDescribe = el("image-viewer-describe");
 const imageViewerRewrite = el("image-viewer-rewrite");
+const imageViewerDescribeViz = el("image-viewer-describe-viz");
 const imageViewerGuidance = el("image-viewer-guidance");
 const imageViewerGenerator = el("image-viewer-generator");
 const imageViewerDimensions = el("image-viewer-dimensions");
@@ -596,6 +597,9 @@ async function loadConfig() {
   renderPromptAssistantModelSelectors();
   applyPromptAssistantModels();
   describeConfig = cfg.describe || describeConfig;
+  if (typeof applyDescribeStage1Config === "function") {
+    applyDescribeStage1Config();
+  }
   if (Number.isInteger(cfg.maxInputImages) && cfg.maxInputImages >= 1) {
     maxInputImages = cfg.maxInputImages;
   }
@@ -1098,6 +1102,13 @@ const promptSplitSettings = {
     : [],
   rewritePresets: Array.isArray(storedPersonalField("promptTools")?.rewritePresets)
     ? storedPersonalField("promptTools").rewritePresets.map((p) => ({ name: p.name, text: p.text }))
+    : [],
+  describeInstruction: storedPersonalField("promptTools")?.describeInstruction ?? "",
+  describePresets: Array.isArray(storedPersonalField("promptTools")?.describePresets)
+    ? storedPersonalField("promptTools").describePresets.map((p) => ({ name: p.name, text: p.text }))
+    : [],
+  describeModels: Array.isArray(storedPersonalField("promptTools")?.describeModels)
+    ? [...storedPersonalField("promptTools").describeModels]
     : [],
 };
 const promptToolModels = {
@@ -1760,6 +1771,9 @@ function personalConfigurationFields() {
         stage1AutoRender: !!promptSplitSettings.stage1AutoRender,
         splitPresets: promptSplitSettings.splitPresets.map((p) => ({ name: p.name, text: p.text })),
         rewritePresets: promptSplitSettings.rewritePresets.map((p) => ({ name: p.name, text: p.text })),
+        describeInstruction: promptSplitSettings.describeInstruction,
+        describePresets: promptSplitSettings.describePresets.map((p) => ({ name: p.name, text: p.text })),
+        describeModels: [...promptSplitSettings.describeModels],
       }),
       normalize: normalizeImportedPromptTools,
     },
@@ -1922,6 +1936,19 @@ function normalizeImportedInstructionPresets(raw, fieldName) {
   });
 }
 
+function normalizeImportedDescribeModels(raw) {
+  const list = requireConfigStringArray(raw, "promptTools.describeModels", {
+    maxItems: 32,
+    maxItemLength: 80,
+  });
+  for (const key of list) {
+    if (!key.startsWith("describe-")) {
+      throw new Error(`promptTools.describeModels contains invalid endpoint "${key}"`);
+    }
+  }
+  return list;
+}
+
 function normalizeImportedPromptTools(raw) {
   const promptTools = requireConfigObject(
     raw,
@@ -1935,6 +1962,9 @@ function normalizeImportedPromptTools(raw) {
       "stage1AutoRender",
       "splitPresets",
       "rewritePresets",
+      "describeInstruction",
+      "describePresets",
+      "describeModels",
     ]);
   return {
     globalAppendText: requireConfigString(promptTools.globalAppendText, "promptTools.globalAppendText", 16000, true),
@@ -1949,6 +1979,9 @@ function normalizeImportedPromptTools(raw) {
     stage1AutoRender: requireConfigBoolean(promptTools.stage1AutoRender, "promptTools.stage1AutoRender"),
     splitPresets: normalizeImportedInstructionPresets(promptTools.splitPresets, "promptTools.splitPresets"),
     rewritePresets: normalizeImportedInstructionPresets(promptTools.rewritePresets, "promptTools.rewritePresets"),
+    describeInstruction: requireConfigString(promptTools.describeInstruction, "promptTools.describeInstruction", 4000, true),
+    describePresets: normalizeImportedInstructionPresets(promptTools.describePresets, "promptTools.describePresets"),
+    describeModels: normalizeImportedDescribeModels(promptTools.describeModels),
   };
 }
 
@@ -2137,30 +2170,34 @@ function migratePersonalConfiguration(raw, targetVersion) {
     migrateVersion7,
     migrateVersion8,
     migrateVersion9,
+    migrateVersion10,
   } = PersonalConfigurationSchema;
+  if (raw?.version === 10 && targetVersion === ConfigTransferVersion) {
+    return migrateVersion10(raw);
+  }
   if (raw?.version === 9 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion9(raw);
+    return migrateVersion10(migrateVersion9(raw));
   }
   if (raw?.version === 8 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion9(migrateVersion8(raw));
+    return migrateVersion10(migrateVersion9(migrateVersion8(raw)));
   }
   if (raw?.version === 7 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion9(migrateVersion8(migrateVersion7(raw)));
+    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(raw))));
   }
   if (raw?.version === 6 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(raw))));
+    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(raw)))));
   }
   if (raw?.version === 5 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(raw)))));
+    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(raw))))));
   }
   if (raw?.version === 4 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(raw))))));
+    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(raw)))))));
   }
   if (raw?.version === 3 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(raw)))))));
+    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(raw))))))));
   }
   if (raw?.version === 2 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(migrateVersion2(raw))))))));
+    return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(migrateVersion2(raw)))))))));
   }
   if (raw?.version !== 1 || targetVersion !== ConfigTransferVersion) {
     throw new Error(
@@ -2197,12 +2234,12 @@ function migratePersonalConfiguration(raw, targetVersion) {
   const portable = { ...raw };
   delete portable.gptImage2Guidance;
   delete portable.version;
-  return migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3({
+  return migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3({
     ...portable,
     version: 3,
     generatorPreferences: preferences,
     promptTools: { ...raw.promptTools, globalAppendText: "" },
-  })))))));
+  }))))))));
 }
 
 function normalizeImportedPersonalConfiguration(raw) {
@@ -2656,6 +2693,9 @@ function renderInputThumbs() {
   updateShapeOptionLabel();
   updateGeneratorCompatibility();
   updatePromptLimitNotice();
+  if (typeof refreshStage1DescribeImageNotice === "function") {
+    refreshStage1DescribeImageNotice();
+  }
 }
 
 function appendImage(fileOrBlob) {
@@ -3532,6 +3572,7 @@ function applyVisibilitySnapshot(raw) {
     if (hasHiddenImage) {
       card.querySelector(".grid-link")?.remove();
       card.querySelector(".describe-sheet-link")?.remove();
+      card.querySelector(".describe-visualize-btn")?.remove();
     }
   }
   for (const row of document.querySelectorAll("#logs-lines .log-row[data-job-id]")) {
@@ -3545,6 +3586,11 @@ function applyVisibilitySnapshot(raw) {
   if (typeof refreshRewriteGroupHeader === "function") {
     for (const group of document.querySelectorAll(".rewrite-group")) {
       refreshRewriteGroupHeader(group);
+    }
+  }
+  if (typeof refreshDescribeVizGroupHeader === "function") {
+    for (const group of document.querySelectorAll(".describe-viz-group")) {
+      refreshDescribeVizGroupHeader(group);
     }
   }
 
@@ -3680,6 +3726,8 @@ function normalizeFavoriteItem(raw) {
     thumbUrl: String(raw.thumbUrl),
     size: String(raw.size || ""),
     canHide: !!raw.canHide,
+    rewrite: raw.rewrite || null,
+    describeViz: raw.describeViz || null,
     users: [...new Set(raw.users.map(String))],
   };
 }
@@ -3698,6 +3746,8 @@ function normalizePromptFavoriteItem(raw) {
     jobCreatedAtUnixMs: Number(raw.jobCreatedAtUnixMs),
     hasInputImage: !!raw.hasInputImage,
     canHide: !!raw.canHide,
+    rewrite: raw.rewrite || null,
+    describeViz: raw.describeViz || null,
     users: [...new Set(raw.users.map(String))],
   };
 }
@@ -3887,6 +3937,9 @@ function renderFavoritesGallery() {
     if (item.rewrite) {
       card.dataset.rewrite = JSON.stringify(item.rewrite);
     }
+    if (item.describeViz) {
+      card.dataset.describeViz = JSON.stringify(item.describeViz);
+    }
 
     let link = null;
     if (item.kind === "image") {
@@ -3923,9 +3976,12 @@ function renderFavoritesGallery() {
     const rewriteNote = item.rewrite
       ? ` · rewritten by ${item.rewrite.modelLabel}${item.rewrite.edited ? " (edited)" : ""}`
       : "";
+    const describeNote = item.describeViz
+      ? ` · described by ${item.describeViz.describerLabel}${item.describeViz.edited ? " (edited)" : ""}`
+      : "";
     const summary = document.createElement("span");
     summary.textContent =
-      `${resource}${rewriteNote} · ${madeBy} · ${date} · favorited by ${item.users.join(", ")}`;
+      `${resource}${rewriteNote}${describeNote} · ${madeBy} · ${date} · favorited by ${item.users.join(", ")}`;
     meta.append(summary, createPromptFavoriteButton(item.jobId));
     if (item.canHide) meta.appendChild(createHidePromptButton(item.jobId));
     card.appendChild(meta);
@@ -3937,6 +3993,33 @@ function renderFavoritesGallery() {
       const srcLead = document.createElement("strong");
       srcLead.textContent = "User prompt: ";
       srcBox.append(srcLead, document.createTextNode(item.rewrite.sourcePrompt));
+      card.appendChild(srcBox);
+    }
+    if (item.describeViz?.sourceJobId) {
+      const srcBox = document.createElement("div");
+      srcBox.className = "fav-describe-viz-source";
+      const srcIdx = Number(item.describeViz.sourceInputIndex) || 0;
+      const srcUrl = apiUrl(`api/jobs/${encodeURIComponent(item.describeViz.sourceJobId)}/images/input/${srcIdx}`);
+      const thumbLink = document.createElement("a");
+      thumbLink.href = srcUrl;
+      thumbLink.target = "_blank";
+      thumbLink.rel = "noopener";
+      const thumbImg = document.createElement("img");
+      thumbImg.src = `${srcUrl}?thumb=1`;
+      thumbImg.loading = "lazy";
+      thumbImg.alt = "Described source image";
+      thumbLink.appendChild(thumbImg);
+      const srcText = document.createElement("div");
+      srcText.className = "fav-describe-viz-source-meta";
+      const srcLead = document.createElement("strong");
+      srcLead.textContent = `1. Source image ⇒ 2. Described by ${item.describeViz.describerLabel}${item.describeViz.edited ? " (edited)" : ""}`;
+      srcText.appendChild(srcLead);
+      if (item.describeViz.instruction) {
+        const instrSpan = document.createElement("span");
+        instrSpan.textContent = item.describeViz.instruction;
+        srcText.appendChild(instrSpan);
+      }
+      srcBox.append(thumbLink, srcText);
       card.appendChild(srcBox);
     }
 
@@ -4829,7 +4912,7 @@ promptBox.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
     e.preventDefault();
     if (typeof stage1Mode === "string"
-        && (stage1Mode === "rewrite" || stage1Mode === "split")
+        && (stage1Mode === "rewrite" || stage1Mode === "split" || stage1Mode === "describe")
         && typeof startStage1Run === "function") {
       startStage1Run("ctrl_enter");
       return;
@@ -4924,6 +5007,16 @@ document.addEventListener("click", (event) => {
       trackTelemetry("feed.action", { action: "rewrite_rerewrite" });
     } else if (target.classList.contains("rewrite-group-set-source") || target.classList.contains("job-rewrite-set-source")) {
       trackTelemetry("feed.action", { action: "rewrite_set_source" });
+    } else if (target.classList.contains("describe-viz-group-sheet-link")) {
+      trackTelemetry("feed.action", { action: "describe_viz_sheet" });
+    } else if (target.classList.contains("describe-viz-group-revis")) {
+      trackTelemetry("feed.action", { action: "describe_viz_revis" });
+    } else if (target.classList.contains("describe-viz-group-redesc")) {
+      trackTelemetry("feed.action", { action: "describe_viz_redesc" });
+    } else if (target.classList.contains("describe-visualize-btn")) {
+      trackTelemetry("feed.action", { action: "describe_visualize" });
+    } else if (target.classList.contains("describe-use-prompt")) {
+      trackTelemetry("feed.action", { action: "describe_use_prompt" });
     }
   }
 });
@@ -7095,6 +7188,21 @@ function buildDescribeResult(jobId, gen, entry, totalInputs, sentPrompt) {
     copyTimer = setTimeout(() => { copyBtn.textContent = "copy text"; }, 1600);
   });
   tools.appendChild(copyBtn);
+  const usePromptBtn = document.createElement("button");
+  usePromptBtn.type = "button";
+  usePromptBtn.className = "describe-use-prompt";
+  usePromptBtn.textContent = "use as prompt";
+  usePromptBtn.title = "Load this description text into the composer prompt box";
+  usePromptBtn.addEventListener("click", () => {
+    MultiImageTextEntry.replace(promptBox, entry.text);
+    clearPromptAdviceLink();
+    updatePromptLimitNotice();
+    if (mcpheeCtl) mcpheeCtl.refresh();
+    if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    promptBox.focus({ preventScroll: true });
+  });
+  tools.appendChild(usePromptBtn);
   tools.appendChild(a);
   body.appendChild(tools);
 
@@ -7360,7 +7468,8 @@ function updateJobPromptToggle(prompt) {
   const expanded = prompt.classList.contains("prompt-expanded");
   const clamped = PhoneLayoutQuery.matches
     || !!prompt.closest(".split-group")
-    || !!prompt.closest(".rewrite-group");
+    || !!prompt.closest(".rewrite-group")
+    || !!prompt.closest(".describe-viz-group");
   toggle.hidden = !clamped
     || (!expanded && prompt.scrollHeight <= prompt.clientHeight + 1);
   toggle.textContent = expanded ? "show less" : "show full prompt";
@@ -7659,6 +7768,216 @@ function buildRewriteLineageElement(id, rewrite, gens) {
   return banner;
 }
 
+// Groups multi-describer Stage-1 Describe -> Visualize jobs under one shared
+// "1. Source image" header so comparison cards stay aligned beside the source.
+function insertDescribeVizGroupCard(container, card, describeViz) {
+  let group = [...container.children].find((node) =>
+    node.classList.contains("describe-viz-group")
+    && node.dataset.describeVizGroup === describeViz.groupId);
+  if (!group) {
+    group = document.createElement("section");
+    group.className = "describe-viz-group";
+    group.dataset.describeVizGroup = describeViz.groupId;
+
+    const headRow = document.createElement("div");
+    headRow.className = "describe-viz-group-head";
+    const heading = document.createElement("h3");
+    heading.textContent = "Describe → Visualize comparison";
+    headRow.appendChild(heading);
+
+    const flowLine = document.createElement("div");
+    flowLine.className = "describe-viz-group-flow";
+
+    const sourceBox = document.createElement("div");
+    sourceBox.className = "describe-viz-group-source";
+    const srcIdx = Number(describeViz.sourceInputIndex) || 0;
+    const srcUrl = apiUrl(`api/jobs/${encodeURIComponent(describeViz.sourceJobId)}/images/input/${srcIdx}`);
+    const thumbLink = document.createElement("a");
+    thumbLink.className = "describe-viz-source-thumb-link";
+    thumbLink.href = srcUrl;
+    thumbLink.target = "_blank";
+    thumbLink.rel = "noopener";
+    thumbLink.title = "Open source input image";
+    const thumbImg = document.createElement("img");
+    thumbImg.className = "describe-viz-source-thumb";
+    thumbImg.src = `${srcUrl}?thumb=1`;
+    thumbImg.loading = "lazy";
+    thumbImg.alt = "Source image described above";
+    thumbLink.appendChild(thumbImg);
+
+    const sourceMeta = document.createElement("div");
+    sourceMeta.className = "describe-viz-source-meta";
+    const sourceHead = document.createElement("div");
+    sourceHead.className = "describe-viz-source-head";
+    const sourceLabel = document.createElement("strong");
+    sourceLabel.textContent = "1. Source image";
+    const textOnlyTag = document.createElement("span");
+    textOnlyTag.className = "rewrite-mode-tag";
+    textOnlyTag.textContent = "visualized text-only";
+    sourceHead.append(sourceLabel, textOnlyTag);
+    sourceMeta.appendChild(sourceHead);
+    if (describeViz.instruction) {
+      const instrLine = document.createElement("div");
+      instrLine.className = "describe-viz-instruction-line";
+      const instrLead = document.createElement("strong");
+      instrLead.textContent = "Describe instruction: ";
+      instrLine.append(instrLead, document.createTextNode(describeViz.instruction));
+      sourceMeta.appendChild(instrLine);
+    }
+    sourceBox.append(thumbLink, sourceMeta);
+
+    const items = document.createElement("div");
+    items.className = "describe-viz-group-items";
+    items.dataset.layout = "rows";
+
+    group.append(headRow, flowLine, sourceBox, items);
+    container.prepend(group);
+  }
+  if (typeof enhanceDescribeVizGroupHeader === "function") {
+    enhanceDescribeVizGroupHeader(group, describeViz);
+  }
+  const items = group.querySelector(":scope > .describe-viz-group-items");
+  const idx = Number(describeViz.groupIndex || 0);
+  const later = idx > 0
+    ? [...items.querySelectorAll(":scope > .job")].find((node) => {
+        const nodeIdx = Number(node.dataset.describeVizGroupIndex || 0);
+        return nodeIdx > 0 && nodeIdx > idx;
+      })
+    : null;
+  items.insertBefore(card, later || null);
+  if (typeof refreshDescribeVizGroupHeader === "function") {
+    refreshDescribeVizGroupHeader(group);
+  }
+}
+
+function buildDescribeVizLineageElement(id, describeViz, gens) {
+  const endpointText = gens.length ? gens.map(genLabel).join(", ") : "image endpoints";
+  const describerName = describeViz.describerLabel || describeViz.describerKey || "Describer";
+
+  if (describeViz.groupId) {
+    const step = document.createElement("div");
+    step.className = "job-describe-viz-step";
+
+    const s2 = document.createElement("span");
+    s2.className = "job-describe-viz-step-describer";
+    s2.textContent = `2. Described by ${describerName}`;
+    step.appendChild(s2);
+
+    if (describeViz.edited) {
+      const edited = document.createElement("span");
+      edited.className = "rewrite-edited-tag";
+      edited.textContent = "edited";
+      edited.title = "You edited this description before visualizing";
+      step.appendChild(edited);
+    }
+
+    const arrow = document.createElement("span");
+    arrow.className = "rewrite-flow-arrow";
+    arrow.textContent = "⇒";
+    const s3 = document.createElement("span");
+    s3.className = "job-describe-viz-step-endpoint";
+    s3.textContent = `3. Visualized by ${endpointText}`;
+    step.append(arrow, s3);
+    return step;
+  }
+
+  const banner = document.createElement("div");
+  banner.className = "job-describe-viz-banner";
+
+  const flow = document.createElement("div");
+  flow.className = "job-describe-viz-flow";
+  const f1 = document.createElement("span");
+  f1.className = "rewrite-flow-step";
+  f1.textContent = "1. Source image";
+  const a1 = document.createElement("span");
+  a1.className = "rewrite-flow-arrow";
+  a1.textContent = "⇒";
+  const f2 = document.createElement("span");
+  f2.className = "rewrite-flow-step rewrite-flow-writer";
+  f2.textContent = `2. Described by ${describerName}`;
+  flow.append(f1, a1, f2);
+  if (describeViz.edited) {
+    const edited = document.createElement("span");
+    edited.className = "rewrite-edited-tag";
+    edited.textContent = "edited";
+    edited.title = "You edited this description before visualizing";
+    flow.appendChild(edited);
+  }
+  const a2 = document.createElement("span");
+  a2.className = "rewrite-flow-arrow";
+  a2.textContent = "⇒";
+  const f3 = document.createElement("span");
+  f3.className = "rewrite-flow-step";
+  f3.textContent = `3. Visualized by ${endpointText}`;
+  flow.append(a2, f3);
+  banner.appendChild(flow);
+
+  const sourceBox = document.createElement("div");
+  sourceBox.className = "job-describe-viz-source";
+  const srcIdx = Number(describeViz.sourceInputIndex) || 0;
+  const srcUrl = apiUrl(`api/jobs/${encodeURIComponent(describeViz.sourceJobId)}/images/input/${srcIdx}`);
+  const thumbLink = document.createElement("a");
+  thumbLink.className = "describe-viz-source-thumb-link";
+  thumbLink.href = srcUrl;
+  thumbLink.target = "_blank";
+  thumbLink.rel = "noopener";
+  thumbLink.title = "Open source input image";
+  const thumbImg = document.createElement("img");
+  thumbImg.className = "describe-viz-source-thumb";
+  thumbImg.src = `${srcUrl}?thumb=1`;
+  thumbImg.loading = "lazy";
+  thumbImg.alt = "Described source image";
+  thumbLink.appendChild(thumbImg);
+
+  const sourceMeta = document.createElement("div");
+  sourceMeta.className = "describe-viz-source-meta";
+  const sourceHead = document.createElement("div");
+  sourceHead.className = "describe-viz-source-head";
+  const sourceLabel = document.createElement("strong");
+  sourceLabel.textContent = "1. Source image";
+  const textOnlyTag = document.createElement("span");
+  textOnlyTag.className = "rewrite-mode-tag";
+  textOnlyTag.textContent = "text-only";
+  const revisBtn = document.createElement("button");
+  revisBtn.type = "button";
+  revisBtn.className = "describe-visualize-btn";
+  revisBtn.textContent = "re-visualize";
+  revisBtn.title = "Open the source describe results in Stage 1";
+  revisBtn.addEventListener("click", async () => {
+    if (typeof window.openDescribeJobInStage1 !== "function") return;
+    revisBtn.disabled = true;
+    try {
+      await window.openDescribeJobInStage1(describeViz.sourceJobId, srcIdx);
+    } catch (err) {
+      sendError.textContent = `re-visualize failed: ${err?.message || err}`;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } finally {
+      revisBtn.disabled = false;
+    }
+  });
+  sourceHead.append(sourceLabel, textOnlyTag, revisBtn);
+  sourceMeta.appendChild(sourceHead);
+  if (describeViz.instruction) {
+    const instrLine = document.createElement("div");
+    instrLine.className = "describe-viz-instruction-line";
+    const instrLead = document.createElement("strong");
+    instrLead.textContent = "Describe instruction: ";
+    instrLine.append(instrLead, document.createTextNode(describeViz.instruction));
+    sourceMeta.appendChild(instrLine);
+  }
+  sourceBox.append(thumbLink, sourceMeta);
+  banner.appendChild(sourceBox);
+
+  const outputHeading = document.createElement("div");
+  outputHeading.className = "job-describe-viz-output-label";
+  outputHeading.textContent = describeViz.edited
+    ? `2. Description prompt (${describerName}, edited)`
+    : `2. Description prompt (${describerName})`;
+  banner.appendChild(outputHeading);
+
+  return banner;
+}
+
 // opts: { user, container, split }. user is the creator display name
 // (shared-site attribution + filter target); container is where the card
 // renders — the live feed by default, an archive day section otherwise;
@@ -7711,6 +8030,7 @@ function addJobCard(id, prompt, gens, hasImage, createdAtUnixMs, inputCount, opt
   card.dataset.inputCount = String(resolvedInputCount);
   const split = opts.split || null;
   const rewrite = opts.rewrite || null;
+  const describeViz = opts.describeViz || null;
   let partLabel = null;
   if (split) {
     card.dataset.splitIndex = String(split.index);
@@ -7727,6 +8047,13 @@ function addJobCard(id, prompt, gens, hasImage, createdAtUnixMs, inputCount, opt
     if (rewrite.groupId) {
       card.dataset.rewriteGroup = rewrite.groupId;
       card.dataset.rewriteGroupIndex = String(rewrite.groupIndex || 0);
+    }
+  }
+  if (describeViz) {
+    card.dataset.describeViz = JSON.stringify(describeViz);
+    if (describeViz.groupId) {
+      card.dataset.describeVizGroup = describeViz.groupId;
+      card.dataset.describeVizGroupIndex = String(describeViz.groupIndex || 0);
     }
   }
 
@@ -7875,6 +8202,9 @@ function addJobCard(id, prompt, gens, hasImage, createdAtUnixMs, inputCount, opt
     if (rewrite) {
       card.appendChild(buildRewriteLineageElement(id, rewrite, gens));
     }
+    if (describeViz) {
+      card.appendChild(buildDescribeVizLineageElement(id, describeViz, gens));
+    }
     card.appendChild(head);
   }
 
@@ -7923,6 +8253,7 @@ function addJobCard(id, prompt, gens, hasImage, createdAtUnixMs, inputCount, opt
   registerUser(opts.user || "");
   if (split) insertSplitPart(opts.container || jobsSection, card, split);
   else if (rewrite?.groupId) insertRewriteGroupCard(opts.container || jobsSection, card, rewrite);
+  else if (describeViz?.groupId) insertDescribeVizGroupCard(opts.container || jobsSection, card, describeViz);
   else (opts.container || jobsSection).prepend(card);
   refreshJobDeletionControls(card);
   return card;
@@ -8046,6 +8377,7 @@ async function pollJobEvents() {
             canHide: !!j.canHide,
             split: j.split,
             rewrite: j.rewrite || null,
+            describeViz: j.describeViz || null,
           });
         continue;
       }
@@ -8249,6 +8581,9 @@ function applyJobEvent(id, card, evt) {
     cell.dataset.state = "running";
     cell.dataset.startedAt = String(evt.at || Date.now());
     setCellStatus(cell, "generating…", true);
+    if (typeof window.onStage1DescribeJobEvent === "function") {
+      window.onStage1DescribeJobEvent(id, evt);
+    }
   } else if (evt.type === "gen-partial") {
     const cell = card.querySelector(`.cell[data-gen="${evt.gen}"]`);
     if (!cell || ["done", "error"].includes(cell.dataset.state)) return;
@@ -8476,6 +8811,9 @@ function applyJobEvent(id, card, evt) {
     }
     updateJobProgress(card);
     updateCostTotals();
+    if (typeof window.onStage1DescribeJobEvent === "function") {
+      window.onStage1DescribeJobEvent(id, evt);
+    }
   } else if (evt.type === "grid") {
     // Video jobs may have persisted a legacy grid event containing only their
     // source image. The playable/downloadable MP4 is the useful artifact, so
@@ -8510,6 +8848,30 @@ function applyJobEvent(id, card, evt) {
       link.title = "Open one PNG with all input images, input text, descriptions, comments, and layout maps";
       card.querySelector(".job-meta").appendChild(link);
     }
+    const hasSucceededDescribe = [...card.querySelectorAll('.cell[data-gen^="describe-"][data-state="done"]')]
+      .some((cell) => !!cell.querySelector(".describe-result .describe-text"));
+    if (hasSucceededDescribe
+        && !hasHiddenImages
+        && !card.querySelector(".describe-visualize-btn")
+        && typeof window.openDescribeJobInStage1 === "function") {
+      const vizBtn = document.createElement("button");
+      vizBtn.type = "button";
+      vizBtn.className = "describe-visualize-btn";
+      vizBtn.textContent = "visualize descriptions";
+      vizBtn.title = "Open these descriptions in Stage 1 to review, edit, and render each to your chosen visualizer model(s)";
+      vizBtn.addEventListener("click", async () => {
+        vizBtn.disabled = true;
+        try {
+          await window.openDescribeJobInStage1(id, 0);
+        } catch (err) {
+          const s1Err = el("stage1-error");
+          if (s1Err) s1Err.textContent = `Could not open descriptions: ${err?.message || err}`;
+        } finally {
+          vizBtn.disabled = false;
+        }
+      });
+      card.querySelector(".job-meta").appendChild(vizBtn);
+    }
     refreshJobDeletionControls(card);
     for (const favoriteCard of favoritesGrid.querySelectorAll(".favorite-gallery-card")) {
       if (favoriteCard.dataset.jobId === id) refreshJobDeletionControls(favoriteCard);
@@ -8535,6 +8897,13 @@ function applyJobEvent(id, card, evt) {
     const rewriteGroup = card.closest(".rewrite-group");
     if (rewriteGroup && typeof refreshRewriteGroupHeader === "function") {
       refreshRewriteGroupHeader(rewriteGroup);
+    }
+    const describeVizGroup = card.closest(".describe-viz-group");
+    if (describeVizGroup && typeof refreshDescribeVizGroupHeader === "function") {
+      refreshDescribeVizGroupHeader(describeVizGroup);
+    }
+    if (typeof window.onStage1DescribeJobEvent === "function") {
+      window.onStage1DescribeJobEvent(id, evt);
     }
   }
 }
@@ -8639,6 +9008,7 @@ async function loadArchiveDay(day, container) {
         container,
         split: j.split,
         rewrite: j.rewrite || null,
+        describeViz: j.describeViz || null,
       });
     if (!card) continue;
     for (const evt of item.events) {

@@ -9,7 +9,7 @@
   }
 })(typeof globalThis === "object" ? globalThis : this, function createPersonalConfigurationSchema() {
   const Format = "MultiImageClient personalized configuration";
-  const Version = 10;
+  const Version = 11;
   // Owner decision 2026-10-10: version 4 adds Ideogram 4.5 once to each saved
   // default list. The version records that the addition happened, so a later
   // removal stays removed. See docs/ideogram-45-support.md.
@@ -44,6 +44,9 @@
   // Version 10 (2026-11-28) upgrades saved defaultSelectedKeys once so GPT
   // Image 2.6 (sunburst + flare) and Ideogram 4.6 supersede prior GPT 2/2.5
   // and Ideogram 4.0/4.5 defaults.
+  // Version 11 (2026-12-01) adds promptTools.describeInstruction (string,
+  // "" = server default), promptTools.describePresets (array of { name, text }),
+  // and promptTools.describeModels (array of describe-* keys, [] = default).
   const PromptAssistantModelSlots = Object.freeze([
     "advice",
     "fleshOutPrimary",
@@ -150,6 +153,7 @@
     if (parsed.version === 7) parsed = migrateVersion7(parsed);
     if (parsed.version === 8) parsed = migrateVersion8(parsed);
     if (parsed.version === 9) parsed = migrateVersion9(parsed);
+    if (parsed.version === 10) parsed = migrateVersion10(parsed);
     if (parsed.version !== Version) {
       throw new Error(
         `stored personal configuration version ${String(parsed.version)} is unsupported; expected ${Version}`);
@@ -326,6 +330,26 @@
     };
   }
 
+  function migrateVersion10(raw) {
+    if (raw?.format !== Format || raw?.version !== 10 ||
+        !raw.promptTools || typeof raw.promptTools !== "object" || Array.isArray(raw.promptTools) ||
+        Object.hasOwn(raw.promptTools, "describeInstruction") ||
+        Object.hasOwn(raw.promptTools, "describePresets") ||
+        Object.hasOwn(raw.promptTools, "describeModels")) {
+      throw new Error("invalid version 10 prompt tools");
+    }
+    return {
+      ...raw,
+      version: 11,
+      promptTools: {
+        ...raw.promptTools,
+        describeInstruction: "",
+        describePresets: [],
+        describeModels: [],
+      },
+    };
+  }
+
   function buildInitialDocument(storage) {
     const json = (key, initial) => {
       const raw = storage.getItem(key);
@@ -369,6 +393,9 @@
         stage1AutoRender: false,
         splitPresets: [],
         rewritePresets: [],
+        describeInstruction: "",
+        describePresets: [],
+        describeModels: [],
       },
       spelling: {
         enabled: storage.getItem("mic_mcphee_enabled") !== "false",
@@ -445,6 +472,7 @@
     migrateVersion7,
     migrateVersion8,
     migrateVersion9,
+    migrateVersion10,
     addVersion4DefaultKey,
     upgradeVersion10DefaultKeys,
     browserFields,

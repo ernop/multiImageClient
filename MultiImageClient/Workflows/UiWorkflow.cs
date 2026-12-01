@@ -644,6 +644,8 @@ namespace MultiImageClient
                     describe = new
                     {
                         defaultInstruction = UiJobRunner.DefaultDescribeInstruction,
+                        replyContract = UiJobRunner.DescribeJsonReplyContract,
+                        presets = UiDescribeViz.BuiltinPresets.Select(p => new { id = p.Id, name = p.Name, text = p.Text }),
                     },
                     defaults = new { shape = "auto", detail = "high", quality = "high", moderation = "low", n = 1 },
                     maxInputImages = UiJobRunner.MaxInputImages,
@@ -942,6 +944,7 @@ namespace MultiImageClient
                         sourceIndex = j.SourceIndex,
                         split = PromptSplit.ToMetadata(j.Split),
                         rewrite = DirectedPromptRewrite.ToMetadata(j.Rewrite),
+                        describeViz = UiDescribeViz.ToMetadata(j.DescribeViz),
                         canHide = CanManageVisibility(j, authUser, auth != null),
                         createdAtUnixMs = new DateTimeOffset(UiJobStorage.EnsureUtc(j.CreatedAt)).ToUnixTimeMilliseconds(),
                     });
@@ -1310,6 +1313,104 @@ namespace MultiImageClient
                     }
                 }
 
+                // Optional verified Describe -> Visualize provenance linking this
+                // text-only job back to a source describe job, input image, and
+                // describer endpoint.
+                var describeJobId = form["describeJobId"].ToString().Trim();
+                var describeGenerator = form["describeGenerator"].ToString().Trim();
+                var rawDescribeInputIndex = form["describeInputIndex"].ToString().Trim();
+                var describeGroupId = form["describeGroupId"].ToString().Trim();
+                var rawDescribeGroupIndex = form["describeGroupIndex"].ToString().Trim();
+                var rawDescribeGroupCount = form["describeGroupCount"].ToString().Trim();
+                UiJobDescribeViz? jobDescribeViz = null;
+                if (describeJobId.Length == 0
+                    && (describeGenerator.Length > 0
+                        || rawDescribeInputIndex.Length > 0
+                        || describeGroupId.Length > 0
+                        || rawDescribeGroupIndex.Length > 0
+                        || rawDescribeGroupCount.Length > 0))
+                {
+                    return RejectJobSubmit(400, "invalid_describe_viz", "Describe visualization fields require describeJobId.");
+                }
+                if (describeJobId.Length > 0)
+                {
+                    try
+                    {
+                        if (splitExchangeId.Length > 0 || rewriteExchangeId.Length > 0)
+                        {
+                            throw new InvalidDataException("A job cannot combine describe visualization with a split or rewrite.");
+                        }
+                        if (analysisKeys.Count > 0)
+                        {
+                            throw new InvalidDataException("A describe visualization job must use image generators, not describe endpoints.");
+                        }
+                        if (uploadFiles.Count > 0)
+                        {
+                            throw new InvalidDataException("A describe visualization job runs from the description text without attached input images.");
+                        }
+                        if (describeGenerator.Length == 0)
+                        {
+                            throw new InvalidDataException("describeGenerator is required when describeJobId is provided.");
+                        }
+                        var describeInputIndex = 0;
+                        if (rawDescribeInputIndex.Length > 0
+                            && (!int.TryParse(rawDescribeInputIndex, out describeInputIndex) || describeInputIndex < 0))
+                        {
+                            throw new InvalidDataException("describeInputIndex must be a non-negative integer.");
+                        }
+                        var describeGroupIndex = 0;
+                        var describeGroupCount = 0;
+                        if (describeGroupId.Length > 0)
+                        {
+                            if (!int.TryParse(rawDescribeGroupIndex, out describeGroupIndex)
+                                || !int.TryParse(rawDescribeGroupCount, out describeGroupCount))
+                            {
+                                throw new InvalidDataException("Describe comparison group index and count must be whole numbers.");
+                            }
+                        }
+                        else if (rawDescribeGroupIndex.Length > 0 || rawDescribeGroupCount.Length > 0)
+                        {
+                            throw new InvalidDataException("Describe comparison group index and count require a group id.");
+                        }
+                        var authUserForDescribe = request.HttpContext.Items["micUser"] as string ?? "";
+                        var sourceJob = jobs.Get(describeJobId);
+                        if (sourceJob == null
+                            || visibility.IsPromptHidden(sourceJob.Id)
+                            || visibility.IsImageHidden(sourceJob.Id, "input", describeInputIndex))
+                        {
+                            throw new InvalidDataException("The referenced describe job or source image is unavailable.");
+                        }
+                        jobDescribeViz = UiDescribeViz.ResolveJobDescribeViz(
+                            sourceJob,
+                            describeGenerator,
+                            describeInputIndex,
+                            prompt,
+                            describeGroupId,
+                            describeGroupIndex,
+                            describeGroupCount);
+                        if (jobDescribeViz.GroupId.Length > 0)
+                        {
+                            foreach (var existing in jobs.ListByDescribeVizGroup(jobDescribeViz.GroupId))
+                            {
+                                if (auth != null
+                                    && !string.Equals(existing.CreatorLogin, authUserForDescribe, StringComparison.Ordinal))
+                                {
+                                    throw new InvalidDataException("Describe comparison group belongs to another account.");
+                                }
+                                if (!string.Equals(existing.DescribeViz?.SourceJobId, jobDescribeViz.SourceJobId, StringComparison.Ordinal)
+                                    || existing.DescribeViz?.SourceInputIndex != jobDescribeViz.SourceInputIndex)
+                                {
+                                    throw new InvalidDataException("Describe comparison group source image does not match.");
+                                }
+                            }
+                        }
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        return RejectJobSubmit(400, "invalid_describe_viz", ex.Message);
+                    }
+                }
+
                 var inputPaths = new List<string>();
                 var inputImageWidth = 0;
                 var inputImageHeight = 0;
@@ -1379,7 +1480,7 @@ namespace MultiImageClient
                 }
                 try
                 {
-                    UiJob StartJob(string jobPrompt, UiJobSplit? split, UiJobRewrite? rewrite, int admissionIndex)
+                    UiJob StartJob(string jobPrompt, UiJobSplit? split, UiJobRewrite? rewrite, UiJobDescribeViz? describeViz, int admissionIndex)
                     {
                         var job = new UiJob
                         {
@@ -1392,6 +1493,7 @@ namespace MultiImageClient
                             GeneratorKeys = genKeys,
                             Split = split,
                             Rewrite = rewrite,
+                            DescribeViz = describeViz,
                         };
                         var spec = new UiJobSpec
                         {
@@ -1517,7 +1619,7 @@ namespace MultiImageClient
 
                     if (splitPlan == null)
                     {
-                        var job = StartJob(prompt, null, jobRewrite, 0);
+                        var job = StartJob(prompt, null, jobRewrite, jobDescribeViz, 0);
                         return Results.Json(new
                         {
                             id = job.Id,
@@ -1525,6 +1627,7 @@ namespace MultiImageClient
                             originalUser = createdBy,
                             ownerId = UiCommunityStore.PublicIdentityId(job.CreatorLogin),
                             rewrite = DirectedPromptRewrite.ToMetadata(job.Rewrite),
+                            describeViz = UiDescribeViz.ToMetadata(job.DescribeViz),
                         });
                     }
                     var groupId = Guid.NewGuid().ToString("N")[..12];
@@ -1535,6 +1638,7 @@ namespace MultiImageClient
                         parts.Add(StartJob(
                             part.Prompt,
                             new UiJobSplit(groupId, splitExchangeId, i + 1, splitPlan.Parts.Count, part.Title, splitModel, splitPlan.Reason),
+                            null,
                             null,
                             i));
                     }
@@ -1871,6 +1975,45 @@ namespace MultiImageClient
                 }
             });
 
+            app.MapGet("/api/jobs/{id}/describe-results", (string id, HttpContext ctx) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                var job = jobs.Get(id);
+                if (job == null || visibility.IsPromptHidden(id))
+                {
+                    return Results.NotFound();
+                }
+                if (Enumerable.Range(0, job.InputImageCount).Any(i => visibility.IsImageHidden(id, "input", i)))
+                {
+                    return Results.NotFound();
+                }
+                var items = UiDescribeViz.ReadDescribeResults(job);
+                if (items.Count == 0)
+                {
+                    return Results.NotFound();
+                }
+                return Results.Json(new
+                {
+                    jobId = job.Id,
+                    prompt = job.Prompt,
+                    inputCount = job.InputImageCount,
+                    done = job.IsDone,
+                    items = items.Select(item => new
+                    {
+                        key = item.Key,
+                        label = item.Label,
+                        ok = item.Ok,
+                        error = item.Error,
+                        texts = item.Texts.Select(t => new
+                        {
+                            inputIndex = t.InputIndex,
+                            text = t.Text,
+                            comments = t.Comments,
+                        }),
+                    }),
+                });
+            });
+
             app.MapGet("/api/split-groups/{groupId}/contact-sheet", async (
                 string groupId,
                 string? text,
@@ -2031,6 +2174,85 @@ namespace MultiImageClient
                     Logger.Log($"[ui rewrite #{groupId}] comparison sheet failed: {ex.Message}");
                     return Results.Json(
                         new { error = "Could not build the complete rewrite comparison sheet from its recorded images and results." },
+                        statusCode: 500);
+                }
+            });
+
+            app.MapGet("/api/describe-viz-groups/{groupId}/contact-sheet", async (
+                string groupId,
+                string? text,
+                HttpContext ctx) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                var textMode = string.IsNullOrWhiteSpace(text) ? "full" : text.Trim().ToLowerInvariant();
+                if (textMode != "full" && textMode != "none")
+                {
+                    return Results.BadRequest(new { error = "text must be 'full' or 'none'." });
+                }
+                var includeText = textMode == "full";
+
+                var groupJobs = jobs.ListByDescribeVizGroup(groupId)
+                    .Where(j => !visibility.IsPromptHidden(j.Id))
+                    .ToList();
+                if (groupJobs.Count < 2)
+                    return Results.NotFound();
+                if (groupJobs.Any(j => visibility.HasHiddenImages(j.Id)))
+                    return Results.NotFound();
+                var sourceJobId = groupJobs[0].DescribeViz!.SourceJobId;
+                var sourceInputIndex = groupJobs[0].DescribeViz!.SourceInputIndex;
+                var sourceJob = jobs.Get(sourceJobId);
+                if (sourceJob == null
+                    || visibility.IsPromptHidden(sourceJob.Id)
+                    || visibility.IsImageHidden(sourceJob.Id, "input", sourceInputIndex))
+                {
+                    return Results.NotFound();
+                }
+                if (groupJobs.Any(j => !j.IsDone))
+                {
+                    return Results.Json(
+                        new { error = "Wait for all visualization jobs in this comparison to finish before making its comparison sheet." },
+                        statusCode: 409);
+                }
+
+                try
+                {
+                    var stream = await runner.CreateDescribeVizContactSheetAsync(
+                        groupJobs,
+                        sourceJob,
+                        includeText,
+                        ctx.RequestAborted);
+                    if (stream == null)
+                    {
+                        return Results.Json(
+                            new { error = "Image finalization is busy. Try the describe comparison sheet again shortly." },
+                            statusCode: 503);
+                    }
+                    if (groupJobs.Any(j => visibility.IsPromptHidden(j.Id) || visibility.HasHiddenImages(j.Id))
+                        || visibility.IsPromptHidden(sourceJob.Id)
+                        || visibility.IsImageHidden(sourceJob.Id, "input", sourceInputIndex))
+                    {
+                        await stream.DisposeAsync();
+                        return Results.NotFound();
+                    }
+                    var safeGroupSlug = new string(groupId.Select(ch => char.IsLetterOrDigit(ch) ? ch : '_').ToArray());
+                    var modeSlug = includeText ? "full-text" : "no-text";
+                    ctx.Response.Headers.ContentDisposition =
+                        $"inline; filename=\"describe-viz-comparison-{safeGroupSlug}-{modeSlug}.png\"";
+                    return Results.File(stream, "image/png");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return Results.Json(new { error = ex.Message }, statusCode: 409);
+                }
+                catch (InvalidDataException ex)
+                {
+                    return Results.Json(new { error = ex.Message }, statusCode: 422);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Log($"[ui describe-viz #{groupId}] comparison sheet failed: {ex.Message}");
+                    return Results.Json(
+                        new { error = "Could not build the complete describe visualization comparison sheet from its recorded images and results." },
                         statusCode: 500);
                 }
             });
