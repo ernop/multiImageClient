@@ -36,7 +36,7 @@ namespace MultiImageClient
             string aspectRatio = "2:3",
             string resolution = "480p",
             int durationSeconds = 15,
-            bool enableSideBySide = true,
+            bool enableSideBySide = false,
             string videoMode = "normal",
             int pollSeconds = 5,
             int pollTimeoutSeconds = 0)

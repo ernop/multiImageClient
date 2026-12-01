@@ -195,8 +195,9 @@ namespace MultiImageClient
         /// Overall motion method for --grok-web video modes.
         public string GrokWebVideoMode { get; set; } = "normal";
 
-        /// When true, request side-by-side variants on grok.com web endpoints.
-        public bool GrokWebSideBySide { get; set; } = true;
+        /// When true, request side-by-side variants (up to 4) on grok.com web endpoints.
+        /// Defaults to false (1 image per call).
+        public bool GrokWebSideBySide { get; set; } = false;
 
         /// When true (default), save full grok-web WebSocket capture under saves/.../grok-web-capture/.
         public bool GrokWebCapture { get; set; } = true;
@@ -477,6 +478,9 @@ namespace MultiImageClient
                     case "--grok-web-no-side-by-side":
                         o.GrokWebSideBySide = false;
                         break;
+                    case "--grok-web-side-by-side":
+                        o.GrokWebSideBySide = true;
+                        break;
                     case "--grok-web-no-capture":
                         o.GrokWebCapture = false;
                         break;
@@ -613,7 +617,8 @@ namespace MultiImageClient
             Console.WriteLine("  --grok-web-length N   Video length seconds for grok-web video modes (default 10).");
             Console.WriteLine("  --grok-web-resolution R  480p (default) or 720p for grok-web video modes.");
             Console.WriteLine("  --grok-web-video-method M  Required video method: normal (default), fun, custom, or spicy. The motion prompt may be empty for video-from-image.");
-            Console.WriteLine("  --grok-web-no-side-by-side  Request a single variant instead of side-by-side on grok-web.");
+            Console.WriteLine("  --grok-web-side-by-side     Opt into up to 4 side-by-side variants on grok-web (single image per call is default).");
+            Console.WriteLine("  --grok-web-no-side-by-side  Request a single image per call on grok-web (default).");
             Console.WriteLine("  --grok-web-no-capture  Disable full WebSocket session capture (on by default under saves/.../grok-web-capture/).");
             Console.WriteLine("  --meta-web            Batch prompts through the meta.ai consumer web app (Muse Image) by driving a real Playwright browser session. Best-effort/unofficial; text-to-image only; Meta decides the image count. Uses --prompt-file or PromptFiles.");
             Console.WriteLine("  --meta-web-headed     Show the meta-web browser window. Run this once to log in to meta.ai; the persistent profile (MetaWebBrowserProfilePath) keeps the session for headless runs.");

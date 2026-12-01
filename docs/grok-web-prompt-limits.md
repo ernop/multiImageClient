@@ -26,3 +26,10 @@ Since 2026-10-12, grok-web publishes no `maxPromptChars`; that field carries oth
 `GrokWebClient.TruncateImagePrompt` applies the byte budget to WebSocket image requests.
 `Ui/wwwroot/prompt-limits.js` measures UTF-8 bytes for the notice.
 `MultiImageClient.Tests/GrokWebPromptTests.cs` checks ASCII, accented text, CJK text, emoji, and prefix boundaries.
+
+## Single-image default — 2026-12-01
+
+`grok-web pro` (`grok-web`) defaults to single-image output (`enable_side_by_side = false`, 1 image per call) across UI, Showcase, and CLI.
+Setting `n > 1` in the UI runs up to 10 separate single-image calls.
+Goal loops already keep `GrokWebSideBySide = false` explicitly (`UiGoalLoops.cs`).
+CLI runs can opt back into 4-up variants with `--grok-web-side-by-side`.

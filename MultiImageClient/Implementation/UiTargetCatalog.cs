@@ -170,7 +170,7 @@ namespace MultiImageClient
                 ContactSheetProvider = "xAI via grok.com",
                 Kind = UiTargetKind.Image,
                 SchedulerLane = UiTargetScheduler.LaneGrokWebWs,
-                Detail = "grok.com cookie session. Text uses imagine WebSocket (auto = 1:1, side-by-side up to 4); edits use app-chat and inherit source shape.",
+                Detail = "grok.com cookie session. Text uses imagine WebSocket (auto = 1:1, 1 image per call); edits use app-chat and inherit source shape.",
                 ImageCapable = true,
                 ImageAspectOverride = true,
                 SketchCapable = true,

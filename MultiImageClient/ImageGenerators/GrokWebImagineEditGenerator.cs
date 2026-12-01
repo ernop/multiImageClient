@@ -57,7 +57,7 @@ namespace MultiImageClient
             MultiClientRunStats stats,
             bool pro = true,
             string aspectRatio = "",
-            bool enableSideBySide = true,
+            bool enableSideBySide = false,
             Settings? settings = null,
             bool captureSessions = false)
         {
