@@ -154,6 +154,36 @@ namespace MultiImageClient
         public static bool IsImageGeneratorKey(string key)
             => UiTargetCatalog.Find(key)?.Kind == UiTargetKind.Image;
 
+        public static bool IsGroupedSubJob(UiJob job)
+            => job.Split != null
+                || !string.IsNullOrWhiteSpace(job.Rewrite?.GroupId)
+                || !string.IsNullOrWhiteSpace(job.DescribeViz?.GroupId);
+
+        public static int CountSheetOutputImages(IReadOnlyList<TaskProcessResult> sheetResults)
+        {
+            var count = 0;
+            foreach (var r in sheetResults)
+            {
+                if (r == null) continue;
+                count += Math.Max(
+                    Math.Max(r.GetSavedRawImagePaths().Count, r.GetSavedImagePaths().Count),
+                    r.GetAllImages.Count());
+            }
+            return count;
+        }
+
+        public static bool ShouldBuildPerJobContactSheet(
+            UiJob job,
+            IReadOnlyList<TaskProcessResult> sheetResults)
+        {
+            if (sheetResults.Count == 0) return false;
+            if (!IsGroupedSubJob(job)) return true;
+            // Grouped split/rewrite/describe-viz sets render their overall contact
+            // sheet on demand at the group level; skip redundant per-card grids
+            // when a sub-job produced only one output image.
+            return CountSheetOutputImages(sheetResults) >= 2;
+        }
+
         public static bool IsConfigurableEndpointKey(string key)
             => UiTargetCatalog.Find(key)?.IsConfigurableEndpoint == true;
 
@@ -1116,7 +1146,7 @@ namespace MultiImageClient
                                 KeyGrokWebVideo,
                                 StringComparison.OrdinalIgnoreCase))
                         .ToArray();
-                    if (sheetResults.Length > 0)
+                    if (ShouldBuildPerJobContactSheet(job, sheetResults))
                     {
                         var sheetKeys = spec.GeneratorKeys
                             .Where(k =>

@@ -319,6 +319,11 @@ function parseMultipart(buffer, contentType) {
             },
           });
         }
+        envelopes.push({
+          jobId: id,
+          kind: "event",
+          event: { type: "grid", url: `/api/jobs/${id}/images/grid/0`, path: `/tmp/${id}-grid.png` },
+        });
         envelopes.push({ jobId: id, kind: "event", event: { type: "job-done" } });
         return route.fulfill({
           json: {
@@ -428,9 +433,12 @@ function parseMultipart(buffer, contentType) {
     assert.ok(stepTexts[2].includes("2. Rewritten by GPT-6.2 Astra") && stepTexts[2].includes("3. GPT Image 2.6 Sunburst"), stepTexts[2]);
     assert.ok(stepTexts[3].includes("2. Rewritten by Grok 4.7") && stepTexts[3].includes("3. Grok Imagine"), stepTexts[3]);
 
-    // Comparison sheet links must now be visible!
+    // Group contact sheet links must now be visible and 1-image grouped sub-job cards must suppress per-card grid links!
     assert.ok(await group.locator(".rewrite-group-sheet-full").isVisible());
+    assert.equal(await group.locator(".rewrite-group-sheet-full").textContent(), "contact sheet (full text)");
     assert.ok(await group.locator(".rewrite-group-sheet-notext").isVisible());
+    assert.equal(await group.locator(".rewrite-group-sheet-notext").textContent(), "contact sheet (no text)");
+    assert.equal(await group.locator(".job .grid-link").count(), 0, "1-image rewrite group cards must not show per-card grid links");
 
     // Capture desktop screenshot of the 4-model rewrite comparison group
     await group.scrollIntoViewIfNeeded();
@@ -482,6 +490,7 @@ function parseMultipart(buffer, contentType) {
     assert.ok(!jobRequests[4].rewriteGroupId, "standalone rewrite has no rewriteGroupId");
 
     const standaloneCard = page.locator("#jobs > .job").first();
+    assert.equal(await standaloneCard.locator(".grid-link a").textContent(), "combined contact sheet");
     assert.ok(await standaloneCard.locator(".job-rewrite-banner").isVisible());
     assert.ok((await standaloneCard.locator(".job-rewrite-flow").textContent()).includes("1. User prompt"));
     assert.ok((await standaloneCard.locator(".job-rewrite-flow").textContent()).includes("2. Rewritten by Gemini 4 Neon"));
@@ -520,6 +529,7 @@ function parseMultipart(buffer, contentType) {
       && document.querySelectorAll('#jobs .rewrite-group:first-of-type .job[data-state="done"]').length === 2);
     const multiGroup = page.locator("#jobs .rewrite-group").first();
     assert.equal(await multiGroup.locator(".rewrite-group-items").getAttribute("data-layout"), "rows");
+    assert.equal(await multiGroup.locator(".job .grid-link a").first().textContent(), "card sheet");
 
     // 5. Verify mobile layout (390px) fits within viewport without horizontal overflow
     await page.setViewportSize({ width: 390, height: 844 });

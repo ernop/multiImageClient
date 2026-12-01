@@ -553,6 +553,11 @@ function parseMultipart(buffer, contentType) {
             });
           }
           jobRecord.done = true;
+          envelopes.push({
+            jobId: id,
+            kind: "event",
+            event: { type: "grid", url: `/api/jobs/${id}/images/grid/0`, path: `/tmp/${id}-grid.png` },
+          });
           envelopes.push({ jobId: id, kind: "event", event: { type: "job-done" } });
         }
 
@@ -764,6 +769,9 @@ function parseMultipart(buffer, contentType) {
       const link = document.querySelector(".describe-viz-group .describe-viz-group-sheet-link");
       return link && !link.hidden;
     });
+    assert.equal(await page.locator(".describe-viz-group .describe-viz-group-sheet-full").textContent(), "contact sheet (full text)");
+    assert.equal(await page.locator(".describe-viz-group .describe-viz-group-sheet-notext").textContent(), "contact sheet (no text)");
+    assert.equal(await page.locator(".describe-viz-group .job .grid-link").count(), 0, "1-image grouped cards must not show per-card combined contact sheet links");
     assert.equal(await page.locator(".describe-viz-group .describe-viz-group-items").getAttribute("data-layout"), "columns");
     assert.ok((await page.locator(".describe-viz-group .describe-viz-source-thumb").getAttribute("src")).includes(`/api/jobs/${descJobId}/images/input/0?thumb=1`));
     const flowText = await page.locator(".describe-viz-group .describe-viz-group-flow").textContent();
@@ -825,6 +833,7 @@ function parseMultipart(buffer, contentType) {
     await page.locator("#send").click();
     await page.waitForFunction(() => document.querySelectorAll('#jobs > .job:has(.cell[data-gen="gpt26-sunburst"])[data-state="done"]').length >= 1);
     const plainCard = page.locator('#jobs > .job:has(.cell[data-gen="gpt26-sunburst"])').first();
+    assert.equal(await plainCard.locator(".grid-link a").textContent(), "combined contact sheet");
     await plainCard.locator('a[data-viewer-image="true"]').click();
     await page.waitForFunction(() => !document.getElementById("image-viewer").hidden);
     assert.equal(await page.locator("#image-viewer-describe-viz").isHidden(), true, "plain image must hide #image-viewer-describe-viz");

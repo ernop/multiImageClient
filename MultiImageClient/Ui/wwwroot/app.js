@@ -8917,6 +8917,19 @@ function applyJobEvent(id, card, evt) {
     // event replay.
     if (card.querySelector('.cell[data-gen="grok-web-video"]')) return;
     if ([...hiddenImageKeys].some((key) => key.startsWith(`${id}|`))) return;
+    const inGroup = Boolean(
+      card.closest(".split-group, .rewrite-group, .describe-viz-group")
+      || card.dataset.splitGroup
+      || card.dataset.rewriteGroup
+      || card.dataset.describeVizGroup);
+    const outputImageCount = card.querySelectorAll(
+      '.cell a[data-viewer-image="true"]:not([data-result-kind="text"])').length;
+    if (inGroup && outputImageCount <= 1) {
+      // Grouped sets provide one whole-run contact sheet at the group header;
+      // hide redundant 1-image per-card grids (including legacy archived ones).
+      card.querySelector(".grid-link")?.remove();
+      return;
+    }
     let link = card.querySelector(".grid-link");
     if (!link) {
       link = document.createElement("div");
@@ -8926,7 +8939,7 @@ function applyJobEvent(id, card, evt) {
     }
     const a = link.querySelector("a");
     a.href = apiUrl(evt.url);
-    a.textContent = "combined contact sheet";
+    a.textContent = inGroup ? "card sheet" : "combined contact sheet";
     // The on-disk path is tooltip-only; the clickable link is what matters.
     a.title = `saved: ${evt.path}`;
   } else if (evt.type === "job-done") {

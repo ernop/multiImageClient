@@ -4947,7 +4947,7 @@ function enhanceRewriteGroupHeader(group, rewrite, card) {
   sheetFullLink.href = apiUrl(`api/rewrite-groups/${encodeURIComponent(groupId)}/contact-sheet?text=full`);
   sheetFullLink.target = "_blank";
   sheetFullLink.rel = "noopener";
-  sheetFullLink.textContent = "comparison sheet (full text)";
+  sheetFullLink.textContent = "contact sheet (full text)";
   sheetFullLink.title = "Open one combined PNG showing the user prompt, each writer model's rewrite, and every rendered image";
   sheetFullLink.hidden = true;
 
@@ -4956,7 +4956,7 @@ function enhanceRewriteGroupHeader(group, rewrite, card) {
   sheetNoTextLink.href = apiUrl(`api/rewrite-groups/${encodeURIComponent(groupId)}/contact-sheet?text=none`);
   sheetNoTextLink.target = "_blank";
   sheetNoTextLink.rel = "noopener";
-  sheetNoTextLink.textContent = "comparison sheet (no text)";
+  sheetNoTextLink.textContent = "contact sheet (no text)";
   sheetNoTextLink.title = "Open one combined PNG comparing all writer models' rendered images with Writer => Endpoint labels";
   sheetNoTextLink.hidden = true;
 
@@ -5140,7 +5140,7 @@ function enhanceDescribeVizGroupHeader(group, describeViz) {
   sheetFullLink.href = apiUrl(`api/describe-viz-groups/${encodeURIComponent(groupId)}/contact-sheet?text=full`);
   sheetFullLink.target = "_blank";
   sheetFullLink.rel = "noopener";
-  sheetFullLink.textContent = "comparison sheet (full text)";
+  sheetFullLink.textContent = "contact sheet (full text)";
   sheetFullLink.title = "Open one combined PNG showing the source image, each describer's prompt, and every visualized image";
   sheetFullLink.hidden = true;
 
@@ -5149,7 +5149,7 @@ function enhanceDescribeVizGroupHeader(group, describeViz) {
   sheetNoTextLink.href = apiUrl(`api/describe-viz-groups/${encodeURIComponent(groupId)}/contact-sheet?text=none`);
   sheetNoTextLink.target = "_blank";
   sheetNoTextLink.rel = "noopener";
-  sheetNoTextLink.textContent = "comparison sheet (no text)";
+  sheetNoTextLink.textContent = "contact sheet (no text)";
   sheetNoTextLink.title = "Open one combined PNG showing the source image and each Describer => Visualizer panel";
   sheetNoTextLink.hidden = true;
 

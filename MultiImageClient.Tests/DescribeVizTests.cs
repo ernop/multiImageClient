@@ -688,4 +688,72 @@ public sealed class DescribeVizTests
             if (Directory.Exists(folder)) Directory.Delete(folder, true);
         }
     }
+
+    [Fact]
+    public void ShouldBuildPerJobContactSheetSkipsSingleImageGroupedSubJobs()
+    {
+        TaskProcessResult MakeResult(string genKey, int imageCount)
+        {
+            var r = new TaskProcessResult
+            {
+                GeneratorKey = genKey,
+                ImageGeneratorDescription = genKey,
+                IsSuccess = imageCount > 0,
+            };
+            for (var i = 0; i < imageCount; i++)
+            {
+                r.SetSavedRawImagePath(i, $"/tmp/fake-{genKey}-{i}.png");
+            }
+            return r;
+        }
+
+        // Empty results never build a sheet.
+        Assert.False(UiJobRunner.ShouldBuildPerJobContactSheet(
+            new UiJob { Prompt = "standalone empty" },
+            Array.Empty<TaskProcessResult>()));
+
+        // Standalone 1-image direct job still builds a combined contact sheet.
+        Assert.True(UiJobRunner.ShouldBuildPerJobContactSheet(
+            new UiJob { Prompt = "standalone direct" },
+            new[] { MakeResult(UiJobRunner.KeyGpt26Flare, 1) }));
+
+        // Grouped 1-image Split, Rewrite, and DescribeViz sub-jobs skip redundant per-card grids.
+        Assert.False(UiJobRunner.ShouldBuildPerJobContactSheet(
+            new UiJob
+            {
+                Prompt = "split part",
+                Split = new UiJobSplit("spgrp1", "ex-1", 1, 3, "Part 1", "gemini-4-neon", "reason"),
+            },
+            new[] { MakeResult(UiJobRunner.KeyGpt26Flare, 1) }));
+        Assert.False(UiJobRunner.ShouldBuildPerJobContactSheet(
+            new UiJob
+            {
+                Prompt = "rewrite slot",
+                Rewrite = new UiJobRewrite("ex-2", "gemini-4-neon", "src", "", false, "rwgrp1", 1, 3),
+            },
+            new[] { MakeResult(UiJobRunner.KeyGpt26Flare, 1) }));
+        Assert.False(UiJobRunner.ShouldBuildPerJobContactSheet(
+            new UiJob
+            {
+                Prompt = "describe viz slot",
+                DescribeViz = new UiJobDescribeViz("src1", 0, UiJobRunner.KeyDescribeOpenAiAstra, "OpenAI GPT-6.2 Astra", "", false, "dvgrp1", 1, 3),
+            },
+            new[] { MakeResult(UiJobRunner.KeyGpt26Flare, 1) }));
+
+        // Grouped sub-jobs with 2+ output images (either 2 endpoints or n>=2) still build a card sheet.
+        Assert.True(UiJobRunner.ShouldBuildPerJobContactSheet(
+            new UiJob
+            {
+                Prompt = "describe viz multi-endpoint",
+                DescribeViz = new UiJobDescribeViz("src1", 0, UiJobRunner.KeyDescribeOpenAiAstra, "OpenAI GPT-6.2 Astra", "", false, "dvgrp1", 1, 3),
+            },
+            new[] { MakeResult(UiJobRunner.KeyGpt26Flare, 1), MakeResult(UiJobRunner.KeyIdeogramV46, 1) }));
+        Assert.True(UiJobRunner.ShouldBuildPerJobContactSheet(
+            new UiJob
+            {
+                Prompt = "rewrite multi-variant",
+                Rewrite = new UiJobRewrite("ex-2", "gemini-4-neon", "src", "", false, "rwgrp1", 1, 3),
+            },
+            new[] { MakeResult(UiJobRunner.KeyGpt26Flare, 2) }));
+    }
 }

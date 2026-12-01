@@ -21,7 +21,7 @@ Every rendered rewrite records and displays the exact three-step process: **1. U
   - `clearImageViewerPresentation()` and empty-selection rendering clear `#image-viewer-rewrite` synchronously so hidden/loading transitions never flash stale lineage.
 - **Contact sheets and public shares (`UiJobRunner.cs`, `UiRewriteContactSheet.cs`, `UiPublicShares.cs`):**
   - Single-job contact sheets (`grid`) for rewritten jobs format the prompt panel through `DirectedPromptRewrite.FormatContactSheetPrompt` (`Process: User prompt => Rewritten by <Model> => <Endpoints>`, `1. User prompt`, optional `Editing instruction`, `2. Rewritten prompt`).
-  - Completed multi-model rewrite groups (`>= 2` jobs) expose on-demand **comparison sheet (full text)** and **comparison sheet (no text)** links (`GET /api/rewrite-groups/{groupId}/contact-sheet?text=full|none`), rendered via `UiRewriteContactSheet` inside `_finalizationLimit` and `PixelWorkGate` (32 MP cap, reduced-size decoding, visibility-checked before and after rendering).
+  - Completed multi-model rewrite groups (`>= 2` jobs) expose on-demand **contact sheet (full text)** and **contact sheet (no text)** links (`GET /api/rewrite-groups/{groupId}/contact-sheet?text=full|none`), rendered via `UiRewriteContactSheet` inside `_finalizationLimit` and `PixelWorkGate` (32 MP cap, reduced-size decoding, visibility-checked before and after rendering). Grouped sub-jobs with 1 output image skip redundant per-card `grid` sheets (`UiJobRunner.ShouldBuildPerJobContactSheet`); grouped sub-jobs with 2+ images label theirs **card sheet**.
   - Public prompt shares (`UiPublicShares.Capture` / `Html`) preserve optional `Rewrite` metadata and display the three-step process on shared pages.
 
 ### Verification (2026-11-29)
