@@ -107,6 +107,42 @@ class ReleaseHelperTests(unittest.TestCase):
         self.assertIn("/usr/local/sbin/multiimageclient-release", redeploy)
         self.assertNotIn("sudo -u tparkour", redeploy)
 
+    def test_receiver_accepts_forced_command_prefix_and_rejects_bad_commands(self):
+        import subprocess
+        receiver = read("receive-release.sh")
+        m = re.search(r"if \[\[ \$request =~ (.+?) \]\]; then", receiver)
+        self.assertIsNotNone(m)
+        pattern = m.group(1)
+        commit = "a" * 40
+        sha = "b" * 64
+        for req in (
+            f"release-tarball {commit} {sha}",
+            f"release-tarball {commit} {sha} --wait-minutes 15",
+            f"/usr/local/sbin/multiimageclient-release release-tarball {commit} {sha}",
+            f"/usr/local/sbin/multiimageclient-release release-tarball {commit} {sha} --wait-minutes 5",
+        ):
+            res = subprocess.run(
+                ["bash", "-c", f'[[ "$1" =~ {pattern} ]] && printf "%s|%s|%s" "${{BASH_REMATCH[2]}}" "${{BASH_REMATCH[3]}}" "${{BASH_REMATCH[5]:-0}}"', "_", req],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=req)
+            got_commit, got_sha, got_wait = res.stdout.split("|")
+            self.assertEqual(got_commit, commit)
+            self.assertEqual(got_sha, sha)
+            expected_wait = req.split("--wait-minutes ")[1] if "--wait-minutes " in req else "0"
+            self.assertEqual(got_wait, expected_wait)
+        for bad in (
+            "release",
+            f"release-tarball {commit} short",
+            f"release-tarball {commit} {sha}; id",
+            f"/usr/bin/other release-tarball {commit} {sha}",
+        ):
+            res = subprocess.run(
+                ["bash", "-c", f'[[ "$1" =~ {pattern} ]]', "_", bad],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertNotEqual(res.returncode, 0, msg=bad)
+
 
 if __name__ == "__main__":
     unittest.main()

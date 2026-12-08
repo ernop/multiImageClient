@@ -13,10 +13,10 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run as root"
 
 request=${SSH_ORIGINAL_COMMAND:-$*}
-if [[ $request =~ ^release-tarball\ ([0-9a-f]{40})\ ([0-9a-f]{64})(\ --wait-minutes\ ([0-9]{1,4}))?$ ]]; then
-    commit=${BASH_REMATCH[1]}
-    expected_sha256=${BASH_REMATCH[2]}
-    wait_minutes=${BASH_REMATCH[4]:-0}
+if [[ $request =~ ^(/usr/local/sbin/multiimageclient-release\ )?release-tarball\ ([0-9a-f]{40})\ ([0-9a-f]{64})(\ --wait-minutes\ ([0-9]{1,4}))?$ ]]; then
+    commit=${BASH_REMATCH[2]}
+    expected_sha256=${BASH_REMATCH[3]}
+    wait_minutes=${BASH_REMATCH[5]:-0}
 else
     printf "multiimageclient-release: accepts only 'release-tarball <40-hex-commit> <64-hex-sha256> [--wait-minutes N]'; refused: '%s'\n" "$request" >&2
     exit 2
