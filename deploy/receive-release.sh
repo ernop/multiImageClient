@@ -44,7 +44,8 @@ trap 'rm -rf "$workdir" "$staging"' EXIT
 tarball="$workdir/release.tar.gz"
 
 # Bounded stdin read + SHA-256 verification + strict path-safe extraction.
-/usr/bin/python3 -I - "$tarball" "$expected_sha256" "$staging" <<'PY'
+# Duplicate original stdin onto fd 3 before binding fd 0 to the heredoc script.
+/usr/bin/python3 -I - "$tarball" "$expected_sha256" "$staging" 3<&0 <<'PY'
 import hashlib
 import os
 import sys
@@ -58,9 +59,9 @@ max_bytes = 250 * 1024 * 1024
 
 digest = hashlib.sha256()
 total = 0
-with open(tarball_path, "wb") as out:
+with os.fdopen(3, "rb") as stream, open(tarball_path, "wb") as out:
     while True:
-        chunk = sys.stdin.buffer.read(1024 * 1024)
+        chunk = stream.read(1024 * 1024)
         if not chunk:
             break
         total += len(chunk)

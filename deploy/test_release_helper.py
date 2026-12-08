@@ -55,6 +55,8 @@ class ReleaseHelperTests(unittest.TestCase):
         code = "\n".join(code_lines(receiver))
         self.assertNotIn("BASH_SOURCE", code)
         self.assertIn("release-tarball", code)
+        self.assertIn("3<&0", code)
+        self.assertNotIn("sys.stdin.buffer", code)
         self.assertIn("max_bytes = 250 * 1024 * 1024", code)
         self.assertIn("member.isreg() or member.isdir()", code)
         self.assertIn("is_relative_to(staging_root)", code)
