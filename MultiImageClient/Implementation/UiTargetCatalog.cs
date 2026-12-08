@@ -946,6 +946,8 @@ namespace MultiImageClient
                 "only SOTA",
                 [
                     UiJobRunner.KeyGoogle3,
+                    UiJobRunner.KeyGoogle,
+                    UiJobRunner.KeyGooglePro,
                     UiJobRunner.KeyGpt26Sunburst,
                     UiJobRunner.KeyGpt26Flare,
                     UiJobRunner.KeyGrokWeb,

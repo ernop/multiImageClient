@@ -31,7 +31,7 @@ Facts:
 - Existing archives keep exact producer identity and users can compare 3, 2.1, and Pro side by side.
 
 ### Default and SOTA promotion
-- `google3` becomes `DefaultSelected = true` and replaces `google` in `only-sota`. `google` remains selectable under `All models`.
+- `google3` becomes `DefaultSelected = true`, while `google3`, `google` (Nano Banana 2.1), and `googlepro` (Nano Banana Pro) are all members of `only-sota` across local, AVE, and Vibecoders.
 - `google3` joins `thinking-ones` and `text-ok`. It stays out of `can-do-famous-people` until tested.
 - One-time migrations replace `google` with `google3` once in account preferences (`2026-12-08-nano-banana-3-account-defaults`), environment defaults (`2026-12-08-nano-banana-3-environment-defaults`), and browser configuration v13 (`migrateVersion12` in `personal-config.js`), respecting hidden keys and keeping later user removals.
 - New environments in `admin.js` and `deploy/environment-controller.py` seed `google3` instead of `google`.

@@ -285,7 +285,7 @@ namespace MultiImageClient
         }
 
         [Fact]
-        public void CatalogMarksNanoBanana3AsDefaultAndSotaAndMovesNanoBanana21ToAllModels()
+        public void CatalogMarksNanoBanana3AsDefaultAndIncludesAllThreeNanoBananaModelsInSota()
         {
             var defaultKeys = UiTargetCatalog.UiConfigTargets
                 .Where(t => t.DefaultSelected)
@@ -293,10 +293,12 @@ namespace MultiImageClient
                 .ToHashSet(StringComparer.Ordinal);
             Assert.Contains(UiJobRunner.KeyGoogle3, defaultKeys);
             Assert.DoesNotContain(UiJobRunner.KeyGoogle, defaultKeys);
+            Assert.DoesNotContain(UiJobRunner.KeyGooglePro, defaultKeys);
 
             var sota = UiTargetCatalog.StandardGroups.Single(g => g.Id == "only-sota").GeneratorKeys;
             Assert.Contains(UiJobRunner.KeyGoogle3, sota);
-            Assert.DoesNotContain(UiJobRunner.KeyGoogle, sota);
+            Assert.Contains(UiJobRunner.KeyGoogle, sota);
+            Assert.Contains(UiJobRunner.KeyGooglePro, sota);
 
             var thinking = UiTargetCatalog.StandardGroups.Single(g => g.Id == "thinking-ones").GeneratorKeys;
             Assert.Contains(UiJobRunner.KeyGoogle3, thinking);
