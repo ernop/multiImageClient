@@ -3171,7 +3171,7 @@ function insertPromptText(text) {
   promptBox.setSelectionRange(caret, caret);
   promptBox.dispatchEvent(new Event("input", { bubbles: true }));
   if (mcpheeCtl) mcpheeCtl.refresh();
-  if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+  refreshMcpheePanelIfOpen();
   updatePromptLimitNotice();
 }
 
@@ -5102,7 +5102,7 @@ function pushPromptFieldUndo(action) {
 
 function refreshPromptAfterFieldEdit() {
   if (mcpheeCtl) mcpheeCtl.refresh();
-  if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+  refreshMcpheePanelIfOpen();
   updatePromptLimitNotice();
   syncPromptFieldActions();
 }
@@ -5252,7 +5252,7 @@ promptBox.addEventListener("input", () => {
 function applyClaudeEdit(text, exchangeId) {
   MultiImageTextEntry.replace(promptBox, text);
   if (mcpheeCtl) mcpheeCtl.refresh();
-  if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+  refreshMcpheePanelIfOpen();
   updatePromptLimitNotice();
   promptAdviceExchangeId = exchangeId || null;
   promptAdviceAppliedText = exchangeId ? text : null;
@@ -5727,7 +5727,7 @@ function syncCharacterNamesToMcphee() {
   mcpheeCharacterWords = PromptCharacters.nameWords(characters);
   for (const word of mcpheeCharacterWords) mcphee.extraWords.add(word);
   if (mcpheeCtl) mcpheeCtl.refresh(true);
-  if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+  refreshMcpheePanelIfOpen();
 }
 
 function setPromptFromCharacters(text, caret) {
@@ -5737,7 +5737,7 @@ function setPromptFromCharacters(text, caret) {
   promptBox.setSelectionRange(caret, caret);
   promptBox.dispatchEvent(new Event("input", { bubbles: true }));
   if (mcpheeCtl) mcpheeCtl.refresh();
-  if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+  refreshMcpheePanelIfOpen();
   updatePromptLimitNotice();
   characterUndo = { before, after: text };
   renderCharacterStrip();
@@ -5793,7 +5793,7 @@ function acceptCharacterAutocomplete(index) {
   promptBox.setSelectionRange(applied.caret, applied.caret);
   promptBox.dispatchEvent(new Event("input", { bubbles: true }));
   if (mcpheeCtl) mcpheeCtl.refresh();
-  if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+  refreshMcpheePanelIfOpen();
   updatePromptLimitNotice();
   trackTelemetry("character.action", { action: "at_pick", hasImage: Boolean(chosen.hasImage) });
 }
@@ -6687,6 +6687,12 @@ async function initMcphee() {
   }
 }
 
+function refreshMcpheePanelIfOpen() {
+  if (mcpheePanel && !spellingPanelContainer.hidden && !mcpheePanelContainer.hidden) {
+    mcpheePanel.refresh();
+  }
+}
+
 function setMcpheeEnabled(enabled, persist = true) {
   if (!mcpheeCtl) return;
   mcpheeCtl.setEnabled(enabled);
@@ -7229,7 +7235,7 @@ function buildDescribeResult(jobId, gen, entry, totalInputs, sentPrompt) {
     clearPromptAdviceLink();
     updatePromptLimitNotice();
     if (mcpheeCtl) mcpheeCtl.refresh();
-    if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+    refreshMcpheePanelIfOpen();
     window.scrollTo({ top: 0, behavior: "smooth" });
     promptBox.focus({ preventScroll: true });
   });
@@ -7445,7 +7451,7 @@ async function setActiveFromJob(id, card) {
     MultiImageTextEntry.replace(promptBox, restoredPrompt);
     clearPromptAdviceLink();
     if (mcpheeCtl) mcpheeCtl.refresh();
-    if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+    refreshMcpheePanelIfOpen();
     const recorded = card.dataset;
     if (recorded.optShape) el("opt-shape").value = recorded.optShape;
     if (recorded.optDetail) el("opt-detail").value = recorded.optDetail;
@@ -7773,7 +7779,7 @@ function buildRewriteLineageElement(id, rewrite, gens) {
         MultiImageTextEntry.replace(promptBox, rewrite.sourcePrompt || "");
         clearPromptAdviceLink();
         if (mcpheeCtl) mcpheeCtl.refresh();
-        if (mcpheePanel && !mcpheePanelContainer.hidden) mcpheePanel.refresh();
+        refreshMcpheePanelIfOpen();
         window.scrollTo({ top: 0, behavior: "smooth" });
         promptBox.focus({ preventScroll: true });
       }

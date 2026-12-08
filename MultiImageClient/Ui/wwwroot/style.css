@@ -6376,7 +6376,7 @@ html[data-theme="dark"] :where(select, input:not([type="checkbox"]):not([type="r
   border-color: var(--line);
 }
 
-/* Dark-mode overrides for vendored McPhee 3.14.0 (keeps mcphee/mcphee.css untouched). */
+/* Dark-mode overrides for vendored McPhee 3.14.1 (keeps mcphee/mcphee.css untouched). */
 html[data-theme="dark"] .mcphee-host {
   background: var(--card);
   border-radius: 4px;

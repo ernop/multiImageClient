@@ -38,9 +38,9 @@ async function create(ctx) {
   return vm.runInContext(`McPhee.create(${options})`, ctx);
 }
 
-test('composer loads version 3.14.0 and selects the 2026 dictionary, bigrams, and word origins', async () => {
+test('composer loads version 3.14.1 and selects the 2026 dictionary, bigrams, and word origins', async () => {
   const ctx = context();
-  assert.equal(ctx.McPhee.version, '3.14.0');
+  assert.equal(ctx.McPhee.version, '3.14.1');
   const checker = await create(ctx);
   const active = checker.resolveCheckers();
   assert.equal(active.find(c => c.id === 'spell2026').enabled, true);
@@ -57,6 +57,24 @@ test('composer loads version 3.14.0 and selects the 2026 dictionary, bigrams, an
   assert.ok(!checker.analyze('online amongst friends.', {
     checkers: { spell: { enabled: true }, spell2026: { enabled: true } },
   }).some(i => i.classification === 'misspelled'));
+});
+
+test('character-by-character typing via renderHtml performs zero Hunspell d.suggest calls', async () => {
+  const ctx = context();
+  const checker = await create(ctx);
+  let suggestCalls = 0;
+  for (const d of Object.values(checker.dicts)) {
+    const orig = d.suggest;
+    d.suggest = function () {
+      suggestCalls++;
+      return orig.apply(this, arguments);
+    };
+  }
+  const sample = 'A cinematic photograph of a cathedral illuminating cobblestones';
+  for (let i = 1; i <= sample.length; i++) {
+    checker.renderHtml(sample.slice(0, i), { caret: i, profile: 'standard' });
+  }
+  assert.equal(suggestCalls, 0);
 });
 
 test('missing 2026 dictionary, bigram table, or origin table rejects initialization', async () => {

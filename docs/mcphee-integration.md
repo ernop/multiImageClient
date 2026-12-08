@@ -1,6 +1,6 @@
 # Composer spelling library
 
-Updated 2026-11-28.
+Updated 2026-12-08.
 
 ## Release decision
 
@@ -8,10 +8,13 @@ Load the current McPhee library from the owner's checkout into every MultiImageC
 This release includes the local UI, the original production environment, and Vibecoders AI Generation.
 All three use the same committed application assets.
 
-The vendored copy is upstream McPhee 3.14.0 (commit `29a206d`), unchanged (2026-11-28).
-The library reports `McPhee.version === "3.14.0"`.
+The vendored copy is upstream McPhee 3.14.1 (commit `63cafde`), unchanged (2026-12-08).
+The library reports `McPhee.version === "3.14.1"`.
 `mcphee.js` and `mcphee.css` are the upstream files; `README.md` is upstream `docs/integration.md`.
 Distribution remains a complete folder copy, with no runtime dependency on the source checkout.
+
+3.14.1 eliminates synchronous typing lag caused by running Viterbi phrase decoding (`attachViterbiFixes`) and Hunspell `d.suggest()` inside keystroke-time overlay renders (`renderHtml`) and background hidden-panel timers (2026-12-08).
+Highlight-only overlay renders pass `includeFixes: false`, fix generators skip the active in-progress word at the caret, Viterbi candidate lookup uses cached edit-distance-1 generation instead of `d.suggest()`, and hidden panels stay idle until opened (`refreshMcpheePanelIfOpen()` checks `!spellingPanelContainer.hidden`).
 
 3.14.0 adds a client-side bigram Viterbi phrase decoder (`en-bigrams.txt`), a toggleable word-origin overlay with living Germanic equivalents (`en-origins.txt`), a panel category filter bar, morphological stem frequency backoff, and the `traditional (2 sp)` caps style (2026-11-28).
 Control-tap remains strictly spelling-only by default.

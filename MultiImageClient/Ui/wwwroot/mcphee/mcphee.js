@@ -9,7 +9,7 @@ var McPhee = (function () {
   "use strict";
   // ===== 01-constants.js =====
 
-  var VERSION = "3.14.0";
+  var VERSION = "3.14.1";
 
   // Keep accented words, contractions, and identifiers intact while preserving
   // UTF-16 offsets for textarea selections.
@@ -592,6 +592,7 @@ var McPhee = (function () {
     this.defaultRuleOverrides = options.rules || {};
     this.defaultCheckerOverrides = options.checkers || {};
     this.suggestionCache = new Map();
+    this.edit1Cache = new Map();
     this.customWords = new Set();
     this.loadCustomDict();
     this.cultureWords = new Set((options.cultureWords || []).map(spellingKey));
@@ -705,7 +706,10 @@ var McPhee = (function () {
         changed = true;
       }
     }
-    if (changed) this.suggestionCache.clear();
+    if (changed) {
+      this.suggestionCache.clear();
+      this.edit1Cache.clear();
+    }
   };
 
   // Syncs customWords, ignoredWords, and notRareWords with the configured
@@ -899,6 +903,8 @@ var McPhee = (function () {
   Checker.prototype.addCustomWord = function (word) {
     var key = spellingKey(String(word));
     this.customWords.add(key);
+    this.suggestionCache.clear();
+    this.edit1Cache.clear();
     this.saveCustomDict();
     this._queueSync("add", "remove", key);
   };
@@ -906,6 +912,8 @@ var McPhee = (function () {
   Checker.prototype.removeCustomWord = function (word) {
     var key = spellingKey(String(word));
     this.customWords.delete(key);
+    this.suggestionCache.clear();
+    this.edit1Cache.clear();
     this.saveCustomDict();
     this._queueSync("remove", "add", key);
   };
@@ -921,7 +929,11 @@ var McPhee = (function () {
       var lower = spellingKey(String(w));
       if (lower && !self.customWords.has(lower)) { self.customWords.add(lower); added++; }
     });
-    if (added) this.saveCustomDict();
+    if (added) {
+      this.suggestionCache.clear();
+      this.edit1Cache.clear();
+      this.saveCustomDict();
+    }
     return added;
   };
 
@@ -1208,6 +1220,59 @@ var McPhee = (function () {
     return [];
   };
 
+  // Direct edit-distance-1 generation (transpositions, deletions,
+  // substitutions, and insertions) guarantees common words like "th" ->
+  // "the" or "teh" -> "the" are found quickly without typo-js's expensive
+  // edit-distance-2 search.
+  Checker.prototype._editDistance1Words = function (lower, dicts) {
+    if (!/^[a-z']+$/.test(lower) || lower.length > 12) return [];
+    var tag = this._dictTag(dicts);
+    var key = lower + "\u0000" + tag;
+    var cached = this.edit1Cache.get(key);
+    if (cached) return cached;
+
+    var seen = new Set();
+    var out = [];
+    var self = this;
+    function accept(cand) {
+      if (!cand || cand === lower || seen.has(cand)) return;
+      if (cand.length === 1 && cand !== "a" && cand !== "i") return;
+      if (self._dictHas(cand, dicts) || self.customWords.has(cand) || self.extraWords.has(cand)) {
+        seen.add(cand);
+        out.push(cand);
+      }
+    }
+
+    var alpha = "abcdefghijklmnopqrstuvwxyz'";
+    for (var t = 0; t < lower.length - 1; t++) {
+      if (lower[t] === lower[t + 1]) continue;
+      accept(lower.slice(0, t) + lower[t + 1] + lower[t] + lower.slice(t + 2));
+    }
+    for (var dIdx = 0; dIdx < lower.length; dIdx++) {
+      var deleted = lower.slice(0, dIdx) + lower.slice(dIdx + 1);
+      if (deleted.length >= 2) accept(deleted);
+    }
+    for (var rIdx = 0; rIdx < lower.length; rIdx++) {
+      var pre = lower.slice(0, rIdx);
+      var post = lower.slice(rIdx + 1);
+      for (var aIdx = 0; aIdx < alpha.length; aIdx++) {
+        var ch = alpha[aIdx];
+        if (ch === lower[rIdx]) continue;
+        accept(pre + ch + post);
+      }
+    }
+    for (var iIdx = 0; iIdx <= lower.length; iIdx++) {
+      var ipre = lower.slice(0, iIdx);
+      var ipost = lower.slice(iIdx);
+      for (var ia = 0; ia < alpha.length; ia++) {
+        accept(ipre + alpha[ia] + ipost);
+      }
+    }
+    if (this.edit1Cache.size >= 4000) this.edit1Cache.clear();
+    this.edit1Cache.set(key, out);
+    return out;
+  };
+
   Checker.prototype._suggest = function (word, limit, dicts) {
     if (word.length > MAX_SUGGEST_LENGTH) return [];
     var lower = spellingKey(word);
@@ -1231,39 +1296,7 @@ var McPhee = (function () {
         pushCandidate(this.autofixMap[lower]);
       }
 
-      // Direct edit-distance-1 generation (transpositions, deletions,
-      // substitutions, and insertions) guarantees common words like "th" ->
-      // "the" or "teh" -> "the" are never dropped by typo-js's suggestion cap.
-      if (/^[a-z']+$/.test(lower) && lower.length <= 12) {
-        var alpha = "abcdefghijklmnopqrstuvwxyz'";
-        for (var t = 0; t < lower.length - 1; t++) {
-          if (lower[t] === lower[t + 1]) continue;
-          var swapped = lower.slice(0, t) + lower[t + 1] + lower[t] + lower.slice(t + 2);
-          if (this._dictHas(swapped, dicts)) pushCandidate(swapped);
-        }
-        for (var dIdx = 0; dIdx < lower.length; dIdx++) {
-          var deleted = lower.slice(0, dIdx) + lower.slice(dIdx + 1);
-          if (deleted.length >= 2 && this._dictHas(deleted, dicts)) pushCandidate(deleted);
-        }
-        for (var rIdx = 0; rIdx < lower.length; rIdx++) {
-          var pre = lower.slice(0, rIdx);
-          var post = lower.slice(rIdx + 1);
-          for (var aIdx = 0; aIdx < alpha.length; aIdx++) {
-            var ch = alpha[aIdx];
-            if (ch === lower[rIdx]) continue;
-            var rep = pre + ch + post;
-            if (this._dictHas(rep, dicts)) pushCandidate(rep);
-          }
-        }
-        for (var iIdx = 0; iIdx <= lower.length; iIdx++) {
-          var ipre = lower.slice(0, iIdx);
-          var ipost = lower.slice(iIdx);
-          for (var ia = 0; ia < alpha.length; ia++) {
-            var ins = ipre + alpha[ia] + ipost;
-            if (this._dictHas(ins, dicts)) pushCandidate(ins);
-          }
-        }
-      }
+      this._editDistance1Words(lower, dicts).forEach(pushCandidate);
 
       dicts.forEach(function (d) {
         (d.suggest(lower, 16) || []).forEach(pushCandidate);
@@ -1441,13 +1474,15 @@ var McPhee = (function () {
   // splits ("beauti ful" -> "beautiful", "toget her" -> "together", "abou t" ->
   // "about") and shifted spaces ("i fi" -> "if I", "thec at" -> "the cat",
   // "th ecat" -> "the cat") without overriding known single-word typos.
-  Checker.prototype.attachRegionFixes = function (text, words, issues, dicts) {
+  Checker.prototype.attachRegionFixes = function (text, words, issues, dicts, typingSpan) {
     var byStart = new Map();
     for (var i = 0; i < issues.length; i++) {
       if (issues[i].kind === "word" && issues[i].classification === "misspelled") {
+        if (typingSpan && issues[i].start >= typingSpan.start && issues[i].end <= typingSpan.end) continue;
         byStart.set(issues[i].start, issues[i]);
       }
     }
+    if (!byStart.size) return;
     var self = this;
 
     function maybeAttach(issue, fix) {
@@ -1467,8 +1502,8 @@ var McPhee = (function () {
       var rightKey = spellingKey(right.value);
       if (this.ignoredWords.has(leftKey) || this.ignoredWords.has(rightKey)) continue;
 
-      var leftMiss = left.cls === "misspelled";
-      var rightMiss = right.cls === "misspelled";
+      var leftMiss = left.cls === "misspelled" && byStart.has(left.start);
+      var rightMiss = right.cls === "misspelled" && byStart.has(right.start);
       if (!leftMiss && !rightMiss) continue;
 
       // Never let a shifted space override an established common typo (e.g. "to teh" -> "to the").
@@ -1568,9 +1603,11 @@ var McPhee = (function () {
       }
     }
 
-    if (rules.misspelled) {
-      this.attachRegionFixes(text, words, issues, dicts);
-      this.attachViterbiFixes(text, words, issues, dicts);
+    var includeFixes = !(opts && opts.includeFixes === false);
+    var typingSpan = (opts && typeof opts.caret === "number") ? wordAtCaret(text, opts.caret) : null;
+    if (rules.misspelled && includeFixes) {
+      this.attachRegionFixes(text, words, issues, dicts, typingSpan);
+      this.attachViterbiFixes(text, words, issues, dicts, typingSpan);
     }
     var phraseCovered = rules.echo
       ? this.addPhraseRepetitionIssues(text, words, excludedList, issues, params.echoWindowWords)
@@ -1699,7 +1736,7 @@ var McPhee = (function () {
 
   // Re-analyzes at click time and replaces complete, still-active issue spans.
   Checker.prototype.applyWordReplacement = function (textarea, word, replacement, opts) {
-    var analyzeOpts = Object.assign({}, opts || {});
+    var analyzeOpts = Object.assign({}, opts || {}, { includeFixes: false });
     delete analyzeOpts.caret;
     var edits = this.analyze(textarea.value, analyzeOpts).filter(function (issue) {
       return (issue.kind === "word" || issue.kind === "culture") && issue.value === word;
@@ -1867,27 +1904,23 @@ var McPhee = (function () {
     if (!prevLower && !nextLower) return null;
     var lower = spellingKey(word);
     if (Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) return null;
-    var raw = this._suggest(word, 24, dicts);
+    var raw = this._editDistance1Words(lower, dicts);
     if (raw.length < 2) return null;
 
     var cands = [];
     var anyBigramHit = false;
     for (var i = 0; i < raw.length; i++) {
-      var cand = raw[i];
-      if (cand.indexOf(" ") !== -1) continue;
-      var norm = spellingKey(cand);
-      var d = editDistance(lower, norm);
-      if (d > 2) continue;
+      var norm = raw[i];
       if (!this._tokenOk(norm, dicts)) continue;
       var hitL = prevLower ? this._hasBigram(prevLower, norm) : false;
       var hitR = nextLower ? this._hasBigram(norm, nextLower) : false;
       if (hitL || hitR) anyBigramHit = true;
       var ch = channelCost(lower, norm);
       var lm = this.lmCost(prevLower, norm) + (nextLower ? this.lmCost(norm, nextLower) : 0);
-      cands.push({ text: cand, norm: norm, dist: d, score: ch + lm, hitL: hitL, hitR: hitR, hit: hitL || hitR });
+      cands.push({ text: correctionStyle(word, norm), norm: norm, dist: 1, score: ch + lm, hitL: hitL, hitR: hitR, hit: hitL || hitR });
     }
     if (!anyBigramHit || cands.length < 2) return null;
-    cands.sort(function (a, b) { return a.score - b.score || a.dist - b.dist; });
+    cands.sort(function (a, b) { return a.score - b.score || a.norm.localeCompare(b.norm); });
     var best = cands[0];
     var second = cands[1];
     var margin = second.score - best.score;
@@ -1968,12 +2001,20 @@ var McPhee = (function () {
         }
       }
       if (allowCharEdit && chunk.length >= 2 && chunk.length <= 12 && !self._tokenOk(chunk, dicts)) {
-        var sug = self._suggest(chunk, 8, dicts);
-        for (var si = 0; si < sug.length; si++) {
-          var s = spellingKey(sug[si]);
-          if (s.indexOf(" ") !== -1 || !self._tokenOk(s, dicts)) continue;
-          var d = editDistance(chunk, s);
-          if (d <= 1) add(s, channelCost(chunk, s), 1);
+        var ed1 = self._editDistance1Words(chunk, dicts);
+        if (ed1.length) {
+          var ranked = [];
+          for (var si = 0; si < ed1.length; si++) {
+            var s = ed1[si];
+            if (!self._tokenOk(s, dicts)) continue;
+            var ec = channelCost(chunk, s);
+            ranked.push({ word: s, editCost: ec, rank: ec + self._unigramBits(s) });
+          }
+          ranked.sort(function (a, b) { return a.rank - b.rank || a.word.localeCompare(b.word); });
+          var cap = Math.min(ranked.length, 8);
+          for (var ri = 0; ri < cap; ri++) {
+            add(ranked[ri].word, ranked[ri].editCost, 1);
+          }
         }
       }
       chunkCache.set(key, out);
@@ -2092,10 +2133,11 @@ var McPhee = (function () {
 
   // Runs phrase-level Viterbi decoding over multi-token misspelling clusters
   // and context-disambiguated single misspellings after pair region fixes.
-  Checker.prototype.attachViterbiFixes = function (text, words, issues, dicts) {
+  Checker.prototype.attachViterbiFixes = function (text, words, issues, dicts, typingSpan) {
     var byStart = new Map();
     for (var i = 0; i < issues.length; i++) {
       if (issues[i].kind === "word" && issues[i].classification === "misspelled") {
+        if (typingSpan && issues[i].start >= typingSpan.start && issues[i].end <= typingSpan.end) continue;
         byStart.set(issues[i].start, issues[i]);
       }
     }
@@ -2106,7 +2148,7 @@ var McPhee = (function () {
     //    and 3-token split contractions ("i do nt know" -> "do nt" -> "don't").
     var visited = new Set();
     for (i = 0; i < words.length; i++) {
-      if (visited.has(i) || words[i].cls !== "misspelled") continue;
+      if (visited.has(i) || words[i].cls !== "misspelled" || !byStart.has(words[i].start)) continue;
       if (this.ignoredWords.has(spellingKey(words[i].value))) continue;
 
       // Expand contiguous single-space cluster of misspellings (up to 4 tokens).
@@ -2117,6 +2159,7 @@ var McPhee = (function () {
         && words[cEnd + 1].start === words[cEnd].end + 1
         && text.charAt(words[cEnd].end) === " "
         && words[cEnd + 1].cls === "misspelled"
+        && byStart.has(words[cEnd + 1].start)
         && !this.ignoredWords.has(spellingKey(words[cEnd + 1].value))) {
         cEnd++;
       }
@@ -2215,27 +2258,35 @@ var McPhee = (function () {
       // "thequick" -> "the quick") decoded jointly against 1-char-edit single words so
       // normal misspellings like "happines" -> "happiness" still win decisively.
       if (!singleIssue.regionFix && rawLower.length >= 6 && /^[a-z']+$/.test(rawLower)) {
-        var singleHyps = this.decodePhraseWindow(rawSpan, {
+        var zeroHyps = this.decodePhraseWindow(rawSpan, {
           dicts: dicts,
           leftContext: leftCtx,
           rightContext: rightCtx,
-          maxCharEdits: 1,
+          maxCharEdits: 0,
         });
-        if (singleHyps.length && singleHyps[0].words.length >= 2 && singleHyps[0].charEdits === 0) {
-          var sBest = singleHyps[0];
-          var sMargin = singleHyps.length > 1 ? (singleHyps[1].score - sBest.score) : 10.0;
-          var allCommon = sBest.words.every(function (w) {
-            return w === "a" || w === "i" || (w.length >= 2 && (!this.freqRank || this.rankOf(w) <= 20000));
-          }, this);
-          if (allCommon && sMargin >= 3.5) {
-            singleIssue.regionFix = {
-              start: spanStart,
-              end: spanEnd,
-              to: stylePhraseRewrite(rawSpan, sBest.text),
-              automatic: true,
-              viterbi: true,
-            };
-            continue;
+        if (zeroHyps.length && zeroHyps[0].words.length >= 2) {
+          var singleHyps = this.decodePhraseWindow(rawSpan, {
+            dicts: dicts,
+            leftContext: leftCtx,
+            rightContext: rightCtx,
+            maxCharEdits: 1,
+          });
+          if (singleHyps.length && singleHyps[0].words.length >= 2 && singleHyps[0].charEdits === 0) {
+            var sBest = singleHyps[0];
+            var sMargin = singleHyps.length > 1 ? (singleHyps[1].score - sBest.score) : 10.0;
+            var allCommon = sBest.words.every(function (w) {
+              return w === "a" || w === "i" || (w.length >= 2 && (!this.freqRank || this.rankOf(w) <= 20000));
+            }, this);
+            if (allCommon && sMargin >= 3.5) {
+              singleIssue.regionFix = {
+                start: spanStart,
+                end: spanEnd,
+                to: stylePhraseRewrite(rawSpan, sBest.text),
+                automatic: true,
+                viterbi: true,
+              };
+              continue;
+            }
           }
         }
       }
@@ -2814,7 +2865,7 @@ var McPhee = (function () {
   ];
 
   Checker.prototype.renderHtml = function (text, opts) {
-    var issues = this.analyze(text, opts);
+    var issues = this.analyze(text, Object.assign({}, opts || {}, { includeFixes: false }));
     issues.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
     var out = [];
     var last = 0;
@@ -3276,7 +3327,7 @@ var McPhee = (function () {
 
     function selectButton(match) {
       return button("select", "mcphee-panel-select", function () {
-        var current = self.analyze(textarea.value, analyzeOpts).find(match);
+        var current = self.analyze(textarea.value, Object.assign({}, analyzeOpts, { includeFixes: false })).find(match);
         if (!current) return;
         textarea.focus({ preventScroll: true });
         textarea.setSelectionRange(current.start, current.end);
@@ -4069,7 +4120,7 @@ var McPhee = (function () {
             return i.kind === "capitalization" && i.start === issue.start && i.value === issue.value;
           };
           var capBtn = button("Capitalize", "mcphee-panel-suggestion", function () {
-            var current = self.analyze(textarea.value, analyzeOpts).find(sameCap);
+            var current = self.analyze(textarea.value, Object.assign({}, analyzeOpts, { includeFixes: false })).find(sameCap);
             if (current) {
               applyEdits(textarea, [{
                 start: current.start,
@@ -4113,7 +4164,7 @@ var McPhee = (function () {
           };
           var cFix = button(gapIssue ? visibleSpaces(issue.expected) : issue.expected, "mcphee-panel-suggestion", function () {
             var value = textarea.value;
-            var current = self.analyze(value, analyzeOpts).find(sameCaps);
+            var current = self.analyze(value, Object.assign({}, analyzeOpts, { includeFixes: false })).find(sameCaps);
             if (!current) return;
             capsCommit(value.slice(0, current.start) + current.expected + value.slice(current.end));
           });
@@ -4135,7 +4186,7 @@ var McPhee = (function () {
         slabel.className = "mcphee-panel-word mcphee-panel-word-doublespace";
         slabel.textContent = doubleSpaces + " extra-space run" + (doubleSpaces === 1 ? "" : "s");
         var collapseBtn = button("collapse", "mcphee-panel-suggestion", function () {
-          var edits = self.analyze(textarea.value, analyzeOpts).filter(function (issue) {
+          var edits = self.analyze(textarea.value, Object.assign({}, analyzeOpts, { includeFixes: false })).filter(function (issue) {
             return issue.kind === "doublespace";
           }).map(function (issue) {
             return { start: issue.start, end: issue.end, to: issue.collapseTo };
@@ -4267,20 +4318,38 @@ var McPhee = (function () {
       return span ? span.start + ":" + span.end : "";
     }
 
+    function isContainerVisible() {
+      if (!container.isConnected) return false;
+      if (typeof container.getClientRects === "function") {
+        return container.getClientRects().length > 0;
+      }
+      return true;
+    }
+
     var debounceTimer = null;
     function onInput() {
       clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(render, 400);
+      if (!isContainerVisible()) return;
+      debounceTimer = setTimeout(function () {
+        if (detached || !isContainerVisible()) return;
+        render();
+      }, 400);
     }
     var viewportTimer = null;
     function onViewportChange() {
       clearTimeout(viewportTimer);
-      viewportTimer = setTimeout(updateViewport, 120);
+      if (!isContainerVisible()) return;
+      viewportTimer = setTimeout(function () {
+        if (detached || !isContainerVisible()) return;
+        updateViewport();
+      }, 120);
     }
     var caretTimer = null;
     function onCaretMove() {
       clearTimeout(caretTimer);
+      if (!isContainerVisible()) return;
       caretTimer = setTimeout(function () {
+        if (detached || !isContainerVisible()) return;
         var key = panelCaretWordKey();
         if (key !== lastPanelCaretWord) render();
         else updateCaretRow(true);
@@ -4297,7 +4366,7 @@ var McPhee = (function () {
     textarea.addEventListener("click", onCaretMove);
     document.addEventListener("selectionchange", onPanelSelectionChange);
     applyRuleState();
-    render();
+    if (isContainerVisible()) render();
 
     return {
       refresh: render,
@@ -4408,9 +4477,13 @@ var McPhee = (function () {
         try { localStorage.setItem(storageKey, m); } catch (e) { /* private mode */ }
         applyMode();
         if (mode === "drawer") api.openDrawer();
+        else if (api.panel) api.panel.refresh();
       },
       openDrawer: function () {
-        if (mode === "drawer") drawer.classList.add("mcphee-drawer-open");
+        if (mode === "drawer") {
+          drawer.classList.add("mcphee-drawer-open");
+          if (api.panel) api.panel.refresh();
+        }
       },
       closeDrawer: function () { drawer.classList.remove("mcphee-drawer-open"); },
       toggleDrawer: function () {
@@ -4465,8 +4538,9 @@ var McPhee = (function () {
 
     function blockedFields() {
       var blocked = [];
+      var guardOpts = Object.assign({}, analyzeOpts, { includeFixes: false });
       fields.forEach(function (field) {
-        var issues = self.analyze(field.value, analyzeOpts).filter(function (issue) {
+        var issues = self.analyze(field.value, guardOpts).filter(function (issue) {
           return issueMatches(issue, blockOn);
         });
         if (issues.length) blocked.push({ field: field, issues: issues });
