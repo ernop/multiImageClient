@@ -31,7 +31,7 @@ C# desktop app that chains together image generation steps across multiple APIs 
 
 - [.cursorrules](.cursorrules) — communication style, XML docs policy, namespace rules, constants philosophy
 - [.cursor/rules/writing-register-ste100.mdc](.cursor/rules/writing-register-ste100.mdc) — **mandatory writing register for all agent output**: no praise; Simplified Technical English ASD-STE100; max 20 words per sentence; one fact per sentence; active voice; instructions start with a verb; no undefined jargon; DataColada/Gelman rigor over textbook consensus; 3Blue1Brown/Deutsch standard for math and natural science; Scott Alexander epistemics in succinct prose
-- [.cursor/rules/production-deploy-target.mdc](.cursor/rules/production-deploy-target.mdc) — **mandatory release identity**: **2026-10-11:** publishing means both production instances, the original (AVE) and Vibecoders, at the same commit; never release one alone. `tpbeta` is their shared physical host, never the product target. **2026-10-12:** both release steps refuse while an instance they would restart is busy; never bypass the check. `agent-redeploy.sh` also stops when the root-owned helper or idle checker is stale.
+- [.cursor/rules/production-deploy-target.mdc](.cursor/rules/production-deploy-target.mdc) — **mandatory release identity**: **2026-10-11:** publishing means both production instances, the original (AVE) and Vibecoders, at the same commit; never release one alone. `tpbeta` is their shared physical host, never the product target. **2026-10-12:** both release steps refuse while an instance they would restart is busy; never bypass the check. **2026-12-08:** CI (`ci.yml`) and `deploy/agent-redeploy.sh` build `linux-x64` tarballs off-host and stream them to `/usr/local/sbin/multiimageclient-release`, which verifies SHA-256 and helper hashes before updating either instance; `tpbeta` keeps only the .NET 10 runtime.
 - [.cursor/rules/shared-site-resident-memory.mdc](.cursor/rules/shared-site-resident-memory.mdc) — **the private production `--ui` site is a resident daemon**: disk is source of truth, RAM/caches are bounded, and full image bytes never remain resident for process lifetime. Say **"shared-site resident"** or **"production UI memory"** to force this + clear the listed debt.
 - [docs/shared-site-security.md](docs/shared-site-security.md) — **2026-11-04 (owner decision):** SkiaSharp, SkiaSharp.HarfBuzz, and Svg.Skia (all MIT) replaced ImageSharp, SixLabors.Fonts, and Magick.NET. `Raster` decodes only PNG, JPEG, WebP, GIF, and BMP, and refuses images over 134,217,728 pixels before decoding. `SvgRaster` renders only self-contained SVG. The ImageSharp advisories and `TiffGuard` are gone. EXIF orientation now sets reported dimensions; thumbnails carry no EXIF. Uploads keep their EXIF, GPS included (owner decision, 2026-11-04). The same day, production .NET went from 10.0.10 to 10.0.14. Patch it after each monthly .NET release; release builds send no SDK usage data (`deploy/README.md`). Build Release from a clean worktree before each release (`deploy/README.md`).
 - [docs/shared-host-memory-budget.md](docs/shared-host-memory-budget.md) — **2026-11-19:** the guard ended Vibecoders daily on November 18–20, each time while a contact sheet decoded full-size results, interrupting every job in the instance. Owner decisions: on the first sample above `memory.high` the guard runs a compacting GC and `malloc_trim`, logs the memory breakdown, and counts the sample only if still above; full-size pixel work (sheets, card previews, manager-image conversion) runs one task at a time per process through `PixelWorkGate`, and sheets decode JPEG/WebP at reduced size. **2026-10-12:** the memory guard restarted Vibecoders six times since September 27, three times on October 12. Restarts interrupt every running request. Base64 image text is now released right after decoding. Vibecoders' GC heap limit is 75% of its `memory.high`; the GC's aggressive mode starts above that line on both services. Owner decision: each environment's GC heap limit becomes 62.5% of its `memory.high`, the original's ratio (Vibecoders 768 → 640 MiB). `create-environment.py` writes it as the `gc-heap-limit.conf` drop-in on install and update; `update-vibecoders.sh` verifies the running value. Sheet, concurrency, and memory-limit options were not chosen. **2026-10-10:** Vibecoders froze for 22.6 hours after one 38-megapixel contact sheet pushed it past `MemoryHigh` on the swapless host. The owner deferred a systemd watchdog (not a final decision) and declined further in-process checks for now. Sheet memory options are recorded, not implemented. **2026-09-20:** owner stopped and disabled verified TP beta, preserving files and database. Changed log rotation to `try-restart`, preventing automatic reactivation and freeing about 456 MiB. Image-buffer and live-job retention fixes remain proposed. the private MultiImageClient site's RAM budget on physical host `tpbeta` and its reasoning framework (no-swap 4 GiB box, layered retention→intake→Chromium→self-heal fixes with commit references), plus per-tenant RAM surveys. **2026-09-09:** local and original production override Grok-web image concurrency to four, retaining aggregate caps. Current since 2026-08-05: MemoryHigh=2048M/MemoryMax=2560M/GC 50% after tpdiscord and tpbeta.uwsgi were retired and the app became the box's primary tenant. 2026-09-10: memory status and liveness use only the current process's control group.
@@ -99,24 +99,27 @@ diff-tab commit-and-push action, means: commit, run the
 restart the local `--ui` with `tools/restart-local-ui.sh`, and — when that
 push updated `origin/master` — redeploy both instances (via `.github/workflows/ci.yml`'s
 `release` job on `production-tpbeta` with `TPBETA_MIC_RELEASE_SSH_KEY`, or
-from the workstation via `deploy/agent-redeploy.sh` then
-`/usr/local/lib/multiimageclient-update/update-vibecoders.sh`). Since
+from the workstation via `bash deploy/agent-redeploy.sh`). Both paths build a
+`linux-x64` tarball off-host (`deploy/package-release.sh`) and stream it to
+`/usr/local/sbin/multiimageclient-release` (`deploy/receive-release.sh`), which
+verifies the tarball and helper hashes against `deploy-helpers.sha256`, checks
+the idle gate, updates `/opt/multiimageclient` (AVE), and runs
+`/usr/local/lib/multiimageclient-update/update-vibecoders.sh`. Since
 2026-10-11 (owner decision), publishing always means both instances at the same
 commit; never release one alone. Since 2026-11-08 (owner instruction), a task
 that ends with a verified change runs this sequence without a separate request.
-Never deploy or restart a neighboring site, vhost, or service. Since 2026-10-12
-(extended 2026-11-26 to Vibecoders), `agent-redeploy.sh` stops before
-publishing when any root-owned installed helper
-(`/usr/local/sbin/multiimageclient-update` or
+Never deploy or restart a neighboring site, vhost, or service. When any of the
+five root-owned release helpers (`/usr/local/sbin/multiimageclient-release`,
+`/usr/local/sbin/multiimageclient-update`, or
 `/usr/local/lib/multiimageclient-update/{check-unfinished-work.py,create-environment.py,update-vibecoders.sh}`)
-differs from the repository, and `update-vibecoders.sh` checks its copies
-before mutating Vibecoders. Rerun `deploy/install-agent-deploy.sh` as root,
-then rerun the release. Root release steps must never run a file that the
-deploy user can edit; `deploy/test_release_helper.py` checks this. See
+differs from the release manifest, `receive-release.sh` refuses before touching
+`/opt`. Rerun `deploy/install-agent-deploy.sh` as root, then rerun the release.
+Root release steps must never run a file that an unprivileged user can edit;
+`deploy/test_release_helper.py` checks this. See
 [deploy/README.md](deploy/README.md).
 
 Since 2026-10-12, a release step changes nothing while an instance it would
-restart has unfinished jobs or goal loops. `agent-redeploy.sh` checks both
+restart has unfinished jobs or goal loops. `receive-release.sh` checks both
 instances, because every release restarts both. A refused step exits with
 status 75. Rerun it after the work finishes, or pass `--wait-minutes N` to
 wait. Never bypass the check or restart a busy instance by hand. See
@@ -151,7 +154,7 @@ All projects target plain `net10.0` (retargeted from `net9.0` on 2026-08-05; `Mu
 ## Run Modes (CLI flags)
 
 - **Image library (2026-11-04, owner decision):** SkiaSharp, SkiaSharp.HarfBuzz, and Svg.Skia replaced ImageSharp, SixLabors.Fonts, and Magick.NET. `Raster`, `SvgRaster`, and `TextLayout` in `MultiImageClient/Utils/` own all image work. Uploads accept PNG, JPEG, WebP, GIF, and BMP; GIF and BMP become PNG, and other formats get HTTP 400. Uploads keep their EXIF, GPS included (owner decision). Do not reintroduce Six Labors or Magick.NET packages. See [docs/shared-site-security.md](docs/shared-site-security.md).
-- **.NET toolchain and patches (2026-11-04, owner decisions):** this PC builds with Microsoft's .NET SDK in `~/.dotnet`. Ubuntu's 10.0.114 package crashed MSBuild in 6 of 25 test runs; Microsoft's crashed in none. Production's shared .NET in `/home/tparkour/.dotnet` went from 10.0.10 to 10.0.14 the same day. After each monthly .NET release, run `deploy/update-dotnet.sh` on both machines, then restart or release. Release builds set `DOTNET_CLI_TELEMETRY_OPTOUT=1`. See [docs/local-ui-server.md](docs/local-ui-server.md) and [deploy/README.md](deploy/README.md#updating-net-on-the-host-2026-11-04).
+- **.NET toolchain and patches (2026-11-04, owner decisions; runtime-only host 2026-12-08):** this PC builds with Microsoft's .NET SDK in `~/.dotnet`. Ubuntu's 10.0.114 package crashed MSBuild in 6 of 25 test runs; Microsoft's crashed in none. Production's shared .NET in `/home/tparkour/.dotnet` keeps only the ASP.NET Core 10 runtime (builds run in CI or locally). After each monthly .NET release, run `deploy/update-dotnet.sh` on the workstation and `deploy/update-dotnet.sh --runtime-only --prune` as `tparkour` on `tpbeta`, then restart or release. Release builds set `DOTNET_CLI_TELEMETRY_OPTOUT=1`. See [docs/local-ui-server.md](docs/local-ui-server.md) and [deploy/README.md](deploy/README.md#updating-net-on-the-host-2026-11-04).
 
 - **Server restarts keep open pages (2026-11-07):** before this change, an open composer reloaded whenever the server process changed. The original's 15-minute idle sleep made that the common case: a returning tab showed its old content, then reloaded, scrolled to the top, and dropped attached images. Now the page reads `/api/config` on the job poll's 401. The same committed build keeps the page; it adopts the new token and replays today's events from cursor 0. A changed, `-dirty`, or untracked build, or an ended login, still reloads; releases therefore still reload open tabs. `node tools/test-server-restart-browser.cjs` covers each case. See [docs/ui-polling-prd.md](docs/ui-polling-prd.md#server-restarts-keep-open-pages-2026-11-07).
 

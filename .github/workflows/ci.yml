@@ -64,6 +64,9 @@ jobs:
     concurrency:
       group: mic-production-release
       cancel-in-progress: false
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -72,6 +75,14 @@ jobs:
       - name: Refuse an outdated revision
         run: |
           test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/master | cut -f1)"
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Package linux-x64 Release tarball
+        run: bash deploy/package-release.sh --output /tmp/mic-release.tar.gz --meta /tmp/mic-release.env
 
       - name: Write dedicated release identity
         env:
@@ -96,10 +107,16 @@ jobs:
             echo "ERROR: wait_minutes must be 0-9999 digits" >&2
             exit 2
           fi
-          if [[ "$WAIT_MINUTES" == "0" ]]; then
-            remote_cmd="release"
-          else
-            remote_cmd="release --wait-minutes ${WAIT_MINUTES}"
+          COMMIT=""
+          SHA256=""
+          source /tmp/mic-release.env
+          if [[ ! "$COMMIT" =~ ^[0-9a-f]{40}$ || ! "$SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: invalid release metadata" >&2
+            exit 2
+          fi
+          remote_cmd="release-tarball ${COMMIT} ${SHA256}"
+          if [[ "$WAIT_MINUTES" != "0" ]]; then
+            remote_cmd+=" --wait-minutes ${WAIT_MINUTES}"
           fi
           ssh -T \
             -o BatchMode=yes \
@@ -109,8 +126,8 @@ jobs:
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=6 \
             -i /tmp/mic-release-key \
-            root@146.190.147.109 "$remote_cmd"
+            root@146.190.147.109 "$remote_cmd" < /tmp/mic-release.tar.gz
 
-      - name: Remove release identity
+      - name: Remove release identity and artifacts
         if: always()
-        run: rm -f /tmp/mic-release-key
+        run: rm -f /tmp/mic-release-key /tmp/mic-release.tar.gz /tmp/mic-release.env

@@ -25,11 +25,12 @@ alwaysApply: true
   excludes a step. Order: commit the requested files; run the
   [deploy/README.md](deploy/README.md) release gate; push the requested
   branch; rebuild and restart the local `--ui` on `127.0.0.1:5960`; if that
-  push updated `origin/master`, redeploy the original through
-  `deploy/agent-redeploy.sh` and verify its remote commit, fresh service
-  start, loopback, and private vhost; then run `deploy/update-vibecoders.sh`
-  as root, which installs that same build into Vibecoders and verifies it;
-  verify local `/healthz`.
+  push updated `origin/master`, CI (or `bash deploy/agent-redeploy.sh` locally)
+  builds a `linux-x64` tarball off-host and streams it to
+  `/usr/local/sbin/multiimageclient-release`, which verifies helper hashes,
+  enforces the idle gate, updates original (AVE), and runs
+  `/usr/local/lib/multiimageclient-update/update-vibecoders.sh` to install that
+  same build into Vibecoders and verify both; verify local `/healthz`.
 - **Commit and push without a separate request (owner, 2026-11-08).** The
   owner wrote: "in general for this, just autocommit and push please." When
   a task in this repository ends with a verified change, run the commit and
@@ -39,14 +40,13 @@ alwaysApply: true
   both-instance rules still apply.
 - If the original release or its verification fails, stop. Do not update
   Vibecoders, and report the release as failed.
-- Exception (2026-10-12): `agent-redeploy.sh` stops before publishing when
-  the root-owned helper or its root-owned idle checker differs from
-  `deploy/update-shared-host.sh` or `deploy/check-unfinished-work.py`. Read
-  those diffs, run `deploy/install-agent-deploy.sh` as root through
-  `tpbeta-root`, then rerun `agent-redeploy.sh`. Never make the helper run a
-  file that the deploy user can edit.
+- Exception (2026-10-12, updated 2026-12-08): `receive-release.sh` refuses
+  before touching `/opt` when any installed root-owned helper disagrees with
+  `deploy-helpers.sha256` in the release tarball. Inspect the changes, run
+  `deploy/install-agent-deploy.sh` as root through `tpbeta-root`, then rerun
+  the release. Never make a root helper run a file an unprivileged user can edit.
 - A release step changes nothing while an instance it would restart has
-  unfinished jobs or goal loops (owner, 2026-10-12). `agent-redeploy.sh`
+  unfinished jobs or goal loops (owner, 2026-10-12). `receive-release.sh`
   checks both instances, because every release restarts both. The step then
   exits with status 75. Rerun it after the work finishes, or pass
   `--wait-minutes N` to wait. Never bypass the check or restart a busy

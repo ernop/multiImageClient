@@ -1,31 +1,39 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Second half of every production release. Run the root-owned installed copy
-# after agent-redeploy.sh has installed and verified the original (AVE) service.
-# It installs that same build from /opt/multiimageclient into the Vibecoders
-# instance and verifies it. Output never includes private paths, credentials,
-# or cookies.
-#
-# From the current development workstation:
-#   ssh tpbeta-root \
-#     '/usr/local/lib/multiimageclient-update/update-vibecoders.sh [--wait-minutes N]'
+# Second half of every production release. Run as root after original (AVE) is
+# installed under /opt/multiimageclient:
+#   /usr/local/lib/multiimageclient-update/update-vibecoders.sh [--commit HASH] [--wait-minutes N]
+# Installs /opt/multiimageclient into Vibecoders and verifies health, GC heap
+# limit, loopback /healthz, and the private login gate without printing secrets.
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
 wait_minutes=0
-if [[ "${1:-}" == "--wait-minutes" && "${2:-}" =~ ^[0-9]+$ ]]; then
-    wait_minutes=$2
-    shift 2
-fi
-(( $# == 0 )) || die "usage: update-vibecoders.sh [--wait-minutes N]"
+commit=""
+while (( $# > 0 )); do
+    case "$1" in
+        --wait-minutes)
+            [[ ${2:-} =~ ^[0-9]+$ ]] || die "--wait-minutes requires digits"
+            wait_minutes=$2
+            shift 2
+            ;;
+        --commit)
+            [[ ${2:-} =~ ^[0-9a-f]{7,40}$ ]] || die "--commit requires a 7-40 hex commit hash"
+            commit=$2
+            shift 2
+            ;;
+        *)
+            die "usage: update-vibecoders.sh [--commit HASH] [--wait-minutes N]"
+            ;;
+    esac
+done
 
 id=vibecoders-ai-generation
 unit=multiimageclient-env-$id
 install=/opt/$unit
 manifest=/etc/$unit/manifest.json
 publish=/opt/multiimageclient
-repo=/home/tparkour/multiImageClient
 checker=/usr/local/lib/multiimageclient-update/check-unfinished-work.py
 env_tool=/usr/local/lib/multiimageclient-update/create-environment.py
 vibecoders=/usr/local/lib/multiimageclient-update/update-vibecoders.sh
@@ -33,19 +41,11 @@ vibecoders=/usr/local/lib/multiimageclient-update/update-vibecoders.sh
 [[ $EUID -eq 0 ]] || die "run as root"
 [[ -f $manifest ]] || die "missing $manifest"
 [[ -f $publish/MultiImageClient.dll ]] || die "missing the original's installed build"
-[[ -f $checker && ! -L $checker ]] || die "missing $checker — rerun install-agent-deploy.sh as root"
-[[ -f $env_tool && ! -L $env_tool ]] || die "missing $env_tool — rerun install-agent-deploy.sh as root"
-[[ -x $vibecoders && ! -L $vibecoders ]] || die "missing $vibecoders — rerun install-agent-deploy.sh as root"
+[[ -f $checker && ! -L $checker ]] || die "missing $checker — run install-agent-deploy.sh as root"
+[[ -f $env_tool && ! -L $env_tool ]] || die "missing $env_tool — run install-agent-deploy.sh as root"
+[[ -x $vibecoders && ! -L $vibecoders ]] || die "missing $vibecoders — run install-agent-deploy.sh as root"
 
-cmp -s "$vibecoders" "$repo/deploy/update-vibecoders.sh" \
-    || die "$vibecoders differs from deploy/update-vibecoders.sh — as root run: bash $repo/deploy/install-agent-deploy.sh, then rerun"
-cmp -s "$checker" "$repo/deploy/check-unfinished-work.py" \
-    || die "$checker differs from deploy/check-unfinished-work.py — as root run: bash $repo/deploy/install-agent-deploy.sh, then rerun"
-cmp -s "$env_tool" "$repo/deploy/create-environment.py" \
-    || die "$env_tool differs from deploy/create-environment.py — as root run: bash $repo/deploy/install-agent-deploy.sh, then rerun"
-
-# A restart kills in-flight work, so this exits 75 without changes while
-# Vibecoders has unfinished jobs or goal loops.
+# Exit 75 without changing anything while Vibecoders has unfinished jobs or goal loops.
 /usr/bin/python3 -I "$checker" --wait-minutes "$wait_minutes" "$unit"
 
 /usr/bin/python3 -I "$env_tool" update --id "$id" --publish "$publish"
@@ -54,7 +54,9 @@ if ! differences=$(diff -rq --exclude=settings.json "$publish" "$install" 2>&1);
     printf '%s\n' "${differences:0:2000}" >&2
     die "the Vibecoders install differs from the original's"
 fi
-printf 'checkout=%s\n' "$(sudo -u tparkour -H git -C "$repo" rev-parse --short HEAD)"
+if [[ -n $commit ]]; then
+    printf 'release=%s\n' "${commit:0:12}"
+fi
 printf 'build=%s, identical in both instances\n' "$(sha256sum "$install/MultiImageClient.dll" | cut -c1-12)"
 printf 'service=%s since %s\n' "$(systemctl is-active "$unit")" \
     "$(systemctl show "$unit" -p ActiveEnterTimestamp --value)"

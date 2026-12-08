@@ -46,11 +46,13 @@ every task that ends with a verified change, without a separate request.
    rebuilds with `dotnet run -c Release`. `tools/restart-local-ui.sh` would
    start a second copy beside the unit.
 5. If the push updated `origin/master`, release both production instances:
-   redeploy the original with the `tpbeta-root` command below and verify
-   it, then update Vibecoders with `deploy/update-vibecoders.sh`. Never
-   release one instance alone. If the original fails, do not update
-   Vibecoders. Skip production when the push did not update
-   `origin/master`. Feature-branch pushes still restart the local site.
+   GitHub Actions (`ci.yml` `release` job) automatically builds the `linux-x64`
+   Release tarball and streams it to `/usr/local/sbin/multiimageclient-release`
+   (`deploy/receive-release.sh`), which checks helper hashes, runs the idle gate,
+   and updates both original (AVE) and Vibecoders together. For a manual
+   workstation release of committed `HEAD`, run `bash deploy/agent-redeploy.sh`.
+   Never release one instance alone. Skip production when the push did not
+   update `origin/master`. Feature-branch pushes still restart the local site.
    Both production steps change nothing while an instance has unfinished
    jobs or goal loops; see [the release idle gate](#release-idle-gate-2026-10-12).
 6. Verify local `http://127.0.0.1:5960/healthz`, then the production
@@ -66,9 +68,13 @@ Restart after workstation .NET upgrades, then verify `/api/config` and `/api/sta
 ## Routine production release
 
 `.github/workflows/ci.yml` runs the verification gate (`tools/release-gate.sh --skip-worktree-release` plus `dotnet build -c Release`) on pushes, pull requests, and `workflow_dispatch`.
-On `master` pushes and `workflow_dispatch`, the `release` job runs after `verify` passes.
-It uses the `production-tpbeta` environment secret `TPBETA_MIC_RELEASE_SSH_KEY` and pinned `deploy/known_hosts` to invoke the forced command `/usr/local/sbin/multiimageclient-release` on `146.190.147.109`.
-That command releases both the original (AVE) and Vibecoders instances from `origin/master`.
+On `master` pushes and `workflow_dispatch`, the `release` job runs after `verify` passes:
+it publishes `linux-x64` (`deploy/package-release.sh`) on the GitHub runner and streams the
+verified tarball over SSH using the `production-tpbeta` environment secret `TPBETA_MIC_RELEASE_SSH_KEY`
+and pinned `deploy/known_hosts` into `/usr/local/sbin/multiimageclient-release` (`deploy/receive-release.sh`)
+on `146.190.147.109`. That receiver validates SHA-256, safe archive paths, and installed helper hashes,
+enforces the idle gate, and updates both the original (AVE) and Vibecoders instances from `origin/master`.
+`tpbeta` carries only the .NET 10 ASP.NET Core runtime in `/home/tparkour/.dotnet` (no SDK, NuGet cache, or checkout).
 Use `workflow_dispatch` with `wait_minutes` to wait for busy instances instead of exiting with status 75.
 
 Run the local release gate before pushing (or run `bash tools/release-gate.sh` to execute all checks plus the clean-worktree Release build in one command):
@@ -95,45 +101,26 @@ wt=$(mktemp -d) && git worktree add -q --detach "$wt" HEAD &&
 Push the intended commit to GitHub only after those checks pass. When releasing manually from the home workstation instead of GitHub Actions, run:
 
 ```bash
-ssh tpbeta-root \
-  'sudo -u tparkour -H bash /home/tparkour/multiImageClient/deploy/agent-redeploy.sh'
+bash deploy/agent-redeploy.sh [--wait-minutes N]
 ```
 
-Do not use plain `ssh tpbeta` here: on this workstation that alias logs in as
-`subcreation`, which does not own this checkout or service. Do not search for
-another checkout or deploy a similarly named service.
+`agent-redeploy.sh` builds a clean detached worktree of committed `HEAD` via
+`deploy/package-release.sh` and streams the tarball to `tpbeta-root`'s
+`/usr/local/sbin/multiimageclient-release`, which verifies SHA-256 and helper
+hashes, updates `/opt/multiimageclient` (`multiimageclient-ui.service`), and
+then runs `/usr/local/lib/multiimageclient-update/update-vibecoders.sh`. It
+does not touch nginx or any neighboring service. Use CI or this script for
+normal releases; do not substitute host-wide rsync, service restarts, or nginx changes.
 
-`tparkour` in the command is only the Unix account that owns this repository's
-server checkout and .NET installation. It does not identify Terrain Parkour as
-the product being deployed. The physical host serves several projects; this
-release remains scoped to MultiImageClient.
+After it returns, check:
 
-`agent-redeploy.sh` fast-forwards `/home/tparkour/multiImageClient`, publishes
-to a staging directory, and invokes the locked-down update helper. The helper
-rsyncs only into `/opt/multiimageclient` and restarts only
-`multiimageclient-ui.service`. It does not edit nginx or any neighboring
-service during a routine release. Use this automation for normal releases;
-do not substitute host-wide rsync, service restarts, or nginx changes.
-The release then continues with the Vibecoders update below.
-
-After it returns, require all of the following:
-
-- the remote checkout commit equals the pushed commit;
-- `multiimageclient-ui.service` is active with a new start timestamp;
-- the loopback HTTP probe succeeds;
-- the private public vhost still answers through its existing secret path.
+- the running build hash / commit printed by `update-vibecoders.sh` matches `HEAD`;
+- both `multiimageclient-ui.service` and `multiimageclient-env-vibecoders-ai-generation.service` are active;
+- loopback `/healthz` probes succeed;
+- both private vhost routes still answer 401 at their login gates.
 
 Never print the secret path, login credentials, cookies, or provider keys in
 deployment output.
-
-`agent-redeploy.sh` runs from the server checkout before it pulls.
-A change to that script therefore takes effect on the next release.
-To use a changed script at once, pull first:
-
-```bash
-ssh tpbeta-root \
-  'sudo -u tparkour -H git -C /home/tparkour/multiImageClient pull --ff-only'
-```
 
 ### Release idle gate (2026-10-12)
 
@@ -168,16 +155,11 @@ The output names units and counts only.
 Add `--wait-minutes N` to either script to poll every 30 seconds for up to N minutes.
 A job submitted in the seconds between the last check and the restart still dies.
 
-Release gently, waiting up to two hours for each step:
+Release gently, waiting up to two hours:
 
 ```bash
-ssh tpbeta-root \
-  'sudo -u tparkour -H bash /home/tparkour/multiImageClient/deploy/agent-redeploy.sh --wait-minutes 120'
-ssh tpbeta-root \
-  '/usr/local/lib/multiimageclient-update/update-vibecoders.sh --wait-minutes 120'
+bash deploy/agent-redeploy.sh --wait-minutes 120
 ```
-
-Run the second command only after the first succeeds and passes the checks above.
 
 ## Updating Vibecoders (every release)
 
@@ -214,20 +196,21 @@ Any further environment updates only when explicitly selected, through the same 
 
 ## Updating .NET on the host (2026-11-04)
 
-Both instances run framework-dependent on the shared .NET in `/home/tparkour/.dotnet`.
+Both instances run framework-dependent on the shared .NET 10 runtime in `/home/tparkour/.dotnet`.
 No other service on the host uses that copy, and apt does not update it.
 Microsoft publishes .NET patches monthly, usually on the second Tuesday, and sometimes between.
-Install the newest .NET 10 beside the current one:
+Install the newest .NET 10 ASP.NET Core runtime (pruning versions older than the newest two) as `tparkour`:
 
 ```bash
-ssh tpbeta-root \
-  'sudo -u tparkour -H bash /home/tparkour/multiImageClient/deploy/update-dotnet.sh'
+ssh tpbeta-root 'sudo -u tparkour -H bash -s -- --runtime-only --prune' < deploy/update-dotnet.sh
 ```
+
+On the workstation (which builds releases and runs tests), run `bash deploy/update-dotnet.sh [--prune]` for the full SDK.
 
 `update-dotnet.sh` runs Microsoft's `dotnet-install.sh --channel 10.0` with `--skip-non-versioned-files`.
 Linux refuses to overwrite a running program, and both services run the `dotnet` launcher.
 The script therefore takes the new launcher from the downloaded archive and replaces the old one by rename.
-Running services keep the old file until the release restarts them.
+Running services keep the old file until the release restarts them, and `--prune` keeps the newest two runtimes so un-restarted processes keep their mapped libraries.
 The script also deletes usage reports that the SDK queued before the opt-out.
 
 Then release both instances as usual.
@@ -246,41 +229,22 @@ The install script keeps older runtimes and SDKs beside the new ones.
 |---|---|---|---|
 | 2026-11-04 | 10.0.10 (installed 2026-08-05) | 10.0.14 | 10.0.403 |
 
-## Passwordless redeploy helper installation
+## Root release helper installation
 
-After the shared site is installed, give the deploy user **one** interactive
-sudo to install locked-down root-owned helpers. Forever after, agents can
-redeploy without a password or TTY:
+Release tarballs are received on `tpbeta` by five root-owned scripts installed by
+`deploy/install-agent-deploy.sh` (`receive-release.sh` → `/usr/local/sbin/multiimageclient-release`,
+`update-shared-host.sh` → `/usr/local/sbin/multiimageclient-update`, and
+`check-unfinished-work.py`, `create-environment.py`, `update-vibecoders.sh` →
+`/usr/local/lib/multiimageclient-update/`). Rerun whenever any of those five files changes:
 
 ```bash
-# One-time helper installation as root:
-ssh tpbeta-root \
-  'bash /home/tparkour/multiImageClient/deploy/install-agent-deploy.sh'
-
-# Routine release after installation:
-ssh tpbeta-root \
-  'sudo -u tparkour -H bash /home/tparkour/multiImageClient/deploy/agent-redeploy.sh'
+tar -C deploy -cf - . | ssh tpbeta-root 'd=$(mktemp -d) && tar -C "$d" -xf - && bash "$d/install-agent-deploy.sh" --src-dir "$d" && rm -rf "$d"'
 ```
 
-That grants `NOPASSWD` only for `/usr/local/sbin/multiimageclient-update`
-(rsync staging → `/opt`, force-restart the unit, plus the read-only
-`busy-check` and `disk-report` modes). The installer copies
-`update-shared-host.sh` there as a root-owned file. Since 2026-11-26, it also
-copies `deploy/check-unfinished-work.py`, `deploy/create-environment.py`, and
-`deploy/update-vibecoders.sh` into `/usr/local/lib/multiimageclient-update/` as
-root-owned files. Root release steps must never execute a file that the deploy
-user can edit; that would give the deploy user unrestricted root.
-`deploy/test_release_helper.py` checks this rule for both original and
-Vibecoders helpers. The installer checks the sudo grant without running the
-helper, so it never deploys a staged build.
-
-`agent-redeploy.sh` stops before publishing when any of those four installed
-copies differs from the repository, and `update-vibecoders.sh` checks its three
-copies before mutating Vibecoders. Rerun the installer as root with the command
-above, then rerun the release. The 2026-10-12 log review found the installed
-helper unchanged since 2026-08-04. It lacked the socket handling and the
-`disk-report` mode, so `multiimageclient-update disk-report` would run a full
-deploy whenever a staged build exists.
+Root release steps must never execute a file that an unprivileged user can edit;
+`deploy/test_release_helper.py` checks this rule for the receiver, original updater,
+and Vibecoders updater, and `receive-release.sh` refuses any release whose
+`deploy-helpers.sha256` manifest disagrees with the five installed root-owned helpers.
 
 ## Setup steps
 
