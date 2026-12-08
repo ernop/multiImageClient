@@ -13,6 +13,9 @@ namespace MultiImageClient.Tests
         public void GoogleContactSheetLabelsKeepCatalogProviderAndExactModel()
         {
             Assert.Equal(
+                "Nano Banana 3 — Google · gemini-nano-banana-3",
+                GeneratorPresentation.UiContactSheetLabel(UiJobRunner.KeyGoogle3, "google3 ui"));
+            Assert.Equal(
                 "Nano Banana 2.1 — Google · gemini-nano-banana-2.1",
                 GeneratorPresentation.UiContactSheetLabel(UiJobRunner.KeyGoogle, "google ui"));
             Assert.Equal(

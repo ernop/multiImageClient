@@ -46,6 +46,7 @@ public sealed class ProviderActionHintsTests
             [UiJobRunner.KeyKrea] = "https://www.krea.ai/app/api/",
             [UiJobRunner.KeyKreaTurbo] = "https://www.krea.ai/app/api/",
             [UiJobRunner.KeyKreaLarge] = "https://www.krea.ai/app/api/",
+            [UiJobRunner.KeyGoogle3] = "https://aistudio.google.com/billing",
             [UiJobRunner.KeyGoogle] = "https://aistudio.google.com/billing",
             [UiJobRunner.KeyGooglePro] = "https://aistudio.google.com/billing",
             [UiJobRunner.KeyDescribeGemini] = "https://aistudio.google.com/billing",

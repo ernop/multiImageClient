@@ -83,7 +83,7 @@ namespace MultiImageClient
                     or ImageGeneratorApiType.GrokImagineEdit
                     => ("XAIGrokApiKey", settings.XAIGrokApiKey),
                 ImageGeneratorApiType.GoogleNanoBanana or ImageGeneratorApiType.GoogleNanoBananaPro
-                    or ImageGeneratorApiType.GoogleImagen4
+                    or ImageGeneratorApiType.GoogleNanoBanana3 or ImageGeneratorApiType.GoogleImagen4
                     => ("GoogleGeminiApiKey", settings.GoogleGeminiApiKey),
                 _ => ((string?)null, (string?)null),
             };

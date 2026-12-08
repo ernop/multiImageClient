@@ -83,7 +83,7 @@ namespace MultiImageClient
                 "bfl-klein9-preview", "bfl-klein9", "bfl-kontext-pro", "bfl-kontext-max",
                 "bfl-1.1-ultra", "bfl-1.1", "bfl-flux-pro", "bfl-dev",
                 "krea", "krea-turbo", "krea-large",
-                "google", "googlepro", "imagen4"
+                "google3", "google", "googlepro", "imagen4"
             };
 
         private class InFlight
@@ -870,6 +870,13 @@ namespace MultiImageClient
                     RequireKey(_settings.KreaApiKey, "KreaApiKey", name);
                     return new GeneratorGroups(_settings, _concurrency, _stats)
                         .BuildByShortName(name);
+
+                case "google3":
+                case "nanobanana3":
+                    RequireKey(_settings.GoogleGeminiApiKey, "GoogleGeminiApiKey", "google3");
+                    return new GoogleGenerator(ImageGeneratorApiType.GoogleNanoBanana3,
+                        _settings.GoogleGeminiApiKey, _concurrency, _stats, "repl",
+                        aspectRatio: "1:1", imageSize: "2K");
 
                 case "google":
                 case "nanobanana":

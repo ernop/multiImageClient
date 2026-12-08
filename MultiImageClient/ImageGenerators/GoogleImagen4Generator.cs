@@ -15,8 +15,8 @@ namespace MultiImageClient
 {
     /// DEPRECATED — Google is shutting down ALL Imagen endpoints (including
     /// imagen-4.0-generate-001 used here) on 2026-06-24..30. This generator
-    /// will stop working then. Migrate to GoogleGenerator with
-    /// GoogleNanoBanana (gemini-nano-banana-2.1) or GoogleNanoBananaPro
+    /// Migrate to GoogleGenerator with GoogleNanoBanana3 (gemini-nano-banana-3),
+    /// GoogleNanoBanana (gemini-nano-banana-2.1), or GoogleNanoBananaPro
     /// (gemini-3-pro-image), which is Google's official replacement path.
     /// Kept for reference until the shutdown actually lands.
     [Obsolete("All Google Imagen endpoints shut down 2026-06-24..30; use GoogleGenerator (Gemini image models) instead.")]
@@ -366,6 +366,15 @@ namespace MultiImageClient
     {
         public GeminiCandidate[] candidates { get; set; }
         public GeminiPromptFeedback promptFeedback { get; set; }
+        public GeminiUsageMetadata usageMetadata { get; set; }
+    }
+
+    public class GeminiUsageMetadata
+    {
+        public int promptTokenCount { get; set; }
+        public int candidatesTokenCount { get; set; }
+        public int thoughtsTokenCount { get; set; }
+        public int totalTokenCount { get; set; }
     }
 
     // Present when the request was refused before generation. blockReason
@@ -391,6 +400,7 @@ namespace MultiImageClient
 
     public class GeminiPart
     {
+        public bool thought { get; set; }
         public string text { get; set; }
         public GeminiInlineData inlineData { get; set; }
     }

@@ -105,6 +105,7 @@ namespace MultiImageClient
                 GrokImagine_Square(),
                 // GrokImaginePro_Square(),
                 // GrokVideo_Wide(),            // VIDEO: mp4 saved to day\Video\, card in the grid
+                // GeminiNanoBanana3(),         // gemini-nano-banana-3 (Nano Banana 3), 1:1 2K
                 // GeminiNanoBanana(),          // gemini-nano-banana-2.1 (Nano Banana 2.1), 1:1 2K
                 // GeminiNanoBananaPro(),       // gemini-3-pro-image (Nano Banana Pro), 1:1 2K
                 // GeminiNanoBananaTallPortrait(), // 9:16 2K — replacement for the old Imagen 2:5 slot
@@ -147,6 +148,7 @@ namespace MultiImageClient
                 new("recraft.v4-1.any.square", "Recraft V4.1 any square", "Recraft", RecraftV41AnyStyle),
                 new("xai.grok-imagine.high.2k.square", "xAI Grok Imagine high 2k square", "xAI", GrokImagine_Square),
                 new("xai.grok-imagine.high.1k.square", "xAI Grok Imagine high 1k square", "xAI", GrokImagine1k_Square),
+                new("google.nano-banana-3.square", "Google Nano Banana 3 square", "Google", GeminiNanoBanana3),
                 new("google.nano-banana-pro.square", "Google Nano Banana Pro square", "Google", GeminiNanoBananaPro),
                 new("local.flux-2-klein-4b.uncensored.comfyui", "Local FLUX.2 Klein 4B custom ComfyUI", "Local", LocalFlux2Klein_Custom),
                 new("local.z-image-turbo.comfyui", "Local Z-Image Turbo custom ComfyUI", "Local", LocalZImageTurbo_Custom),
@@ -191,7 +193,7 @@ namespace MultiImageClient
                 "bfl-klein9-preview", "bfl-klein9", "bfl-kontext-pro", "bfl-kontext-max",
                 "bfl-1.1-ultra", "bfl-1.1", "bfl-flux-pro", "bfl-dev",
                 "krea", "krea-turbo", "krea-large",
-                "google", "googlepro", "local-klein", "local-zimage"
+                "google3", "google", "googlepro", "local-klein", "local-zimage"
             };
 
         public IImageGenerator BuildByShortName(string name)
@@ -230,6 +232,7 @@ namespace MultiImageClient
                 case "krea": case "krea-medium": return Krea2Medium_Square();
                 case "krea-turbo": return Krea2MediumTurbo_Square();
                 case "krea-large": return Krea2Large_Square();
+                case "google3": case "nanobanana3": return GeminiNanoBanana3();
                 case "google": case "nanobanana": return GeminiNanoBanana();
                 case "googlepro": case "nanobananapro": return GeminiNanoBananaPro();
                 case "local-klein": return LocalFlux2Klein_Custom();
@@ -254,7 +257,7 @@ namespace MultiImageClient
                 Krea2Medium_Square(),
                 LocalFlux2Klein_Custom(),
                 LocalZImageTurbo_Custom(),
-                GeminiNanoBananaPro(),
+                GeminiNanoBanana3(),
                 GptImage26Sunburst_Square(),
             };
         }
@@ -784,14 +787,26 @@ namespace MultiImageClient
         //
         // June 2026: ALL dedicated Imagen endpoints shut down 06-24..30.
         // Gemini image models ("Nano Banana") are the replacement family:
+        //   gemini-nano-banana-3    (Nano Banana 3) — latest, native alpha, up to 8K
         //   gemini-nano-banana-2.1  (Nano Banana 2.1) — fast/cheap tier
         //   gemini-3-pro-image      (Nano Banana Pro) — reasoning tier, 4K-capable
-        // Both take an optional aspectRatio ("1:1","2:3","3:2","3:4","4:3",
-        // "4:5","5:4","9:16","16:9","21:9") and imageSize ("1K","2K","4K" —
-        // uppercase K). 2K is the default here. On Pro it costs the same
-        // tokens as 1K; on 2.1 it costs 1.5x.
+        // All take an optional aspectRatio ("1:1","2:3","3:2","3:4","4:3",
+        // "4:5","5:4","9:16","16:9","21:9", plus 1:4/4:1/1:8/8:1 on 2.1/3) and
+        // imageSize ("1K","2K","4K", plus "8K" on 3 — uppercase K). 2K is the
+        // default here. On Pro it costs the same tokens as 1K; on 2.1 and 3
+        // each size step costs more.
         // These need only GoogleGeminiApiKey (AI Studio key) — no Vertex
         // project/service-account setup like the dead Imagen path required.
+
+        private GoogleGenerator GeminiNanoBanana3() =>
+            new GoogleGenerator(ImageGeneratorApiType.GoogleNanoBanana3,
+                _settings.GoogleGeminiApiKey, _concurrency, _stats,
+                aspectRatio: "1:1", imageSize: "2K");
+
+        private GoogleGenerator GeminiNanoBanana3_4K() =>
+            new GoogleGenerator(ImageGeneratorApiType.GoogleNanoBanana3,
+                _settings.GoogleGeminiApiKey, _concurrency, _stats,
+                aspectRatio: "1:1", imageSize: "4K");
 
         private GoogleGenerator GeminiNanoBanana() =>
             new GoogleGenerator(ImageGeneratorApiType.GoogleNanoBanana,

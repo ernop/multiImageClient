@@ -9,7 +9,7 @@
   }
 })(typeof globalThis === "object" ? globalThis : this, function createPersonalConfigurationSchema() {
   const Format = "MultiImageClient personalized configuration";
-  const Version = 12;
+  const Version = 13;
   // Owner decision 2026-10-10: version 4 adds Ideogram 4.5 once to each saved
   // default list. The version records that the addition happened, so a later
   // removal stays removed. See docs/ideogram-45-support.md.
@@ -26,6 +26,15 @@
     Object.freeze({
       removeKeys: Object.freeze(["ideogram", "ideogram-v45"]),
       addKeys: Object.freeze(["ideogram-v46"]),
+    }),
+  ]);
+  // 2026-12-08: version 13 upgrades saved Google Nano Banana 2.1 (google)
+  // defaults once to Nano Banana 3 (google3), skipping explicitly hidden keys
+  // so later removals stick. See docs/nano-banana-3-support.md.
+  const Version13UpgradeGroups = Object.freeze([
+    Object.freeze({
+      removeKeys: Object.freeze(["google"]),
+      addKeys: Object.freeze(["google3"]),
     }),
   ]);
   // Version 5 (2026-11-03) adds the split dialog's instruction and style
@@ -158,6 +167,7 @@
     if (parsed.version === 9) parsed = migrateVersion9(parsed);
     if (parsed.version === 10) parsed = migrateVersion10(parsed);
     if (parsed.version === 11) parsed = migrateVersion11(parsed);
+    if (parsed.version === 12) parsed = migrateVersion12(parsed);
     if (parsed.version !== Version) {
       throw new Error(
         `stored personal configuration version ${String(parsed.version)} is unsupported; expected ${Version}`);
@@ -271,7 +281,7 @@
     };
   }
 
-  function upgradeVersion10DefaultKeys(preferences) {
+  function upgradeDefaultSelectedKeys(preferences, groups) {
     if (!preferences || typeof preferences !== "object" || Array.isArray(preferences) ||
         !Array.isArray(preferences.defaultSelectedKeys) ||
         !Array.isArray(preferences.hiddenGeneratorKeys)) {
@@ -280,12 +290,12 @@
     const hidden = new Set(preferences.hiddenGeneratorKeys);
     const result = [];
     const emitted = new Set();
-    const groupEmitted = Version10UpgradeGroups.map(() => false);
+    const groupEmitted = groups.map(() => false);
 
     function emitGroup(index) {
       if (groupEmitted[index]) return;
       groupEmitted[index] = true;
-      for (const addKey of Version10UpgradeGroups[index].addKeys) {
+      for (const addKey of groups[index].addKeys) {
         if (!hidden.has(addKey) && !emitted.has(addKey)) {
           emitted.add(addKey);
           result.push(addKey);
@@ -295,8 +305,8 @@
 
     for (const key of preferences.defaultSelectedKeys) {
       let matchedGroup = -1;
-      for (let i = 0; i < Version10UpgradeGroups.length; i++) {
-        if (Version10UpgradeGroups[i].removeKeys.includes(key)) {
+      for (let i = 0; i < groups.length; i++) {
+        if (groups[i].removeKeys.includes(key)) {
           matchedGroup = i;
           break;
         }
@@ -310,7 +320,7 @@
         result.push(key);
       }
     }
-    for (let i = 0; i < Version10UpgradeGroups.length; i++) {
+    for (let i = 0; i < groups.length; i++) {
       emitGroup(i);
     }
     if (result.length === preferences.defaultSelectedKeys.length &&
@@ -318,6 +328,14 @@
       return preferences;
     }
     return { ...preferences, defaultSelectedKeys: result };
+  }
+
+  function upgradeVersion10DefaultKeys(preferences) {
+    return upgradeDefaultSelectedKeys(preferences, Version10UpgradeGroups);
+  }
+
+  function upgradeVersion13DefaultKeys(preferences) {
+    return upgradeDefaultSelectedKeys(preferences, Version13UpgradeGroups);
   }
 
   function migrateVersion9(raw) {
@@ -369,6 +387,20 @@
         describeVisualizers: ["gpt26-flare"],
         describeUseLayoutMap: false,
       },
+    };
+  }
+
+  function migrateVersion12(raw) {
+    if (raw?.format !== Format || raw?.version !== 12) {
+      throw new Error("invalid version 12 configuration");
+    }
+    if (!Object.hasOwn(raw, "generatorPreferences")) {
+      return { ...raw, version: 13 };
+    }
+    return {
+      ...raw,
+      version: 13,
+      generatorPreferences: upgradeVersion13DefaultKeys(raw.generatorPreferences),
     };
   }
 
@@ -498,8 +530,10 @@
     migrateVersion9,
     migrateVersion10,
     migrateVersion11,
+    migrateVersion12,
     addVersion4DefaultKey,
     upgradeVersion10DefaultKeys,
+    upgradeVersion13DefaultKeys,
     browserFields,
     saveGeneratorPreferences,
     readDarkMode,

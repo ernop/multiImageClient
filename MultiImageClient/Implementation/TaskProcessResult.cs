@@ -38,6 +38,7 @@ namespace MultiImageClient
         private readonly Dictionary<int, Dictionary<SaveType, string>> _savedImagePaths =
             new Dictionary<int, Dictionary<SaveType, string>>();
         private readonly Dictionary<int, string> _savedRawImagePaths = new Dictionary<int, string>();
+        private readonly Dictionary<int, string> _imageContentTypes = new Dictionary<int, string>();
         private Dictionary<int, byte[]> _ImageBytes { get; set; } = new Dictionary<int, byte[]>();
         public IEnumerable<byte[]> GetAllImages
         {
@@ -90,10 +91,24 @@ namespace MultiImageClient
         public IReadOnlyDictionary<int, Dictionary<SaveType, string>> GetSavedImagePaths()
             => _savedImagePaths;
 
+        public void SetImageContentType(int n, string contentType)
+        {
+            if (!string.IsNullOrWhiteSpace(contentType))
+            {
+                _imageContentTypes[n] = contentType;
+            }
+        }
+
+        public string GetImageContentType(int n)
+            => _imageContentTypes.TryGetValue(n, out var contentType) && !string.IsNullOrWhiteSpace(contentType)
+                ? contentType
+                : (string.IsNullOrWhiteSpace(ContentType) ? "image/png" : ContentType);
+
         public void ReleaseImageData()
         {
             _ImageBytes.Clear();
             _ImageBytes.TrimExcess();
+            _imageContentTypes.Clear();
             Base64ImageDatas = Array.Empty<CreatedBase64Image>();
         }
 

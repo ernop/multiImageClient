@@ -116,6 +116,11 @@ namespace MultiImageClient
                 {
                     Logger.Log($"UI defaults: upgraded {sotaAccountLists} saved account default lists to GPT Image 2.6 and Ideogram 4.6.");
                 }
+                var nb3AccountLists = UpgradeNanoBanana3AccountDefaultsOnce(community);
+                if (nb3AccountLists > 0)
+                {
+                    Logger.Log($"UI defaults: upgraded {nb3AccountLists} saved account default lists to Nano Banana 3.");
+                }
                 vibecoders = new UiDiscordVibecodersStore(settings);
                 if (auth != null)
                 {
@@ -238,6 +243,11 @@ namespace MultiImageClient
                 if (sotaEnvironmentLists > 0)
                 {
                     Logger.Log($"UI defaults: upgraded {sotaEnvironmentLists} environment default lists to GPT Image 2.6 and Ideogram 4.6.");
+                }
+                var nb3EnvironmentLists = UpgradeNanoBanana3EnvironmentDefaultsOnce(settings, community, environments, auth?.LoginLinks);
+                if (nb3EnvironmentLists > 0)
+                {
+                    Logger.Log($"UI defaults: upgraded {nb3EnvironmentLists} environment default lists to Nano Banana 3.");
                 }
             }
             catch (Exception ex)

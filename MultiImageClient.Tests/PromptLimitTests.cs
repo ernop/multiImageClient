@@ -44,6 +44,7 @@ public class PromptLimitTests
         UiJobRunner.KeyKreaTurbo,
         UiJobRunner.KeyKreaLarge,
         // Google's token limits exceed every prompt the composer accepts.
+        UiJobRunner.KeyGoogle3,
         UiJobRunner.KeyGoogle,
         UiJobRunner.KeyGooglePro,
         // Local text encoders truncate internally; meta-web is disabled in the UI.
@@ -169,6 +170,7 @@ public class PromptLimitTests
     [InlineData(UiJobRunner.KeyIdeogram, false)]
     [InlineData(UiJobRunner.KeyIdeogramV3, true)]
     [InlineData(UiJobRunner.KeyBfl, false)]
+    [InlineData(UiJobRunner.KeyGoogle3, false)]
     [InlineData(UiJobRunner.KeyGoogle, false)]
     [InlineData(UiJobRunner.KeyDescribeOpenAi, true)]
     public void TargetsWithoutAPublishedLimitAreNotChecked(string key, bool imageSent)

@@ -147,6 +147,11 @@ namespace MultiImageClient
         // Recraft V4.1 Flash V2 (released 2026-11): fast low-cost 1K text-to-image.
         RecraftV41FlashV2 = 60,
 
+        // Google Gemini Nano Banana 3 (GA 2026-12-08): gemini-nano-banana-3,
+        // 1K/2K/4K/8K, native alpha transparency, up to 14 reference images,
+        // and configurable thinking levels (MINIMAL/MEDIUM/HIGH).
+        GoogleNanoBanana3 = 61,
+
         WorkflowMock = 1000,
     }
 }

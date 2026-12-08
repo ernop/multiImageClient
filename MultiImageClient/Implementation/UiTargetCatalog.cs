@@ -696,18 +696,34 @@ namespace MultiImageClient
             // Google Nano Banana
             new()
             {
+                Key = UiJobRunner.KeyGoogle3,
+                DisplayName = "Nano Banana 3",
+                ContactSheetProvider = "Google · gemini-nano-banana-3",
+                Kind = UiTargetKind.Image,
+                SchedulerLane = UiTargetScheduler.LaneGoogle,
+                ProviderAccountKey = AccountGoogle,
+                Detail = "Google gemini-nano-banana-3. Detail maps to 1K/2K/4K (8K in CLI); quality maps to thinking (MINIMAL/MEDIUM/HIGH); native alpha PNG when transparent; up to 14 reference images.",
+                ImageCapable = true,
+                ImageAspectOverride = true,
+                SketchCapable = true,
+                DefaultSelected = true,
+                MaxInputImages = GoogleGenerator.MaxInputImages,
+                InputImageRole = "reference/edit image(s)",
+            },
+            new()
+            {
                 Key = UiJobRunner.KeyGoogle,
                 DisplayName = "Nano Banana 2.1",
                 ContactSheetProvider = "Google · gemini-nano-banana-2.1",
                 Kind = UiTargetKind.Image,
                 SchedulerLane = UiTargetScheduler.LaneGoogle,
                 ProviderAccountKey = AccountGoogle,
-                Detail = "Google gemini-nano-banana-2.1. Detail maps to 1K/2K/4K; auto matches nearest Gemini AR on edits; no n.",
+                Detail = "Google gemini-nano-banana-2.1. Detail maps to 1K/2K/4K; auto matches nearest Gemini AR on edits; up to 14 reference images; no n.",
                 ImageCapable = true,
                 ImageAspectOverride = true,
                 SketchCapable = true,
-                DefaultSelected = true,
-                InputImageRole = "style/reference image",
+                MaxInputImages = GoogleGenerator.MaxInputImages,
+                InputImageRole = "reference/edit image(s)",
             },
             new()
             {
@@ -717,10 +733,11 @@ namespace MultiImageClient
                 Kind = UiTargetKind.Image,
                 SchedulerLane = UiTargetScheduler.LaneGoogle,
                 ProviderAccountKey = AccountGoogle,
-                Detail = "Google gemini-3-pro-image. Detail maps to 1K/2K/4K; auto matches nearest Gemini AR on edits; no n.",
+                Detail = "Google gemini-3-pro-image. Detail maps to 1K/2K/4K; auto matches nearest Gemini AR on edits; up to 14 reference images; no n.",
                 ImageCapable = true,
                 ImageAspectOverride = true,
-                InputImageRole = "style/reference image",
+                MaxInputImages = GoogleGenerator.MaxInputImages,
+                InputImageRole = "reference/edit image(s)",
             },
 
             // Legacy OpenAI gpt-image-1 / mini
@@ -928,7 +945,7 @@ namespace MultiImageClient
                 "only-sota",
                 "only SOTA",
                 [
-                    UiJobRunner.KeyGoogle,
+                    UiJobRunner.KeyGoogle3,
                     UiJobRunner.KeyGpt26Sunburst,
                     UiJobRunner.KeyGpt26Flare,
                     UiJobRunner.KeyGrokWeb,
@@ -941,6 +958,7 @@ namespace MultiImageClient
                 "Thinking ones",
                 [
                     UiJobRunner.KeyGpt2,
+                    UiJobRunner.KeyGoogle3,
                     UiJobRunner.KeyGooglePro,
                     UiJobRunner.KeyGrokWeb,
                     UiJobRunner.KeyGrokApiPro,
@@ -963,6 +981,7 @@ namespace MultiImageClient
                 [
                     UiJobRunner.KeyGpt26Sunburst,
                     UiJobRunner.KeyGpt26Flare,
+                    UiJobRunner.KeyGoogle3,
                     UiJobRunner.KeyGooglePro,
                     UiJobRunner.KeyGoogle,
                     UiJobRunner.KeyGpt2,

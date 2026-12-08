@@ -55,6 +55,24 @@ namespace MultiImageClient
             ("21:9", 21, 9),
         };
 
+        private static readonly (string Name, int Width, int Height)[] GoogleExtendedAspects =
+        {
+            ("1:1", 1, 1),
+            ("1:4", 1, 4),
+            ("4:1", 4, 1),
+            ("1:8", 1, 8),
+            ("8:1", 8, 1),
+            ("2:3", 2, 3),
+            ("3:2", 3, 2),
+            ("3:4", 3, 4),
+            ("4:3", 4, 3),
+            ("4:5", 4, 5),
+            ("5:4", 5, 4),
+            ("9:16", 9, 16),
+            ("16:9", 16, 9),
+            ("21:9", 21, 9),
+        };
+
         private static readonly (string Name, int Width, int Height)[] KreaAspects =
         {
             ("1:1", 1, 1),
@@ -107,8 +125,8 @@ namespace MultiImageClient
         public static string GrokAspectForInput(int width, int height)
             => NearestAspect(width, height, GrokAspects);
 
-        public static string GoogleAspectForInput(int width, int height)
-            => NearestAspect(width, height, GoogleAspects);
+        public static string GoogleAspectForInput(int width, int height, bool includeExtremeRatios = false)
+            => NearestAspect(width, height, includeExtremeRatios ? GoogleExtendedAspects : GoogleAspects);
 
         public static string KreaAspectForInput(int width, int height)
             => NearestAspect(width, height, KreaAspects);
@@ -414,13 +432,18 @@ namespace MultiImageClient
 
         /// Gemini imageConfig.aspectRatio. With no input image, auto omits the
         /// field so the model decides. With input dimensions, auto maps to the
-        /// closest ratio in Gemini's supported set.
-        public static string GoogleAspect(string shape, int inputWidth = 0, int inputHeight = 0)
+        /// closest ratio in Gemini's supported set (Nano Banana 3 adds 1:4,
+        /// 4:1, 1:8, and 8:1).
+        public static string GoogleAspect(
+            string shape,
+            int inputWidth = 0,
+            int inputHeight = 0,
+            bool includeExtremeRatios = false)
         {
             var normalizedShape = Norm(shape, Shapes);
             if (normalizedShape == "auto" && (inputWidth != 0 || inputHeight != 0))
             {
-                return GoogleAspectForInput(inputWidth, inputHeight);
+                return GoogleAspectForInput(inputWidth, inputHeight, includeExtremeRatios);
             }
             return normalizedShape switch
             {
@@ -430,6 +453,18 @@ namespace MultiImageClient
                 "wide" => "16:9",
                 "tall" => "9:16",
                 _ => "",
+            };
+        }
+
+        /// Gemini thinkingConfig.thinkingLevel mapped from composer quality.
+        /// Nano Banana 3 supports MINIMAL, MEDIUM (default), and HIGH.
+        public static string GoogleThinkingLevel(string quality)
+        {
+            return (quality ?? "").Trim().ToLowerInvariant() switch
+            {
+                "low" => "MINIMAL",
+                "xhigh" or "max" => "HIGH",
+                _ => "MEDIUM",
             };
         }
 

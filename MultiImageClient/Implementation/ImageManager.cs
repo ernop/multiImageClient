@@ -149,10 +149,14 @@ namespace MultiImageClient
                                 Console.WriteLine("s");
                             }
                         }
+                        var itemContentType = !string.IsNullOrWhiteSpace(qq.contentType)
+                            ? qq.contentType
+                            : result.ContentType;
+                        result.SetImageContentType(ii, itemContentType);
                         var downloadResults = await DoSaveAsync(
                             ii,
                             pd,
-                            result.ContentType,
+                            itemContentType,
                             imageBytes,
                             generator,
                             _settings,

@@ -91,6 +91,7 @@ namespace MultiImageClient
             ImageGeneratorApiType.RecraftV41FlashV2 => "Recraft V4.1 Flash V2",
             ImageGeneratorApiType.RecraftV41Pro => "Recraft V4.1 Pro",
             ImageGeneratorApiType.GoogleNanoBananaPro => "Nano Banana Pro",
+            ImageGeneratorApiType.GoogleNanoBanana3 => "Nano Banana 3",
             ImageGeneratorApiType.BFLFlux2ProPreview => "FLUX.2 Pro Preview",
             ImageGeneratorApiType.LocalFlux2Klein => "local FLUX.2 Klein",
             ImageGeneratorApiType.GrokImagineEdit => "Grok Imagine Edit",
@@ -125,6 +126,7 @@ namespace MultiImageClient
                 or ImageGeneratorApiType.Dalle3 => "OpenAI",
             ImageGeneratorApiType.GoogleNanoBanana => "Google · gemini-nano-banana-2.1",
             ImageGeneratorApiType.GoogleNanoBananaPro => "Google · gemini-3-pro-image",
+            ImageGeneratorApiType.GoogleNanoBanana3 => "Google · gemini-nano-banana-3",
             ImageGeneratorApiType.GoogleImagen4 => "Google",
             ImageGeneratorApiType.GrokImagine or ImageGeneratorApiType.GrokImaginePro
                 or ImageGeneratorApiType.GrokImagineVideo or ImageGeneratorApiType.GrokImagineEdit

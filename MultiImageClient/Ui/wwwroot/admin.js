@@ -150,7 +150,7 @@ async function load() {
 $("create").addEventListener("submit", event => { event.preventDefault(); run(async () => {
   const form = new FormData(event.target); const slug = form.get("slug").trim();
   await api("api/control/environment?create=true", { id: slug, slug, name: form.get("name").trim(), original: false,
-    goalLoops: true, video: true, promptRewrite: true, vibecodersSharing: false, nightFilter: true, members: [], defaultGenerators: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46", "google"] }, true);
+    goalLoops: true, video: true, promptRewrite: true, vibecodersSharing: false, nightFilter: true, members: [], defaultGenerators: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46", "google3"] }, true);
   event.target.reset(); await load(); $("status").textContent = "Environment requested. Refresh to check its status.";
 }); });
 $("person").addEventListener("submit", event => { event.preventDefault(); run(async () => {

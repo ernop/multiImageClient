@@ -2199,78 +2199,79 @@ function migratePersonalConfiguration(raw, targetVersion) {
     migrateVersion9,
     migrateVersion10,
     migrateVersion11,
+    migrateVersion12,
   } = PersonalConfigurationSchema;
-  if (raw?.version === 11 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion11(raw);
-  }
-  if (raw?.version === 10 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion11(migrateVersion10(raw));
-  }
-  if (raw?.version === 9 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion11(migrateVersion10(migrateVersion9(raw)));
-  }
-  if (raw?.version === 8 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(raw))));
-  }
-  if (raw?.version === 7 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(raw)))));
-  }
-  if (raw?.version === 6 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(raw))))));
-  }
-  if (raw?.version === 5 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(raw)))))));
-  }
-  if (raw?.version === 4 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(raw))))))));
-  }
-  if (raw?.version === 3 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(raw)))))))));
-  }
-  if (raw?.version === 2 && targetVersion === ConfigTransferVersion) {
-    return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3(migrateVersion2(raw))))))))));
-  }
-  if (raw?.version !== 1 || targetVersion !== ConfigTransferVersion) {
+  const stepMigrators = new Map([
+    [2, migrateVersion2],
+    [3, migrateVersion3],
+    [4, migrateVersion4],
+    [5, migrateVersion5],
+    [6, migrateVersion6],
+    [7, migrateVersion7],
+    [8, migrateVersion8],
+    [9, migrateVersion9],
+    [10, migrateVersion10],
+    [11, migrateVersion11],
+    [12, migrateVersion12],
+  ]);
+  if (targetVersion !== ConfigTransferVersion) {
     throw new Error(
       `unsupported configuration version ${String(raw?.version)}; expected ${ConfigTransferVersion}`);
   }
-  requireConfigObject(raw, "configuration version 1", [
-    "format", "version", "creatingAs", "peopleFilters", "generatorPreferences", "uiSettings",
-    "gptImage2Guidance", "promptTools", "spelling", "inspirationLibrary", "viewer",
-    "videoAudio", "costSummaryCollapsed",
-  ]);
-  if (raw.format !== ConfigTransferFormat) {
-    throw new Error(`format must be exactly "${ConfigTransferFormat}"`);
-  }
-  const preferencesHadEndpointConfigurations =
-    raw.generatorPreferences &&
-    typeof raw.generatorPreferences === "object" &&
-    Object.hasOwn(raw.generatorPreferences, "endpointConfigurations");
-  const preferences = normalizeGeneratorPreferences(raw.generatorPreferences);
-  const guidance = requireConfigObject(
-    raw.gptImage2Guidance,
-    "gptImage2Guidance",
-    ["enabled", "text"]);
-  const enabled = requireConfigBoolean(guidance.enabled, "gptImage2Guidance.enabled");
-  const text = requireConfigString(guidance.text, "gptImage2Guidance.text", 20_000, false);
-  const legacyExtraText = enabled ? text : "";
-  if (preferencesHadEndpointConfigurations) {
-    if (effectiveEndpointField("gpt2", "extraText", preferences) !== legacyExtraText) {
-      throw new Error(
-        "gptImage2Guidance conflicts with generatorPreferences.endpointConfigurations for gpt-image-2");
+  let current;
+  if (raw?.version === 1) {
+    requireConfigObject(raw, "configuration version 1", [
+      "format", "version", "creatingAs", "peopleFilters", "generatorPreferences", "uiSettings",
+      "gptImage2Guidance", "promptTools", "spelling", "inspirationLibrary", "viewer",
+      "videoAudio", "costSummaryCollapsed",
+    ]);
+    if (raw.format !== ConfigTransferFormat) {
+      throw new Error(`format must be exactly "${ConfigTransferFormat}"`);
     }
+    const preferencesHadEndpointConfigurations =
+      raw.generatorPreferences &&
+      typeof raw.generatorPreferences === "object" &&
+      Object.hasOwn(raw.generatorPreferences, "endpointConfigurations");
+    const preferences = normalizeGeneratorPreferences(raw.generatorPreferences);
+    const guidance = requireConfigObject(
+      raw.gptImage2Guidance,
+      "gptImage2Guidance",
+      ["enabled", "text"]);
+    const enabled = requireConfigBoolean(guidance.enabled, "gptImage2Guidance.enabled");
+    const text = requireConfigString(guidance.text, "gptImage2Guidance.text", 20_000, false);
+    const legacyExtraText = enabled ? text : "";
+    if (preferencesHadEndpointConfigurations) {
+      if (effectiveEndpointField("gpt2", "extraText", preferences) !== legacyExtraText) {
+        throw new Error(
+          "gptImage2Guidance conflicts with generatorPreferences.endpointConfigurations for gpt-image-2");
+      }
+    } else {
+      setEndpointFieldOverride(preferences, "gpt2", "extraText", legacyExtraText);
+    }
+    const portable = { ...raw };
+    delete portable.gptImage2Guidance;
+    delete portable.version;
+    current = {
+      ...portable,
+      version: 3,
+      generatorPreferences: preferences,
+      promptTools: { ...raw.promptTools, globalAppendText: "" },
+    };
+  } else if (Number.isInteger(raw?.version) && stepMigrators.has(raw.version)) {
+    current = raw;
   } else {
-    setEndpointFieldOverride(preferences, "gpt2", "extraText", legacyExtraText);
+    throw new Error(
+      `unsupported configuration version ${String(raw?.version)}; expected ${ConfigTransferVersion}`);
   }
-  const portable = { ...raw };
-  delete portable.gptImage2Guidance;
-  delete portable.version;
-  return migrateVersion11(migrateVersion10(migrateVersion9(migrateVersion8(migrateVersion7(migrateVersion6(migrateVersion5(migrateVersion4(migrateVersion3({
-    ...portable,
-    version: 3,
-    generatorPreferences: preferences,
-    promptTools: { ...raw.promptTools, globalAppendText: "" },
-  })))))))));
+  while (current.version < targetVersion) {
+    const migrateStep = stepMigrators.get(current.version);
+    if (!migrateStep) {
+      throw new Error(
+        `unsupported configuration version ${String(current?.version)}; expected ${ConfigTransferVersion}`);
+    }
+    current = migrateStep(current);
+  }
+  return current;
 }
 
 function normalizeImportedPersonalConfiguration(raw) {

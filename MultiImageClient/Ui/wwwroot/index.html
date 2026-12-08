@@ -7,7 +7,7 @@
      the Referer header of outbound links (error-hint links, new tabs). -->
 <meta name="referrer" content="no-referrer">
 <script src="environment.js"></script>
-<script src="personal-config.js?v=20261201-describe-layout"></script>
+<script src="personal-config.js?v=20261208-nb3-v13"></script>
 <script src="theme.js?v=20261128-dark-mode"></script>
 <title>MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -235,7 +235,7 @@
   <section id="composer">
     <div id="compose-top">
       <div id="compose-left">
-        <div id="paste-zone" tabindex="0" title="Paste (Ctrl+V), drop, or browse. Up to 5 images; GPT Image 2/2.5/2.6, Ideogram 4.5/4.6, Grok 2.0, and FLUX 2/3 accept multiple inputs in order; other image targets use only the first.">
+        <div id="paste-zone" tabindex="0" title="Paste (Ctrl+V), drop, or browse. Up to 5 images; GPT Image 2/2.5/2.6, Ideogram 4.5/4.6, Grok 2.0, FLUX 2/3, and Google Nano Banana accept multiple inputs in order; other image targets use only the first.">
           <div id="paste-hint">
             <span class="paste-hint-pointer"><strong>Ctrl+V</strong> to paste an image<br>
             or drop / click to browse</span>
@@ -243,7 +243,7 @@
           </div>
           <div id="input-thumbs" hidden></div>
           <p id="multi-input-hint" hidden>
-            GPT Image (2/2.5/2.6), Ideogram (4.5/4.6), Grok 2.0, and FLUX (2/3) receive all images in order; other image targets receive only the first.
+            GPT Image (2/2.5/2.6), Ideogram (4.5/4.6), Grok 2.0, FLUX (2/3), and Google Nano Banana receive all images in order; other image targets receive only the first.
           </p>
           <div id="paste-zone-actions" hidden>
             <button id="paste-save-character" type="button"
@@ -588,10 +588,10 @@
             </div>
             <ul>
               <li><strong>output AR</strong> — without an input image, <em>auto</em> lets the model pick (grok-web defaults to 1:1). With an input image, <em>auto</em> becomes <em>match input image</em> across image-capable targets. Explicit choices override matching where supported; Recraft image-to-image, Ideogram 4.5/4.6 Precise Edit, and grok-web chat keep source size and disable for image jobs with an explicit AR.</li>
-              <li><strong>detail</strong> — resolution tier where supported: GPT Image 2/2.5/2.6 (~1K/2K/4K-class), FLUX 3 / Klein (1K/2K/4K text; edits cap at 2K), Google (1K/2K/4K), Ideogram 4.6 (2K for standard/high; native 4K for max), grok-api (1K/2K), FLUX 2 (~1/~4 MP). Ideogram 4.5/4.0 use 2K; Recraft and GPT Image 1 Mini are ~1K.</li>
-              <li><strong>quality &amp; moderation</strong> — quality applies to GPT Image (2.5/2.6 support all 5 tiers; 2/1-mini cap at high), grok-api 2.0 (low/medium), and Ideogram 4.5/4.6 (low/medium/high). Moderation applies to OpenAI image models only.</li>
+              <li><strong>detail</strong> — resolution tier where supported: GPT Image 2/2.5/2.6 (~1K/2K/4K-class), FLUX 3 / Klein (1K/2K/4K text; edits cap at 2K), Google Nano Banana (1K/2K/4K; 8K in CLI for 3), Ideogram 4.6 (2K for standard/high; native 4K for max), grok-api (1K/2K), FLUX 2 (~1/~4 MP). Ideogram 4.5/4.0 use 2K; Recraft and GPT Image 1 Mini are ~1K.</li>
+              <li><strong>quality &amp; moderation</strong> — quality applies to GPT Image (2.5/2.6 support all 5 tiers; 2/1-mini cap at high), Nano Banana 3 thinking depth (low = minimal, medium/high = medium, xhigh/max = high), grok-api 2.0 (low/medium), and Ideogram 4.5/4.6 (low/medium/high). Moderation applies to OpenAI image models only.</li>
               <li><strong>n</strong> — OpenAI and grok-api up to 10; Ideogram up to 8 (4.0 sends separate calls); Recraft up to 6. BFL and Google return 1; grok-web returns 1 per call (sends separate calls up to 10).</li>
-              <li><strong>input images</strong> — GPT Image 2/2.5/2.6, Ideogram 4.5/4.6 Precise Edit, grok-api 2.0, and FLUX 2/3 accept multiple ordered inputs (up to 5 uploaded here). Ideogram 4.0 uses Remix; Recraft raster/vector uses image-to-image (Recraft V4.1 Flash V2 is text-only); Google and Ideogram 3.0 use the first image as a reference; grok-web edits via app-chat. Text-only targets (slashed icon) still run from the prompt alone.</li>
+              <li><strong>input images</strong> — GPT Image 2/2.5/2.6, Ideogram 4.5/4.6 Precise Edit, grok-api 2.0, FLUX 2/3, and Google Nano Banana (2.1/Pro/3) accept multiple ordered inputs (up to 5 uploaded here). Ideogram 4.0 uses Remix; Recraft raster/vector uses image-to-image (Recraft V4.1 Flash V2 is text-only); Ideogram 3.0 uses the first image as a reference; grok-web edits via app-chat. Text-only targets (slashed icon) still run from the prompt alone.</li>
             </ul>
           </div>
         </span>

@@ -18,6 +18,8 @@ namespace MultiImageClient
             PooledConnectionLifetime = TimeSpan.FromMinutes(10),
         };
 
+        public const int MaxInputImages = 14;
+
         private SemaphoreSlim _googleSemaphore;
         private HttpClient _httpClient;
         private string _apiKey;
@@ -26,7 +28,9 @@ namespace MultiImageClient
         private ImageGeneratorApiType _apiType;
         private string _aspectRatio;
         private string _imageSize;
-        private string _inputImagePath;
+        private IReadOnlyList<string> _inputImagePaths;
+        private string _thinkingLevel;
+        private string _background;
 
         public ImageGeneratorApiType ApiType => _apiType;
 
@@ -38,44 +42,138 @@ namespace MultiImageClient
         ///                          the deprecated gemini-3.1-flash-image)
         ///   GoogleNanoBananaPro -> gemini-3-pro-image ("Nano Banana Pro",
         ///                          reasoning/"thinking" tier, hi-fi text, up to 4K)
+        ///   GoogleNanoBanana3   -> gemini-nano-banana-3 ("Nano Banana 3",
+        ///                          GA 2026-12-08, native alpha, up to 8K,
+        ///                          configurable thinking MINIMAL/MEDIUM/HIGH)
         public static string ModelFor(ImageGeneratorApiType apiType) => apiType switch
         {
+            ImageGeneratorApiType.GoogleNanoBanana3 => "gemini-nano-banana-3",
             ImageGeneratorApiType.GoogleNanoBananaPro => "gemini-3-pro-image",
-            _ => "gemini-nano-banana-2.1",
+            ImageGeneratorApiType.GoogleNanoBanana => "gemini-nano-banana-2.1",
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(apiType),
+                apiType,
+                "Unsupported Google Gemini image generator type."),
         };
 
         /// aspectRatio: "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4",
-        ///   "9:16", "16:9", "21:9" — or null to let the model decide (1:1 default).
-        /// imageSize: "1K", "2K", "4K" (K must be uppercase) — or null for the
-        ///   API default (1K). Nano Banana 2.1 has no 512 size. Pro bills 2K
-        ///   like 1K; on 2.1 each size step costs more.
-        /// inputImagePath: when set, the image is sent as a visual reference/guide
-        ///   part alongside the prompt (Gemini is natively multimodal), and the
-        ///   instruction is reworded so the model treats it as guidance, not a
-        ///   literal edit target.
+        ///   "9:16", "16:9", "21:9" (plus "1:4", "4:1", "1:8", "8:1" on
+        ///   2.1/3) — or null to let the model decide (1:1 default).
+        /// imageSize: "1K", "2K", "4K" (plus "8K" on GoogleNanoBanana3; K must
+        ///   be uppercase) — or null for the API default (1K). Pro bills 2K
+        ///   like 1K; on 2.1 and 3 each size step costs more.
+        /// inputImagePath / inputImagePaths: up to 14 visual reference/guide
+        ///   images sent in order alongside the prompt (Gemini is natively
+        ///   multimodal).
+        /// thinkingLevel: "MINIMAL", "MEDIUM", or "HIGH" (2.1/3 only; null omits).
+        /// background: "AUTO", "TRANSPARENT", or "OPAQUE" (GoogleNanoBanana3
+        ///   only; null omits and lets the model choose per prompt/input alpha).
         public GoogleGenerator(ImageGeneratorApiType apiType, string apiKey, int maxConcurrency,
             MultiClientRunStats stats, string name = "",
-            string aspectRatio = null, string imageSize = null, string inputImagePath = null)
+            string aspectRatio = null, string imageSize = null, string inputImagePath = null,
+            IReadOnlyList<string> inputImagePaths = null, string thinkingLevel = null,
+            string background = null)
         {
-            if (apiType != ImageGeneratorApiType.GoogleNanoBanana && apiType != ImageGeneratorApiType.GoogleNanoBananaPro)
+            if (apiType != ImageGeneratorApiType.GoogleNanoBanana
+                && apiType != ImageGeneratorApiType.GoogleNanoBananaPro
+                && apiType != ImageGeneratorApiType.GoogleNanoBanana3)
             {
                 throw new ArgumentException(
-                    $"GoogleGenerator only supports GoogleNanoBanana or GoogleNanoBananaPro, got {apiType}.",
+                    $"GoogleGenerator only supports GoogleNanoBanana, GoogleNanoBananaPro, or GoogleNanoBanana3, got {apiType}.",
                     nameof(apiType));
             }
+
+            IReadOnlyList<string> normalizedPaths;
+            if (inputImagePaths != null)
+            {
+                normalizedPaths = inputImagePaths
+                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .ToArray();
+            }
+            else if (!string.IsNullOrWhiteSpace(inputImagePath))
+            {
+                normalizedPaths = new[] { inputImagePath };
+            }
+            else
+            {
+                normalizedPaths = Array.Empty<string>();
+            }
+            if (normalizedPaths.Count > MaxInputImages)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(inputImagePaths),
+                    $"Google Gemini image generation accepts at most {MaxInputImages} reference images; received {normalizedPaths.Count}.");
+            }
+
+            string normalizedSize = null;
+            if (!string.IsNullOrWhiteSpace(imageSize))
+            {
+                normalizedSize = imageSize.Trim();
+                if (normalizedSize is not ("1K" or "2K" or "4K" or "8K"))
+                {
+                    throw new ArgumentException(
+                        $"Unsupported Google imageSize '{imageSize}'. Expected 1K, 2K, 4K, or 8K.",
+                        nameof(imageSize));
+                }
+                if (normalizedSize == "8K" && apiType != ImageGeneratorApiType.GoogleNanoBanana3)
+                {
+                    throw new ArgumentException(
+                        $"Only GoogleNanoBanana3 supports 8K imageSize, got {apiType}.",
+                        nameof(imageSize));
+                }
+            }
+
+            string normalizedThinkingLevel = null;
+            if (!string.IsNullOrWhiteSpace(thinkingLevel))
+            {
+                if (apiType == ImageGeneratorApiType.GoogleNanoBananaPro)
+                {
+                    throw new ArgumentException(
+                        "Nano Banana Pro does not support thinkingConfig.thinkingLevel.",
+                        nameof(thinkingLevel));
+                }
+                normalizedThinkingLevel = thinkingLevel.Trim().ToUpperInvariant();
+                if (normalizedThinkingLevel is not ("MINIMAL" or "MEDIUM" or "HIGH"))
+                {
+                    throw new ArgumentException(
+                        $"Unsupported Google thinkingLevel '{thinkingLevel}'. Expected MINIMAL, MEDIUM, or HIGH.",
+                        nameof(thinkingLevel));
+                }
+            }
+
+            string normalizedBackground = null;
+            if (!string.IsNullOrWhiteSpace(background))
+            {
+                if (apiType != ImageGeneratorApiType.GoogleNanoBanana3)
+                {
+                    throw new ArgumentException(
+                        $"Only GoogleNanoBanana3 supports imageConfig.background, got {apiType}.",
+                        nameof(background));
+                }
+                normalizedBackground = background.Trim().ToUpperInvariant();
+                if (normalizedBackground is not ("AUTO" or "TRANSPARENT" or "OPAQUE"))
+                {
+                    throw new ArgumentException(
+                        $"Unsupported Google background '{background}'. Expected AUTO, TRANSPARENT, or OPAQUE.",
+                        nameof(background));
+                }
+            }
+
             _apiKey = apiKey;
             _googleSemaphore = new SemaphoreSlim(maxConcurrency);
-            // Default HttpClient.Timeout is 100s. Nano Banana Pro at 4K often
-            // needs longer than that under load; a short timeout aborts a still-
-            // running provider call and wastes the work. Ten minutes matches the
-            // B2 client's ceiling and still fails closed if the socket dies.
+            // Default HttpClient.Timeout is 100s. Nano Banana Pro at 4K and
+            // Nano Banana 3 at 4K/8K or HIGH thinking often need longer under
+            // load; a short timeout aborts a still-running provider call and
+            // wastes the work. Ten minutes matches the B2 client's ceiling.
             _httpClient = new HttpClient(SharedHandler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(10) };
             _name = string.IsNullOrEmpty(name) ? "" : name;
             _stats = stats;
             _apiType = apiType;
             _aspectRatio = aspectRatio;
-            _imageSize = imageSize;
-            _inputImagePath = inputImagePath;
+            _imageSize = normalizedSize;
+            _inputImagePaths = normalizedPaths;
+            _thinkingLevel = normalizedThinkingLevel;
+            _background = normalizedBackground;
         }
 
         public string GetFilenamePart(PromptDetails pd)
@@ -85,17 +183,17 @@ namespace MultiImageClient
 
         public decimal GetCost()
         {
-            // Google's price list (2026-10-30) bills Nano Banana 2.1 image
-            // output at $30 per 1M tokens: 1,120 tokens at 1K, 1,680 at 2K and
-            // 3,780 at 4K. Thinking and other output cost $7.50 per 1M; one 1K
-            // call on 2026-10-30 used 895 of those, so the estimate adds 1,000.
-            // Pro images cost 1,120 tokens at 1K and 2K and 2,000 at 4K, and
-            // Pro also burns "thinking" tokens; ~$0.13/image is a reasonable
-            // 1K/2K estimate until we wire usage parsing.
-            if (_apiType == ImageGeneratorApiType.GoogleNanoBanana)
+            // Google's price list bills Nano Banana 2.1 and Nano Banana 3
+            // image output at $30 per 1M tokens: 1,120 tokens at 1K, 1,680 at
+            // 2K, 3,780 at 4K, and 11,340 at 8K (Nano Banana 3). Thinking and
+            // text output cost $7.50 per 1M; the estimate adds 1,000 tokens.
+            // Pro images cost 1,120 tokens at 1K and 2K and 2,000 at 4K, plus
+            // thinking tokens (~$0.13/image at 1K/2K).
+            if (_apiType is ImageGeneratorApiType.GoogleNanoBanana or ImageGeneratorApiType.GoogleNanoBanana3)
             {
                 var imageTokens = _imageSize switch
                 {
+                    "8K" => 11340m,
                     "4K" => 3780m,
                     "2K" => 1680m,
                     _ => 1120m,
@@ -109,7 +207,7 @@ namespace MultiImageClient
             }
             else
             {
-                throw new Exception("E");
+                throw new InvalidOperationException($"Unsupported Google image generator type '{_apiType}'.");
             }
         }
 
@@ -123,6 +221,14 @@ namespace MultiImageClient
             if (!string.IsNullOrEmpty(_imageSize))
             {
                 parts.Add(_imageSize);
+            }
+            if (!string.IsNullOrEmpty(_thinkingLevel))
+            {
+                parts.Add(_thinkingLevel);
+            }
+            if (!string.IsNullOrEmpty(_background))
+            {
+                parts.Add(_background);
             }
             return parts;
         }
@@ -152,58 +258,16 @@ namespace MultiImageClient
                 // June 2026 Imagen/preview shutdown wave.
                 var apiUrl = $"https://generativelanguage.googleapis.com/v1beta/models/{ModelFor(_apiType)}:generateContent";
 
-                var generationConfig = new Dictionary<string, object>
+                var encodedReferences = new List<(string MimeType, string Base64)>(_inputImagePaths.Count);
+                foreach (var path in _inputImagePaths)
                 {
-                    ["responseModalities"] = new[] { "IMAGE" }
-                };
-                var imageConfig = new Dictionary<string, object>();
-                if (!string.IsNullOrEmpty(_aspectRatio))
-                {
-                    imageConfig["aspectRatio"] = _aspectRatio;
+                    var refBytes = await File.ReadAllBytesAsync(path);
+                    encodedReferences.Add((MimeFromPath(path), Convert.ToBase64String(refBytes)));
                 }
-                if (!string.IsNullOrEmpty(_imageSize))
-                {
-                    imageConfig["imageSize"] = _imageSize;
-                }
-                if (imageConfig.Count > 0)
-                {
-                    generationConfig["imageConfig"] = imageConfig;
-                }
+                var hasReference = encodedReferences.Count > 0;
+                var referenceCount = encodedReferences.Count;
 
-                var hasReference = !string.IsNullOrEmpty(_inputImagePath);
-                var instruction = hasReference
-                    ? "Using the attached image as a visual reference and guide (style, subject, and composition), "
-                        + "create a new image that fulfills the following request. Return image output, not a prose explanation: "
-                    : "Create an image that visually fulfills the following request. "
-                        + "Return image output, not a prose explanation: ";
-
-                var parts = new List<object>
-                {
-                    new { text = instruction + promptDetails.Prompt }
-                };
-                if (hasReference)
-                {
-                    var refBytes = await File.ReadAllBytesAsync(_inputImagePath);
-                    parts.Add(new
-                    {
-                        inlineData = new
-                        {
-                            mimeType = MimeFromPath(_inputImagePath),
-                            data = Convert.ToBase64String(refBytes)
-                        }
-                    });
-                }
-
-                var requestBody = new
-                {
-                    contents = new[]
-                    {
-                        new { parts = parts.ToArray() }
-                    },
-                    generationConfig
-                };
-
-                var json = JsonSerializer.Serialize(requestBody);
+                var json = BuildRequestJson(promptDetails.Prompt, encodedReferences);
                 var content = new StringContent(json, Encoding.UTF8, "application/json");
                 var traceRequest = SanitizeGeminiJson(json);
 
@@ -221,8 +285,8 @@ namespace MultiImageClient
                 try
                 {
                     // Headers-read so the body can be buffered once as UTF-8 bytes.
-                    // Default HttpClient.Timeout is only 100s; Pro@4K often needs
-                    // longer (ctor sets 10 minutes). Still fail closed on stall.
+                    // Default HttpClient.Timeout is only 100s; Pro@4K and 3@4K/8K
+                    // often need longer (ctor sets 10 minutes). Still fail closed on stall.
                     response = await _httpClient.SendAsync(
                         request, HttpCompletionOption.ResponseHeadersRead);
                     responseBytes = await response.Content.ReadAsByteArrayAsync();
@@ -246,6 +310,9 @@ namespace MultiImageClient
                             model = ModelFor(_apiType),
                             apiType = _apiType.ToString(),
                             hasReference,
+                            referenceCount,
+                            thinkingLevel = _thinkingLevel,
+                            background = _background,
                         });
                     response?.Dispose();
                     throw;
@@ -282,6 +349,9 @@ namespace MultiImageClient
                             model = ModelFor(_apiType),
                             apiType = _apiType.ToString(),
                             hasReference,
+                            referenceCount,
+                            thinkingLevel = _thinkingLevel,
+                            background = _background,
                         });
 
                     if (!response.IsSuccessStatusCode)
@@ -308,37 +378,11 @@ namespace MultiImageClient
 
                     if (responseData?.candidates?.Length > 0)
                     {
-                        var base64Images = new List<CreatedBase64Image>();
-                        var textResponses = new List<string>();
-                        // Gemini image models typically return image/jpeg; trust the
-                        // declared mime type so downstream conversion-to-png triggers.
-                        string contentType = null;
-
-                        foreach (var candidate in responseData.candidates)
-                        {
-                            if (candidate?.content?.parts != null)
-                            {
-                                foreach (var part in candidate.content.parts)
-                                {
-                                    // Check for image data in inline_data
-                                    if (part.inlineData != null && !string.IsNullOrEmpty(part.inlineData.data))
-                                    {
-                                        var bd = new CreatedBase64Image
-                                        {
-                                            bytesBase64 = part.inlineData.data,
-                                            newPrompt = promptDetails.Prompt
-                                        };
-                                        base64Images.Add(bd);
-                                        contentType ??= part.inlineData.mimeType;
-                                    }
-                                    // Log any text responses for debugging
-                                    else if (!string.IsNullOrEmpty(part.text))
-                                    {
-                                        textResponses.Add(part.text);
-                                    }
-                                }
-                            }
-                        }
+                        // Gemini image models typically return image/jpeg, or
+                        // image/png when transparent/RGBA; trust each part's
+                        // declared mime type so downstream handling stays exact.
+                        var (base64Images, textResponses, contentType) =
+                            ExtractResponseParts(responseData, promptDetails.Prompt);
 
                         if (base64Images.Count > 0)
                         {
@@ -427,6 +471,123 @@ namespace MultiImageClient
             {
                 _googleSemaphore.Release();
             }
+        }
+
+        public string BuildRequestJson(
+            string prompt,
+            IReadOnlyList<(string MimeType, string Base64)> encodedReferences = null)
+        {
+            var generationConfig = new Dictionary<string, object>
+            {
+                ["responseModalities"] = new[] { "IMAGE" }
+            };
+            var imageConfig = new Dictionary<string, object>();
+            if (!string.IsNullOrEmpty(_aspectRatio))
+            {
+                imageConfig["aspectRatio"] = _aspectRatio;
+            }
+            if (!string.IsNullOrEmpty(_imageSize))
+            {
+                imageConfig["imageSize"] = _imageSize;
+            }
+            if (!string.IsNullOrEmpty(_background))
+            {
+                imageConfig["background"] = _background;
+            }
+            if (imageConfig.Count > 0)
+            {
+                generationConfig["imageConfig"] = imageConfig;
+            }
+            if (!string.IsNullOrEmpty(_thinkingLevel))
+            {
+                generationConfig["thinkingConfig"] = new Dictionary<string, object>
+                {
+                    ["thinkingLevel"] = _thinkingLevel,
+                };
+            }
+
+            var refs = encodedReferences ?? Array.Empty<(string MimeType, string Base64)>();
+            var instruction = refs.Count switch
+            {
+                0 => "Create an image that visually fulfills the following request. "
+                    + "Return image output, not a prose explanation: ",
+                1 => "Using the attached image as a visual reference and guide (style, subject, and composition), "
+                    + "create a new image that fulfills the following request. Return image output, not a prose explanation: ",
+                _ => "Using the attached images in order as visual references and guides (style, subjects, and composition), "
+                    + "create a new image that fulfills the following request. Return image output, not a prose explanation: ",
+            };
+
+            var parts = new List<object>(1 + refs.Count)
+            {
+                new { text = instruction + prompt }
+            };
+            foreach (var reference in refs)
+            {
+                parts.Add(new
+                {
+                    inlineData = new
+                    {
+                        mimeType = reference.MimeType,
+                        data = reference.Base64
+                    }
+                });
+            }
+
+            var requestBody = new
+            {
+                contents = new[]
+                {
+                    new { parts = parts.ToArray() }
+                },
+                generationConfig
+            };
+
+            return JsonSerializer.Serialize(requestBody);
+        }
+
+        public static (List<CreatedBase64Image> Images, List<string> Texts, string FirstContentType) ExtractResponseParts(
+            GeminiGenerateContentResponse responseData,
+            string prompt)
+        {
+            var base64Images = new List<CreatedBase64Image>();
+            var textResponses = new List<string>();
+            string contentType = null;
+
+            if (responseData?.candidates == null)
+            {
+                return (base64Images, textResponses, contentType);
+            }
+
+            foreach (var candidate in responseData.candidates)
+            {
+                if (candidate?.content?.parts == null)
+                {
+                    continue;
+                }
+                foreach (var part in candidate.content.parts)
+                {
+                    if (part == null || part.thought)
+                    {
+                        continue;
+                    }
+                    if (part.inlineData != null && !string.IsNullOrEmpty(part.inlineData.data))
+                    {
+                        base64Images.Add(new CreatedBase64Image
+                        {
+                            bytesBase64 = part.inlineData.data,
+                            newPrompt = prompt,
+                            contentType = part.inlineData.mimeType,
+                        });
+                        contentType ??= part.inlineData.mimeType;
+                    }
+                    else if (!string.IsNullOrEmpty(part.text))
+                    {
+                        textResponses.Add(part.text);
+                    }
+                }
+            }
+
+            return (base64Images, textResponses, contentType);
         }
 
         private static JsonNode SanitizeGeminiJson(string json)

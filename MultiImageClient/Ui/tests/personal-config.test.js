@@ -99,7 +99,7 @@ test("version 2 migration preserves endpoint settings and declares empty global 
     describeUseLayoutMap: false,
   });
   assert.deepEqual(migrated.generatorPreferences,
-    { ...old.generatorPreferences, defaultSelectedKeys: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46"] });
+    { ...old.generatorPreferences, defaultSelectedKeys: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46", "google3"] });
   assert.equal(old.version, 2);
   assert.equal(schema.migrateVersion2(old).version, 3);
   assert.throws(() => schema.migrateVersion2({ ...old, promptTools: { ...old.promptTools, surprise: true } }), /invalid/);
@@ -122,10 +122,10 @@ test("version 3 migration adds Ideogram 4.5 once to the saved default list", () 
     generatorPreferences: { ...old.generatorPreferences, defaultSelectedKeys: ["gpt2", "ideogram", "ideogram-v45"] } });
   assert.deepEqual(schema.parseStored(JSON.stringify(old)), {
     ...migrated,
-    version: 12,
+    version: 13,
     generatorPreferences: {
       ...old.generatorPreferences,
-      defaultSelectedKeys: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46"],
+      defaultSelectedKeys: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46", "google3"],
     },
     uiSettings: { showCosts: false, darkMode: false },
     promptTools: {
@@ -155,11 +155,13 @@ test("version 3 migration leaves a present or hidden Ideogram 4.5 unchanged", ()
   assert.deepEqual(schema.migrateVersion3(version3Document(hidden)).generatorPreferences, hidden);
 });
 
-test("a removal after the version 4 and version 10 migrations stays removed", () => {
+test("a removal after the version 4, version 10, and version 13 migrations stays removed", () => {
   const storage = memoryStorage([[schema.StorageKey, JSON.stringify(version3Document(
     { hiddenGeneratorKeys: [], defaultSelectedKeys: ["gpt2"] }))]]);
   const migrated = schema.parseStored(storage.getItem(schema.StorageKey));
-  assert.deepEqual(migrated.generatorPreferences.defaultSelectedKeys, ["gpt26-sunburst", "gpt26-flare", "ideogram-v46"]);
+  assert.deepEqual(
+    migrated.generatorPreferences.defaultSelectedKeys,
+    ["gpt26-sunburst", "gpt26-flare", "ideogram-v46", "google3"]);
   schema.saveGeneratorPreferences(storage, { hiddenGeneratorKeys: [], defaultSelectedKeys: ["gpt2"] });
   const saved = schema.parseStored(storage.getItem(schema.StorageKey));
   assert.equal(saved.version, schema.Version);
@@ -171,7 +173,7 @@ function version4Document(promptTools = { claudeAdviceInstruction: "Keep my inst
     generatorPreferences: { hiddenGeneratorKeys: [], defaultSelectedKeys: ["gpt2"] } };
 }
 
-test("version 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 -> 11 migrations add split text, assistant models, stage1AutoRender, instruction presets, darkMode, SOTA defaults, and describe settings", () => {
+test("version 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> 13 migrations preserve fields and upgrade defaults", () => {
   const old = version4Document();
   const v5 = schema.migrateVersion4(old);
   assert.deepEqual(v5, { ...old, version: 5,
@@ -210,6 +212,7 @@ test("version 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 -> 11 migrations add split text, 
     },
   });
   const v11 = schema.migrateVersion10(v10);
+  const v12 = schema.migrateVersion11(v11);
   const v12Expected = {
     ...v11,
     version: 12,
@@ -219,11 +222,48 @@ test("version 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 -> 11 migrations add split text, 
       describeUseLayoutMap: false,
     },
   };
+  assert.deepEqual(v12, v12Expected);
+  const v13Expected = {
+    ...v12,
+    version: 13,
+    generatorPreferences: {
+      ...v12.generatorPreferences,
+      defaultSelectedKeys: ["gpt26-sunburst", "gpt26-flare", "ideogram-v46", "google3"],
+    },
+  };
   const migrated = schema.parseStored(JSON.stringify(old));
-  assert.deepEqual(migrated, v12Expected);
+  assert.deepEqual(migrated, v13Expected);
   assert.equal(old.version, 4);
   assert.deepEqual(old.promptTools, { claudeAdviceInstruction: "Keep my instruction", globalAppendText: "Daylight." });
-  assert.deepEqual(schema.migrateVersion11(v11), migrated);
+  assert.deepEqual(schema.migrateVersion12(v12), migrated);
+  // Version 12 docs without generatorPreferences migrate cleanly to 13.
+  const v12WithoutPrefs = { ...v12 };
+  delete v12WithoutPrefs.generatorPreferences;
+  assert.deepEqual(schema.migrateVersion12(v12WithoutPrefs), { ...v12WithoutPrefs, version: 13 });
+  // Version 12 replaces google with google3 in place and respects hidden keys.
+  const customV12 = {
+    ...v12,
+    generatorPreferences: {
+      hiddenGeneratorKeys: [],
+      defaultSelectedKeys: ["grok-web", "google", "ideogram-v46"],
+    },
+  };
+  assert.deepEqual(
+    schema.migrateVersion12(customV12).generatorPreferences.defaultSelectedKeys,
+    ["grok-web", "google3", "ideogram-v46"]);
+  const hiddenV12 = {
+    ...v12,
+    generatorPreferences: {
+      hiddenGeneratorKeys: ["google3"],
+      defaultSelectedKeys: ["grok-web", "google", "ideogram-v46"],
+    },
+  };
+  assert.deepEqual(
+    schema.migrateVersion12(hiddenV12).generatorPreferences.defaultSelectedKeys,
+    ["grok-web", "ideogram-v46"]);
+  assert.throws(() => schema.migrateVersion12({ ...v12, generatorPreferences: { defaultSelectedKeys: [] } }), /lack the default or hidden list/);
+  assert.throws(() => schema.migrateVersion12({ ...v12, version: 11 }), /invalid version 12/);
+  assert.throws(() => schema.migrateVersion12({ ...v12, format: "other" }), /invalid version 12/);
   for (const promptTools of [
     undefined,
     [],

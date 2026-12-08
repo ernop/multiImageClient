@@ -95,6 +95,7 @@ namespace MultiImageClient
         public const string KeyKrea = "krea";
         public const string KeyKreaTurbo = "krea-turbo";
         public const string KeyKreaLarge = "krea-large";
+        public const string KeyGoogle3 = "google3";
         public const string KeyGoogle = "google";
         public const string KeyGooglePro = "googlepro";
         public const string KeyLocalKlein = "local-klein";
@@ -975,8 +976,8 @@ namespace MultiImageClient
                 => ProviderKeyValidator.DescribeKeyProblem(ImageGeneratorApiType.BFLFlux2ProPreview, _settings),
             KeyKrea or KeyKreaTurbo or KeyKreaLarge
                 => ProviderKeyValidator.DescribeKeyProblem(ImageGeneratorApiType.Krea2Medium, _settings),
-            KeyGoogle or KeyGooglePro
-                => ProviderKeyValidator.DescribeKeyProblem(ImageGeneratorApiType.GoogleNanoBananaPro, _settings),
+            KeyGoogle3 or KeyGoogle or KeyGooglePro
+                => ProviderKeyValidator.DescribeKeyProblem(ImageGeneratorApiType.GoogleNanoBanana3, _settings),
             KeyLocalKlein
                 => DescribeComfyAvailability(ImageGeneratorApiType.LocalFlux2Klein),
             KeyLocalZImage
@@ -2379,20 +2380,26 @@ namespace MultiImageClient
                         {
                             var idx = urls.Count;
                             var rawPath = result.GetSavedRawImagePath(i);
+                            var itemContentType = result.GetImageContentType(i);
+                            if (string.IsNullOrEmpty(mediaType))
+                            {
+                                mediaType = itemContentType;
+                            }
                             // Prefer path-only when ImageManager already wrote the file;
                             // otherwise keep bytes in RAM until something persists them.
                             if (!string.IsNullOrWhiteSpace(rawPath) && File.Exists(rawPath))
                             {
-                                job.StoreImagePath(key, idx, rawPath, result.ContentType ?? "image/png");
+                                job.StoreImagePath(key, idx, rawPath, itemContentType);
                                 firstImagePath ??= rawPath;
                                 merged.SetSavedRawImagePath(idx, rawPath);
+                                merged.SetImageContentType(idx, itemContentType);
                                 if (_b2 != null)
                                 {
                                     // Retry x3 inside; throws on final failure,
                                     // failing this image visibly. Never a local
                                     // URL substitute.
                                     var hostedUrl = await UploadResultToB2Async(
-                                        job, key, idx, rawPath, result.ContentType ?? "image/png");
+                                        job, key, idx, rawPath, itemContentType);
                                     urls.Add(hostedUrl);
                                 }
                                 else
@@ -2415,10 +2422,11 @@ namespace MultiImageClient
                                     key,
                                     idx,
                                     bytes,
-                                    result.ContentType ?? "image/png",
+                                    itemContentType,
                                     rawPath);
                                 firstImageBytes ??= bytes;
                                 merged.SetImageBytes(idx, bytes);
+                                merged.SetImageContentType(idx, itemContentType);
                                 urls.Add($"/api/jobs/{job.Id}/images/{key}/{idx}");
                             }
                             thumbs.Add($"/api/jobs/{job.Id}/images/{key}/{idx}?thumb=1");
@@ -3378,26 +3386,40 @@ namespace MultiImageClient
                             imageCount: 1);
                     }
 
+                case KeyGoogle3:
                 case KeyGoogle:
                 case KeyGooglePro:
                     {
-                        // Gemini honors aspectRatio + imageSize; a pasted image rides
-                        // along as a reference part (Gemini is natively multimodal).
-                        // No n equivalent — Gemini returns what it returns.
+                        // Gemini honors aspectRatio + imageSize; up to 14
+                        // pasted images ride along as ordered reference parts
+                        // (Gemini is natively multimodal). No n equivalent —
+                        // Gemini returns what it returns.
                         RequireKey(_settings.GoogleGeminiApiKey, "GoogleGeminiApiKey", key);
-                        var googleApiType = key == KeyGooglePro
-                            ? ImageGeneratorApiType.GoogleNanoBananaPro
-                            : ImageGeneratorApiType.GoogleNanoBanana;
+                        var googleApiType = key switch
+                        {
+                            KeyGoogle3 => ImageGeneratorApiType.GoogleNanoBanana3,
+                            KeyGooglePro => ImageGeneratorApiType.GoogleNanoBananaPro,
+                            _ => ImageGeneratorApiType.GoogleNanoBanana,
+                        };
                         var googleAspect = UiShapeMapping.GoogleAspect(
                             spec.Shape,
                             job.InputImageWidth,
-                            job.InputImageHeight);
+                            job.InputImageHeight,
+                            includeExtremeRatios: key == KeyGoogle3);
                         return new GoogleGenerator(
-                            googleApiType, _settings.GoogleGeminiApiKey, maxConcurrency: 2,
-                            _stats, name: $"{key} ui",
+                            googleApiType,
+                            _settings.GoogleGeminiApiKey,
+                            maxConcurrency: 2,
+                            _stats,
+                            name: $"{key} ui",
                             aspectRatio: googleAspect == "" ? null : googleAspect,
                             imageSize: UiShapeMapping.GoogleImageSize(spec.Detail),
-                            inputImagePath: job.HasInputImage ? job.InputImagePath : null);
+                            inputImagePaths: job.HasInputImage
+                                ? job.InputImagePaths.Take(GoogleGenerator.MaxInputImages).ToArray()
+                                : null,
+                            thinkingLevel: key == KeyGoogle3
+                                ? UiShapeMapping.GoogleThinkingLevel(spec.Quality)
+                                : null);
                     }
 
                 case KeyBflFlux3:

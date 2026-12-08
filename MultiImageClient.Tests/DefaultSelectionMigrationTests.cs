@@ -283,5 +283,89 @@ namespace MultiImageClient
                 try { Directory.Delete(standaloneRoot, true); } catch (IOException) { }
             }
         }
+
+        [Fact]
+        public void CatalogMarksNanoBanana3AsDefaultAndSotaAndMovesNanoBanana21ToAllModels()
+        {
+            var defaultKeys = UiTargetCatalog.UiConfigTargets
+                .Where(t => t.DefaultSelected)
+                .Select(t => t.Key)
+                .ToHashSet(StringComparer.Ordinal);
+            Assert.Contains(UiJobRunner.KeyGoogle3, defaultKeys);
+            Assert.DoesNotContain(UiJobRunner.KeyGoogle, defaultKeys);
+
+            var sota = UiTargetCatalog.StandardGroups.Single(g => g.Id == "only-sota").GeneratorKeys;
+            Assert.Contains(UiJobRunner.KeyGoogle3, sota);
+            Assert.DoesNotContain(UiJobRunner.KeyGoogle, sota);
+
+            var thinking = UiTargetCatalog.StandardGroups.Single(g => g.Id == "thinking-ones").GeneratorKeys;
+            Assert.Contains(UiJobRunner.KeyGoogle3, thinking);
+
+            var textOk = UiTargetCatalog.StandardGroups.Single(g => g.Id == "text-ok").GeneratorKeys;
+            Assert.Contains(UiJobRunner.KeyGoogle3, textOk);
+
+            var famousPeople = UiTargetCatalog.StandardGroups.Single(g => g.Id == "can-do-famous-people").GeneratorKeys;
+            Assert.DoesNotContain(UiJobRunner.KeyGoogle3, famousPeople);
+        }
+
+        [Fact]
+        public void NanoBanana3AccountAndEnvironmentMigrationsUpgradeOnceRespectHiddenAndKeepLaterRemovals()
+        {
+            var store = new UiCommunityStore(Settings());
+            store.SaveGeneratorPreferences(Preferences(
+                "austin",
+                new List<string> { "gpt26-sunburst", "google", "ideogram-v46" }));
+            store.SaveGeneratorPreferences(Preferences(
+                "ernie",
+                new List<string> { "gpt26-sunburst", "google" },
+                new List<string> { UiJobRunner.KeyGoogle3 }));
+            store.SaveGeneratorPreferences(Preferences(
+                "already",
+                new List<string> { "gpt26-sunburst", UiJobRunner.KeyGoogle3 }));
+
+            Assert.Equal(2, UiWorkflow.UpgradeNanoBanana3AccountDefaultsOnce(store));
+            Assert.Equal(
+                new[] { "gpt26-sunburst", UiJobRunner.KeyGoogle3, "ideogram-v46" },
+                store.GetGeneratorPreferences("austin")!.DefaultSelectedKeys);
+            Assert.Equal(
+                new[] { "gpt26-sunburst" },
+                store.GetGeneratorPreferences("ernie")!.DefaultSelectedKeys);
+            Assert.Equal(
+                new[] { "gpt26-sunburst", UiJobRunner.KeyGoogle3 },
+                store.GetGeneratorPreferences("already")!.DefaultSelectedKeys);
+            Assert.True(store.MigrationApplied(UiWorkflow.NanoBanana3AccountDefaultsMigration));
+
+            store.SaveGeneratorPreferences(Preferences("austin", new List<string> { "gpt26-sunburst" }));
+            var restarted = new UiCommunityStore(Settings());
+            Assert.Equal(0, UiWorkflow.UpgradeNanoBanana3AccountDefaultsOnce(restarted));
+            Assert.Equal(new[] { "gpt26-sunburst" }, restarted.GetGeneratorPreferences("austin")!.DefaultSelectedKeys);
+
+            var settings = Settings(controller: true);
+            var envStore = new UiCommunityStore(settings);
+            var regPath = Path.Combine(_root, "nb3-registry.json");
+            File.WriteAllText(regPath, """
+                {"version":1,"environments":[
+                  {"id":"original","slug":"private-path","name":"Original","original":true,"members":["alice"],"defaultGenerators":["gpt26-sunburst","google"]},
+                  {"id":"vibecoders","slug":"vibecoders","name":"Vibecoders","members":["bob"],"defaultGenerators":["gpt26-flare"]},
+                  {"id":"third","slug":"third","name":"Third","members":[]}]}
+                """);
+            var registry = new UiEnvironmentRegistry(regPath);
+
+            Assert.Equal(2, UiWorkflow.UpgradeNanoBanana3EnvironmentDefaultsOnce(settings, envStore, registry, null));
+            Assert.Equal(
+                new[] { "gpt26-sunburst", UiJobRunner.KeyGoogle3 },
+                registry.Get("original").DefaultGenerators);
+            Assert.Equal(
+                new[] { "gpt26-flare", UiJobRunner.KeyGoogle3 },
+                registry.Get("vibecoders").DefaultGenerators);
+            Assert.Null(registry.Get("third").DefaultGenerators);
+            Assert.True(envStore.MigrationApplied(UiWorkflow.NanoBanana3EnvironmentDefaultsMigration));
+
+            var original = registry.Get("original");
+            original.DefaultGenerators = new List<string> { "gpt26-sunburst" };
+            registry.Save(original);
+            Assert.Equal(0, UiWorkflow.UpgradeNanoBanana3EnvironmentDefaultsOnce(settings, envStore, registry, null));
+            Assert.Equal(new[] { "gpt26-sunburst" }, registry.Get("original").DefaultGenerators);
+        }
     }
 }

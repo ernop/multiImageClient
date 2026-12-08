@@ -26,6 +26,7 @@ namespace MultiImageClient
                 ImageGeneratorApiType.GptImage25FlareEdit => ".png",
                 ImageGeneratorApiType.GoogleNanoBanana => ".png",
                 ImageGeneratorApiType.GoogleNanoBananaPro => ".png",
+                ImageGeneratorApiType.GoogleNanoBanana3 => ".png",
                 ImageGeneratorApiType.GoogleImagen4 => ".png",
                 ImageGeneratorApiType.IdeogramV3 => ".png",
                 ImageGeneratorApiType.IdeogramV4 => ".png",

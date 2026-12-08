@@ -5,5 +5,6 @@
     {
         public string bytesBase64 { get; set; }
         public string newPrompt { get; set; }
+        public string contentType { get; set; }
     }
 }
