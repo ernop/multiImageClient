@@ -123,6 +123,14 @@ namespace MultiImageClient
         // defaults to ImageDownloadBaseFolder/prompt-archive.sqlite3.
         public string UiPromptArchiveDbPath { get; set; } = "";
 
+        // Private admin-only Creative Studio SQLite database. Blank defaults to
+        // ImageDownloadBaseFolder/studio.sqlite3.
+        public string UiStudioDbPath { get; set; } = "";
+
+        // Scoped Bearer token permitting host-side Overseer automation to call
+        // /api/admin/studio/* endpoints without a browser session cookie.
+        public string UiStudioSyncToken { get; set; } = "";
+
         // Incoming Discord webhook for the #vibecoders send button. Blank
         // (the default) hides the button. Confirmed posts attach originals with public-subset links in daily threads.
         public string DiscordVibecodersWebhookUrl { get; set; } = "";
@@ -358,6 +366,8 @@ namespace MultiImageClient
             UiEnvironmentRegistryPath = ExpandPath(UiEnvironmentRegistryPath);
             UiCommunityDbPath = ExpandPath(UiCommunityDbPath);
             UiPromptArchiveDbPath = ExpandPath(UiPromptArchiveDbPath);
+            UiStudioDbPath = ExpandPath(UiStudioDbPath);
+            UiStudioSyncToken = (UiStudioSyncToken ?? "").Trim();
             FlatImageMirrorPath = ExpandPath(FlatImageMirrorPath);
             TypedPromptsAppendFile = ExpandPath(TypedPromptsAppendFile);
             LoadPromptsFrom = ExpandPath(LoadPromptsFrom);

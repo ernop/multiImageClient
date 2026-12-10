@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<script src="environment.js"></script>
+<script src="personal-config.js?v=20261208-nb3-v13"></script>
+<script src="theme.js?v=20261128-dark-mode"></script>
+<title>Creative Studio — MultiImageClient</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="stylesheet" href="style.css?v=20261201-describe-layout">
+<style>
+  body.studio-page {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px;
+    line-height: 1.45;
+  }
+  body.studio-page header {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    background: var(--surface-alt);
+    border-bottom: 2px solid var(--accent);
+  }
+  body.studio-page header h1 {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  body.studio-page header h1 a {
+    color: var(--ink);
+    text-decoration: none;
+  }
+  .studio-badge {
+    font-size: 12px;
+    font-weight: 800;
+    color: #fff;
+    background: var(--accent);
+    padding: 2px 8px;
+    border-radius: 4px;
+  }
+  .studio-nav {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .studio-nav-link,
+  .studio-btn {
+    padding: 8px 12px;
+    min-height: 38px;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ink);
+    background: var(--card);
+    border: 2px solid var(--line);
+    border-radius: 6px;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+    box-sizing: border-box;
+  }
+  .studio-nav-link:hover,
+  .studio-btn:hover {
+    background: var(--surface-hover);
+    border-color: var(--accent);
+  }
+  .studio-btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .studio-btn-primary:hover {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+    color: #fff;
+  }
+  .studio-btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .studio-btn.loved {
+    background: var(--ok-fill);
+    border-color: var(--ok-fill);
+    color: #fff;
+  }
+  .studio-btn.mehed {
+    background: var(--warn-bg-checked);
+    border-color: var(--warn-border-strong);
+    color: var(--warn-ink);
+  }
+  .studio-btn:disabled {
+    cursor: not-allowed;
+    border-style: dashed;
+    background: var(--surface-disabled);
+  }
+  .studio-main {
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 12px 12px 64px;
+    box-sizing: border-box;
+  }
+  .studio-panel {
+    background: var(--card);
+    border: 2px solid var(--line);
+    border-radius: 10px;
+    padding: 12px;
+    margin-bottom: 14px;
+  }
+  .studio-idea-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .studio-idea-head strong {
+    font-size: 15px;
+  }
+  .studio-textarea {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px;
+    font: inherit;
+    font-size: 16px;
+    color: var(--ink);
+    background: var(--paper);
+    border: 2px solid var(--line);
+    border-radius: 6px;
+    resize: vertical;
+    min-height: 68px;
+  }
+  .studio-textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .studio-idea-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+  .studio-status-inline {
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .studio-status-inline.ok { color: var(--ok); }
+  .studio-status-inline.err { color: var(--err-ink); }
+  .studio-ideas-list {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .studio-idea-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 6px 8px;
+    background: var(--surface-alt);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font-size: 13px;
+  }
+  .studio-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 700;
+    background: var(--surface-selected);
+    border: 1px solid var(--line);
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .studio-pill.queued {
+    background: var(--gold-bg);
+    border-color: var(--warn-border-strong);
+    color: var(--gold-ink);
+  }
+  .studio-pill.consumed {
+    background: var(--ok-bg);
+    border-color: var(--ok);
+    color: var(--ok);
+  }
+  .studio-pill.unread {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .studio-filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .studio-error-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    background: var(--err-bg);
+    border: 2px solid var(--err);
+    border-radius: 8px;
+    color: var(--err-ink);
+    font-weight: 700;
+  }
+  .studio-drop {
+    background: var(--card);
+    border: 2px solid var(--line);
+    border-radius: 10px;
+    margin-bottom: 16px;
+    overflow: hidden;
+  }
+  .studio-drop.is-unread {
+    border-color: var(--accent);
+  }
+  .studio-drop-head {
+    padding: 12px;
+    border-bottom: 1px solid var(--line-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .studio-drop-title-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .studio-drop-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 800;
+    line-height: 1.25;
+  }
+  .studio-drop-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    font-size: 13px;
+  }
+  .studio-comic-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    background: var(--surface-alt);
+    border-bottom: 1px solid var(--line-subtle);
+  }
+  .studio-comic-stage {
+    background: var(--paper);
+    touch-action: pan-y;
+    position: relative;
+  }
+  .studio-media-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: 82vh;
+    object-fit: contain;
+    margin: 0 auto;
+    background: var(--paper);
+    cursor: zoom-in;
+  }
+  .studio-all-pages {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 8px;
+    background: var(--paper);
+  }
+  .studio-page-frame {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .studio-page-caption {
+    padding: 6px 10px;
+    font-size: 13px;
+    font-weight: 700;
+    background: var(--surface-alt);
+    border-bottom: 1px solid var(--line-subtle);
+  }
+  .studio-comic-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    background: var(--surface-alt);
+    border-top: 1px solid var(--line-subtle);
+  }
+  .studio-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--line-subtle);
+  }
+  .studio-drawer {
+    padding: 12px;
+    background: var(--surface-alt);
+    border-top: 1px solid var(--line);
+    font-size: 14px;
+  }
+  .studio-note-body {
+    white-space: pre-wrap;
+    margin: 0 0 10px;
+  }
+  .studio-prompt-pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    max-height: 320px;
+    overflow: auto;
+    margin: 6px 0;
+  }
+  .studio-reply-item {
+    padding: 8px;
+    margin-bottom: 8px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  .studio-empty {
+    text-align: center;
+    padding: 28px 16px;
+    background: var(--card);
+    border: 2px solid var(--line);
+    border-radius: 10px;
+    font-weight: 700;
+  }
+  #studio-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    background: rgba(0, 0, 0, 0.94);
+    color: #fff;
+    display: flex;
+    flex-direction: column;
+  }
+  #studio-lightbox-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    background: rgba(0, 0, 0, 0.72);
+  }
+  #studio-lightbox-meta {
+    font-size: 14px;
+    font-weight: 700;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #studio-lightbox-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px;
+    touch-action: pinch-zoom pan-x pan-y;
+    overflow: auto;
+  }
+  #studio-lightbox-img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  #studio-lightbox-bottom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    background: rgba(0, 0, 0, 0.72);
+  }
+  .studio-lb-btn {
+    padding: 8px 14px;
+    min-height: 40px;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    color: #fff;
+    background: #1d2747;
+    border: 2px solid #8ea4ff;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .studio-lb-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body class="studio-page">
+<header>
+  <h1><a href="./" class="header-home"><span id="environment-name">MultiImageClient</span></a><span class="studio-badge">Studio</span></h1>
+  <div class="studio-nav">
+    <button id="dark-mode-toggle" type="button" class="studio-btn" aria-pressed="false">dark mode</button>
+    <a href="./" class="studio-nav-link">composer</a>
+    <a href="prompt-archive.html" class="studio-nav-link">archive</a>
+  </div>
+</header>
+
+<main class="studio-main">
+  <section class="studio-panel" aria-label="New creative idea or feedback">
+    <div class="studio-idea-head">
+      <strong>New idea or direction</strong>
+      <button id="studio-ideas-toggle" type="button" class="studio-btn" aria-expanded="false" hidden>ideas</button>
+    </div>
+    <textarea id="studio-idea-input" class="studio-textarea" maxlength="4000"
+      placeholder="Drop a fresh premise, comic arc, style request, historical rabbit hole, or general feedback for Overseer..."></textarea>
+    <div class="studio-idea-actions">
+      <button id="studio-idea-send" type="button" class="studio-btn studio-btn-primary">Send idea</button>
+      <span id="studio-idea-status" class="studio-status-inline" role="status"></span>
+    </div>
+    <div id="studio-ideas-list" class="studio-ideas-list" hidden></div>
+  </section>
+
+  <div class="studio-filter-bar" role="toolbar" aria-label="Filter studio drops">
+    <button id="filter-unread" type="button" class="studio-btn active" data-filter="unread">Unread</button>
+    <button id="filter-all" type="button" class="studio-btn" data-filter="all">All</button>
+    <button id="filter-loved" type="button" class="studio-btn" data-filter="loved">Loved</button>
+    <button id="studio-refresh" type="button" class="studio-btn" style="margin-left:auto">Refresh</button>
+  </div>
+
+  <div id="studio-error" class="studio-error-banner" hidden role="alert">
+    <span id="studio-error-text"></span>
+    <button id="studio-error-retry" type="button" class="studio-btn">Retry</button>
+  </div>
+
+  <div id="studio-feed" aria-live="polite"></div>
+</main>
+
+<div id="studio-lightbox" hidden role="dialog" aria-modal="true" aria-label="Full screen artwork">
+  <div id="studio-lightbox-top">
+    <span id="studio-lightbox-meta"></span>
+    <button id="studio-lightbox-close" type="button" class="studio-lb-btn">Close</button>
+  </div>
+  <div id="studio-lightbox-stage">
+    <img id="studio-lightbox-img" alt="">
+  </div>
+  <div id="studio-lightbox-bottom">
+    <button id="studio-lightbox-prev" type="button" class="studio-lb-btn">Prev</button>
+    <span id="studio-lightbox-counter"></span>
+    <button id="studio-lightbox-next" type="button" class="studio-lb-btn">Next</button>
+  </div>
+</div>
+
+<script src="telemetry.js?v=20261126"></script>
+<script src="studio.js?v=20261210-studio-v1"></script>
+</body>
+</html>

@@ -1,0 +1,308 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
+using Xunit;
+
+namespace MultiImageClient;
+
+public sealed class UiStudioTests
+{
+    private sealed class TempStudioDir : IDisposable
+    {
+        public string Root { get; } = Path.Combine(Path.GetTempPath(), "mic-studio-test-" + Guid.NewGuid().ToString("N"));
+        public string DbPath => Path.Combine(Root, "studio.sqlite3");
+
+        public TempStudioDir() => Directory.CreateDirectory(Root);
+
+        public void Dispose()
+        {
+            try { if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true); } catch { }
+        }
+    }
+
+    private static StudioDropUpsert SampleDrop(string id = "drop-001", string kind = "comic", int pages = 2) =>
+        new(
+            Id: id,
+            CreatedAtUtc: "2026-12-10T18:00:00Z",
+            Title: kind == "comic" ? "After the Sea Wall Held" : "Far Side Bench",
+            Kind: kind,
+            Mode: kind == "comic" ? "Historical Echo" : "Single-Panel Wit",
+            StyleLabel: kind == "comic" ? "1970s Marvel" : "Far Side Single Panel",
+            AuthorModel: "gemini-4-neon-xhigh",
+            ImageModels: new[] { "google3" },
+            SplitWriterModel: kind == "comic" ? "manager-gemini-4-neon" : "",
+            StudioNote: "Question from the night watch.",
+            Sparks: new[] { "1953 flood diary", "Bay seawall" },
+            SourcePrompt: "A town prepares for a flood and shows life three years later.",
+            Pages: Enumerable.Range(1, pages).Select(i => new StudioPageInput(
+                PageNum: i,
+                Title: $"Page {i}",
+                ImageUrl: $"https://f004.backblazeb2.com/file/mic-images-theprimary/ui/{id}/p{i}.png",
+                Prompt: $"Prompt for page {i}",
+                Width: 1024,
+                Height: 1536,
+                Generator: "google3")).ToList(),
+            EstimatedCostUsd: 0.116,
+            LocalJobIds: new[] { "abc123" });
+
+    [Fact]
+    public void StorePersistsDropsPreservesRatingsAndTracksFeedbackAcrossReopen()
+    {
+        using var tmp = new TempStudioDir();
+        var store = new UiStudioStore(tmp.DbPath);
+
+        Assert.Equal(1, store.UpsertDrop(SampleDrop("drop-a", "comic", 3)));
+        Assert.Equal(2, store.UpsertDrop(SampleDrop("drop-b", "single", 1)));
+
+        var (foundSeen, seenAt, unreadAfterSeen) = store.MarkSeen("drop-a");
+        Assert.True(foundSeen);
+        Assert.False(string.IsNullOrEmpty(seenAt));
+        Assert.Equal(1, unreadAfterSeen);
+
+        // Idempotent MarkSeen preserves original timestamp
+        var (_, seenAt2, _) = store.MarkSeen("drop-a");
+        Assert.Equal(seenAt, seenAt2);
+
+        var (foundRating, rating, _) = store.SetRating("drop-a", "love");
+        Assert.True(foundRating);
+        Assert.Equal("love", rating);
+
+        // Upsert on existing drop preserves seen_at_utc and rating
+        var updatedDrop = SampleDrop("drop-a", "comic", 3) with { Title = "Revised Title" };
+        Assert.Equal(1, store.UpsertDrop(updatedDrop));
+
+        var reply = store.AddReply("drop-b", "Turn page 2 into an aftermath museum tour.");
+        Assert.NotNull(reply);
+        var idea = store.AddIdea("Draw a Victorian weather bureau predicting meme tides.");
+        Assert.Equal("queued", idea.Status);
+
+        // Reopen DB cleanly from disk
+        var reopened = new UiStudioStore(tmp.DbPath);
+        var fetched = reopened.GetDrop("drop-a");
+        Assert.NotNull(fetched);
+        Assert.Equal("Revised Title", fetched!.Title);
+        Assert.Equal("love", fetched.Rating);
+        Assert.Equal(seenAt, fetched.SeenAtUtc);
+        Assert.Equal(3, fetched.Pages.Count);
+
+        var loved = reopened.ListDrops("loved", 10);
+        Assert.Single(loved.Drops);
+        Assert.Equal("drop-a", loved.Drops[0].Id);
+        Assert.Equal(0, loved.UnreadCount);
+
+        var feedback = reopened.GetFeedback(unconsumedOnly: true, limit: 25);
+        Assert.Single(feedback.Ideas);
+        Assert.Single(feedback.Replies);
+        Assert.Single(feedback.RecentRatings);
+
+        var (ackedIdeas, ackedReplies) = reopened.AckFeedback(
+            new[] { idea.Id },
+            new[] { reply!.Id },
+            "drop-c");
+        Assert.Equal(1, ackedIdeas);
+        Assert.Equal(1, ackedReplies);
+
+        var feedbackAfterAck = reopened.GetFeedback(unconsumedOnly: true, limit: 25);
+        Assert.Empty(feedbackAfterAck.Ideas);
+        Assert.Empty(feedbackAfterAck.Replies);
+
+        var ideasList = reopened.ListIdeas(10);
+        Assert.Single(ideasList);
+        Assert.Equal("consumed", ideasList[0].Status);
+        Assert.Equal("drop-c", ideasList[0].ConsumedByDropId);
+    }
+
+    [Fact]
+    public void StoreAndValidationFailClosedOnBadInputsAndWrongSchemaVersion()
+    {
+        using var tmp = new TempStudioDir();
+        var store = new UiStudioStore(tmp.DbPath);
+
+        Assert.Throws<InvalidDataException>(() => store.UpsertDrop(SampleDrop("bad id!")));
+        Assert.Throws<InvalidDataException>(() => store.UpsertDrop(SampleDrop("drop-bad-url") with
+        {
+            Pages = new[] { new StudioPageInput(1, "p1", "javascript:alert(1)") },
+        }));
+        Assert.Throws<InvalidDataException>(() => store.UpsertDrop(SampleDrop("drop-empty-pages", "single", 1) with
+        {
+            Pages = Array.Empty<StudioPageInput>(),
+        }));
+        Assert.Throws<InvalidDataException>(() => store.ListDrops("bogus", 10));
+        Assert.Throws<InvalidDataException>(() => store.ListDrops("all", 99));
+        Assert.Throws<InvalidDataException>(() => store.SetRating("drop-x", "great"));
+        Assert.Throws<InvalidDataException>(() => store.AddIdea("   "));
+        Assert.Null(store.AddReply("missing-drop", "hello"));
+
+        // Wrong schema_version fails closed on reopen
+        var csb = new SqliteConnectionStringBuilder { DataSource = tmp.DbPath, Pooling = false };
+        using (var conn = new SqliteConnection(csb.ConnectionString))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE meta SET value = '999' WHERE key = 'schema_version';";
+            cmd.ExecuteNonQuery();
+        }
+        Assert.Throws<InvalidDataException>(() => new UiStudioStore(tmp.DbPath));
+    }
+
+    [Fact]
+    public void BearerTokenComparisonIsExactAndFailClosed()
+    {
+        Assert.True(UiWorkflow.IsStudioBearerTokenValid("Bearer secret-token-123", "secret-token-123"));
+        Assert.True(UiWorkflow.IsStudioBearerTokenValid("bearer secret-token-123 ", "secret-token-123"));
+        Assert.False(UiWorkflow.IsStudioBearerTokenValid("Bearer wrong-token", "secret-token-123"));
+        Assert.False(UiWorkflow.IsStudioBearerTokenValid("Basic c2VjcmV0", "secret-token-123"));
+        Assert.False(UiWorkflow.IsStudioBearerTokenValid("Bearer secret-token-123", ""));
+        Assert.False(UiWorkflow.IsStudioBearerTokenValid("", "secret-token-123"));
+    }
+
+    [Fact]
+    public async Task StudioRoutesEnforceAdminOnlyAndBearerScopingOverHttp()
+    {
+        using var tmp = new TempStudioDir();
+        var authPath = Path.Combine(tmp.Root, "auth.json");
+        var salt = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
+        static string Hash(string pw, string s)
+        {
+            var saltBytes = Convert.FromBase64String(s);
+            var dk = Rfc2898DeriveBytes.Pbkdf2(pw, saltBytes, UiAuth.Pbkdf2Iterations, HashAlgorithmName.SHA256, 32);
+            return $"{UiAuth.PasswordHashPrefix}${UiAuth.Pbkdf2Iterations}${s}${Convert.ToBase64String(dk)}";
+        }
+        File.WriteAllText(authPath, JsonSerializer.Serialize(new
+        {
+            version = 2,
+            enabled = true,
+            secret = "test-secret-0123456789abcdef0123456789abcdef",
+            accounts = new[]
+            {
+                new { username = UiLoginLinks.OwnerLogin, passwordHash = Hash("owner-pass", salt) },
+                new { username = "austin", passwordHash = Hash("member-pass", salt) },
+            },
+        }));
+
+        var auth = UiAuth.CreateFromSettings(new Settings { UiAuthFilePath = authPath });
+        Assert.NotNull(auth);
+        Assert.True(auth!.TryLogin(UiLoginLinks.OwnerLogin, "owner-pass", "127.0.0.1", out var ownerCookie, out _));
+        Assert.True(auth.TryLogin("austin", "member-pass", "127.0.0.1", out var memberCookie, out _));
+
+        var token = "studio-bearer-token-abcdef";
+        var settings = new Settings
+        {
+            ImageDownloadBaseFolder = tmp.Root,
+            UiStudioDbPath = tmp.DbPath,
+            UiStudioSyncToken = token,
+        };
+        var studio = new UiStudioStore(tmp.DbPath);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var app = builder.Build();
+        app.Use(async (ctx, next) =>
+        {
+            var path = ctx.Request.Path.Value ?? "/";
+            var bearerOutcome = await UiWorkflow.TryHandleStudioBearerAuthAsync(ctx, path, settings.UiStudioSyncToken, "127.0.0.1");
+            if (bearerOutcome == false) return;
+            if (bearerOutcome == true) { await next(); return; }
+
+            if (auth.TryValidateCookie(ctx.Request.Cookies[auth.SessionCookieName], out var user))
+            {
+                ctx.Items["micUser"] = user;
+                var admin = user == UiLoginLinks.OwnerLogin;
+                if (!admin && (path.StartsWith("/api/admin/", StringComparison.OrdinalIgnoreCase) || path is "/studio.html"))
+                {
+                    ctx.Response.StatusCode = 403;
+                    return;
+                }
+                await next();
+                return;
+            }
+            ctx.Response.StatusCode = 401;
+        });
+        UiWorkflow.MapStudioRoutes(app, settings, auth, studio);
+        app.MapGet("/api/admin/summary", (HttpContext ctx) =>
+            (ctx.Items["micUser"] as string) == UiLoginLinks.OwnerLogin ? Results.Ok("admin") : Results.StatusCode(403));
+        app.MapGet("/studio.html", () => Results.Text("studio-page"));
+
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        // 1. Unauthenticated -> 401
+        using (var r = await http.GetAsync("/api/admin/studio/drops"))
+            Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode);
+
+        // 2. Non-admin member cookie -> 403 on both API and studio.html
+        using (var req = new HttpRequestMessage(HttpMethod.Get, "/api/admin/studio/drops"))
+        {
+            req.Headers.Add("Cookie", $"{auth.SessionCookieName}={memberCookie}");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+        }
+        using (var req = new HttpRequestMessage(HttpMethod.Get, "/studio.html"))
+        {
+            req.Headers.Add("Cookie", $"{auth.SessionCookieName}={memberCookie}");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+        }
+
+        // 3. Invalid Bearer -> 401 fail-closed even with valid owner cookie
+        using (var req = new HttpRequestMessage(HttpMethod.Get, "/api/admin/studio/drops"))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "wrong-token");
+            req.Headers.Add("Cookie", $"{auth.SessionCookieName}={ownerCookie}");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode);
+        }
+
+        // 4. Valid Bearer does NOT grant access outside /api/admin/studio/*
+        using (var req = new HttpRequestMessage(HttpMethod.Get, "/api/admin/summary"))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode);
+        }
+
+        // 5. Valid Bearer publishes drop & lists it
+        var dropJson = JsonSerializer.Serialize(SampleDrop("http-drop-1", "single", 1));
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/drops"))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            req.Content = new StringContent(dropJson, Encoding.UTF8, "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        }
+
+        // 6. Owner cookie write without X-Mic-Manage -> 403 CSRF guard
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/ideas"))
+        {
+            req.Headers.Add("Cookie", $"{auth.SessionCookieName}={ownerCookie}");
+            req.Content = new StringContent("{\"body\":\"No CSRF header\"}", Encoding.UTF8, "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+        }
+
+        // 7. Owner cookie write WITH X-Mic-Manage: 1 -> 200 OK
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/ideas"))
+        {
+            req.Headers.Add("Cookie", $"{auth.SessionCookieName}={ownerCookie}");
+            req.Headers.Add("X-Mic-Manage", "1");
+            req.Content = new StringContent("{\"body\":\"Flood aftermath comic\"}", Encoding.UTF8, "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        }
+
+        await app.StopAsync();
+    }
+}

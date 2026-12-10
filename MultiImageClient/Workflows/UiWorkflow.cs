@@ -172,6 +172,7 @@ namespace MultiImageClient
             var promptArchive = new UiPromptArchive(
                 UiPromptArchive.ResolveDbPath(settings),
                 UiPromptArchive.ResolveInstanceId(settings));
+            var studioStore = new UiStudioStore(UiStudioStore.ResolveDbPath(settings));
             var telemetry = new UiTelemetryStore(UiTelemetryStore.ResolveDirectory(settings));
             var allowEmptyArchiveCreator = auth == null || !auth.IsEnforced
                 || settings.UiEnvironmentController
@@ -306,6 +307,13 @@ namespace MultiImageClient
                         await next();
                         return;
                     }
+                    var bearerOutcome = await TryHandleStudioBearerAuthAsync(ctx, path, settings.UiStudioSyncToken, ClientIpForThrottle(ctx));
+                    if (bearerOutcome == false) return;
+                    if (bearerOutcome == true)
+                    {
+                        await next();
+                        return;
+                    }
                     if (auth.TryValidateCookie(ctx.Request.Cookies[auth.SessionCookieName], out var user))
                     {
                         ctx.Items["micUser"] = user;
@@ -329,7 +337,7 @@ namespace MultiImageClient
                                 || path.StartsWith("/api/people", StringComparison.OrdinalIgnoreCase)
                                 || path.StartsWith("/api/environment/", StringComparison.OrdinalIgnoreCase)
                                 || path.StartsWith("/api/logs/", StringComparison.OrdinalIgnoreCase)
-                                || path is "/people.html" or "/admin.html" or "/prompt-archive.html"))
+                                || path is "/people.html" or "/admin.html" or "/prompt-archive.html" or "/studio.html"))
                             || (policy != null && ((!policy.GoalLoops && (path.StartsWith("/api/goal-loops", StringComparison.OrdinalIgnoreCase) || path is "/goal.html" or "/recap.html"))
                                 || (!policy.Video && path.StartsWith("/api/video-jobs", StringComparison.OrdinalIgnoreCase))
                                 || (!policy.PromptRewrite && path.StartsWith("/api/prompt/advice", StringComparison.OrdinalIgnoreCase))
@@ -709,6 +717,14 @@ namespace MultiImageClient
                         {
                             available = promptArchive.Exists,
                             pageUrl = "prompt-archive.html",
+                        }
+                        : null,
+                    studio = IsPromptArchiveAdmin(ctx, auth)
+                        ? new
+                        {
+                            available = true,
+                            pageUrl = "studio.html",
+                            unreadCount = studioStore.GetUnreadCount(),
                         }
                         : null,
                 });
@@ -2832,6 +2848,7 @@ namespace MultiImageClient
 
             MapCommunityRoutes(app, settings, auth, jobs, runner, visibility, favorites, community, vibecoders, environments, accountActivity);
             MapPromptArchiveRoutes(app, settings, auth, promptArchive);
+            MapStudioRoutes(app, settings, auth, studioStore);
             MapTelemetryRoutes(app, auth, telemetry);
 
             Logger.Log($"UI server starting on {url}  (build {UiBuildInfo.Describe}, wwwroot: {wwwroot})");

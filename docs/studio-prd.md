@@ -1,0 +1,36 @@
+# Private Admin-Only Overseer Creative Studio
+
+Date: 2026-12-10
+
+## Goal
+
+Provide an owner-only (`ernie`) mobile-friendly subpage (`studio.html`) inside MultiImageClient (shared across local, AVE, and Vibecoders) where Overseer's periodic Creative Studio publishes surprising single images and change-driven multi-page comics, and where Ernest submits new seed ideas, ratings, and replies on the go without notifications.
+
+## Security and Storage Contract
+
+| Requirement | Settled Behavior |
+|---|---|
+| Admin-only isolation | Accessible only to `ernie` (`UiLoginLinks.OwnerLogin`) on authenticated instances, and locally when `UiAuth` is not enforced. Non-admin users receive HTTP `403` on `/studio.html` and every `/api/admin/studio/*` endpoint, `studio: null` in `/api/config`, and hidden `#studio-link`. |
+| Scoped automation bearer token | `Settings.UiStudioSyncToken` authorizes Bearer access strictly on `/api/admin/studio/*` using `CryptographicOperations.FixedTimeEquals`. Invalid Bearer headers fail closed with HTTP `401` (`invalid_studio_token`) without falling through to cookies. Bearer tokens never grant access to HTML pages or any non-studio endpoint. |
+| Browser CSRF guard | Cookie-authenticated write endpoints under `/api/admin/studio/*` require `X-Mic-Manage: 1` (failing closed with HTTP `403` `missing_manage_header`). |
+| Disk-backed storage (resident memory rule) | Zero drops, replies, or ideas remain cached in process memory. Storage lives in SQLite (`studio.sqlite3` or `Settings.UiStudioDbPath`, `PRAGMA journal_mode = DELETE`) with schema version `1` verified on open. On `tpbeta`, AVE and Vibecoders share `/var/lib/multiimageclient-studio/studio.sqlite3` via Linux group `mic-studio` and POSIX default ACLs. |
+| Fail-closed validation | Wrong `schema_version`, invalid drop IDs, out-of-range limits (`> 50`) or page counts (`1..12`), non-`https://` / non-`/api/jobs/` image URLs, empty bodies, and oversized payloads (`> 512 KiB`) fail closed with structured `{ error, code }` JSON and log diagnostics via `Logger.Log` without echoing secrets or prompt text. |
+
+## HTTP API (`Cache-Control: no-store`)
+
+- `GET /api/admin/studio/drops?filter=unread|all|loved&limit=25&before=...`
+- `GET /api/admin/studio/drops/{id}`
+- `POST /api/admin/studio/drops` — idempotently upserts a drop while preserving existing `seen_at_utc` and `rating`.
+- `POST /api/admin/studio/drops/{id}/seen` — idempotently marks seen and returns updated `unreadCount`.
+- `POST /api/admin/studio/drops/{id}/rating` — sets `""`, `"love"`, or `"meh"`.
+- `POST /api/admin/studio/drops/{id}/reply` — appends a text reply on a drop.
+- `GET /api/admin/studio/ideas` / `POST /api/admin/studio/ideas` — lists or queues a new owner idea/feedback entry (`status = 'queued' | 'consumed'`).
+- `GET /api/admin/studio/feedback?unconsumed=1&limit=25` / `POST /api/admin/studio/feedback/ack` — Overseer polling and atomic acknowledgment after publishing a drop.
+
+## Files
+
+- `ImageGenerationClasses/Settings.cs` (`UiStudioDbPath`, `UiStudioSyncToken`)
+- `MultiImageClient/Implementation/UiStudioStore.cs`
+- `MultiImageClient/Workflows/UiWorkflow.Studio.cs`, `UiWorkflow.cs`
+- `MultiImageClient/Ui/wwwroot/studio.html`, `studio.js`, `index.html`, `app.js`, `environment-storage.js`
+- `MultiImageClient.Tests/UiStudioTests.cs`

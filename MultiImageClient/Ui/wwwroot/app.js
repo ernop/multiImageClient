@@ -145,6 +145,7 @@ const Gpt2GuidanceTextKey = "gpt2GuidanceTextV2";
 // CreatedBy attribution.
 let authInfo = { enabled: false, user: "", profile: null };
 let promptArchiveConfig = null;
+let studioConfig = null;
 let clientInstanceId = "";
 let clientBuildCommit = "";
 let profileServerVersion = -1;
@@ -605,6 +606,7 @@ async function loadConfig() {
   }
   authInfo = cfg.auth || authInfo;
   promptArchiveConfig = cfg.promptArchive || null;
+  studioConfig = cfg.studio || null;
   generatorPreferences = loadGeneratorPreferences(cfg);
   migrateLegacyGpt2GuidancePreference(generatorPreferences);
   if (storedPersonalConfigurationError) {
@@ -3300,6 +3302,13 @@ function applyAuthState() {
   el("people-link").hidden = !authInfo.canManagePeople;
   const archiveLink = el("prompt-archive-link");
   if (archiveLink) archiveLink.hidden = !promptArchiveConfig;
+  const studioLink = el("studio-link");
+  if (studioLink) {
+    studioLink.hidden = !studioConfig;
+    if (studioConfig) {
+      studioLink.textContent = studioConfig.unreadCount > 0 ? `studio (${studioConfig.unreadCount})` : "studio";
+    }
+  }
   if (window.MicEnvironment) el("environment-name").textContent = window.MicEnvironment.name;
   if (authInfo.enabled && authInfo.user) {
     const serverName = authInfo.profile?.displayName || "";
@@ -9241,6 +9250,27 @@ async function openSharedJobFromUrl() {
     const promptText = data?.item?.promptText;
     if (typeof promptText !== "string" || !promptText.trim()) {
       throw new Error("Archive prompt response was missing promptText.");
+    }
+    applyViewedPromptToComposer(promptText);
+    history.replaceState(null, "", location.pathname);
+    promptBox.focus();
+    return;
+  }
+  const studioDropRaw = params.get("studioDrop");
+  if (studioDropRaw !== null) {
+    const cleanId = studioDropRaw.trim();
+    if (!/^[A-Za-z0-9_-]{4,64}$/.test(cleanId)) {
+      throw new Error("Invalid studio drop ID.");
+    }
+    const response = await fetch(apiUrl(`api/admin/studio/drops/${encodeURIComponent(cleanId)}`), { cache: "no-store" });
+    if (response.status === 401) { location.reload(); return; }
+    const parsed = await readApiResponse(response);
+    if (!parsed.ok) {
+      throw new Error(parsed.error || `Studio drop could not load (${parsed.status}).`);
+    }
+    const promptText = parsed.json?.drop?.sourcePrompt || parsed.json?.drop?.pages?.[0]?.prompt;
+    if (typeof promptText !== "string" || !promptText.trim()) {
+      throw new Error("Studio drop had no source prompt.");
     }
     applyViewedPromptToComposer(promptText);
     history.replaceState(null, "", location.pathname);
