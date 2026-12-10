@@ -332,6 +332,29 @@
         : `Page ${currentIdx + 1} of ${pagesCount}${currentPage.title ? ` · ${currentPage.title}` : ""}`;
       comicBar.append(el("strong", null, pageLabel));
 
+      const barActions = el("div");
+      barActions.style.display = "flex";
+      barActions.style.gap = "6px";
+      barActions.style.alignItems = "center";
+
+      if (viewMode !== "all") {
+        const pagePromptBtn = el("button", "studio-btn", "Page prompt");
+        pagePromptBtn.type = "button";
+        pagePromptBtn.style.minHeight = "32px";
+        pagePromptBtn.style.padding = "4px 10px";
+        pagePromptBtn.addEventListener("click", () => {
+          state.openNoteDrops.add(drop.id);
+          if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
+          renderDrops();
+          const target = document.getElementById(`drop-${drop.id}-prompt-p${currentPage.pageNum}`);
+          if (target) {
+            target.open = true;
+            target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        });
+        barActions.append(pagePromptBtn);
+      }
+
       const modeToggle = el("button", "studio-btn", viewMode === "all" ? "Page view" : "All pages");
       modeToggle.type = "button";
       modeToggle.style.minHeight = "32px";
@@ -344,7 +367,8 @@
           markDropSeen(drop).catch((err) => showError(err.message));
         }
       });
-      comicBar.append(modeToggle);
+      barActions.append(modeToggle);
+      comicBar.append(barActions);
       card.append(comicBar);
 
       if (viewMode === "all") {
@@ -433,7 +457,7 @@
     });
 
     const noteOpen = state.openNoteDrops.has(drop.id);
-    const noteBtn = el("button", `studio-btn${noteOpen ? " active" : ""}`, "Studio note");
+    const noteBtn = el("button", `studio-btn${noteOpen ? " active" : ""}`, "Prompt & reasoning");
     noteBtn.type = "button";
     noteBtn.setAttribute("aria-expanded", String(noteOpen));
     noteBtn.addEventListener("click", () => {
@@ -452,7 +476,7 @@
       card.append(renderReplyDrawer(drop));
     }
     if (noteOpen) {
-      card.append(renderNoteDrawer(drop));
+      card.append(renderReasoningDrawer(drop));
     }
 
     return card;
@@ -503,8 +527,67 @@
     return drawer;
   }
 
-  function renderNoteDrawer(drop) {
+  function buildTraceSection(title, badgeText, openByDefault, id) {
+    const details = el("details", "studio-trace-section");
+    if (openByDefault) details.open = true;
+    if (id) details.id = id;
+    const summary = el("summary");
+    summary.append(el("span", "studio-trace-summary-title", title));
+    if (badgeText) summary.append(el("span", "studio-pill", badgeText));
+    const body = el("div", "studio-trace-body");
+    details.append(summary, body);
+    return { details, body };
+  }
+
+  function appendContextGroup(parent, heading, items) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    parent.append(el("strong", null, heading));
+    const ul = el("ul", "studio-context-list");
+    for (const item of items) {
+      ul.append(el("li", null, String(item)));
+    }
+    parent.append(ul);
+  }
+
+  function formatFullChainText(drop) {
+    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+    const parts = [`${drop.title} (${drop.kind} · ${drop.mode} · ${drop.styleLabel})`];
+    const metaBits = [
+      `author: ${drop.authorModel}`,
+      drop.splitWriterModel ? `split: ${drop.splitWriterModel}` : "",
+      drop.imageModels?.length ? `render: ${drop.imageModels.join(", ")}` : "",
+      trace.triggeredBy ? `trigger: ${trace.triggeredBy}` : "",
+      trace.ideationConversationId ? `session: ${trace.ideationConversationId}` : "",
+    ].filter(Boolean);
+    if (metaBits.length) parts.push(metaBits.join(" | "));
+    if (drop.studioNote) parts.push(`Artist note:\n${drop.studioNote}`);
+    if (drop.sparks?.length) parts.push(`Sparks: ${drop.sparks.join(" · ")}`);
+    if (trace.planningNotes) parts.push(`Planning reasoning:\n${trace.planningNotes}`);
+    if (Array.isArray(trace.ideationSteps) && trace.ideationSteps.length) {
+      const stepLines = trace.ideationSteps.map((s, idx) => {
+        const calls = Array.isArray(s.toolCalls) && s.toolCalls.length
+          ? "Tools: " + s.toolCalls.map((c) => `${c.name}(${c.summary || ""})`).join("; ")
+          : "";
+        return [`[Step ${s.stepIndex ?? idx}]`, calls, s.thinking || ""].filter(Boolean).join("\n");
+      });
+      parts.push(`Model thinking & research trace:\n${stepLines.join("\n\n")}`);
+    }
+    if (drop.sourcePrompt) parts.push(`${drop.kind === "comic" ? "Source premise" : "Prompt"}:\n${drop.sourcePrompt}`);
+    if (trace.splitInstruction) parts.push(`PromptSplit instruction:\n${trace.splitInstruction}`);
+    if (trace.splitPlan?.reason) {
+      parts.push(`PromptSplit reason (${trace.splitPlan.model || drop.splitWriterModel || ""}):\n${trace.splitPlan.reason}`);
+    }
+    if (drop.pages?.length) {
+      const pageTexts = drop.pages.map((p, i) => `Page ${p.pageNum ?? i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt || ""}`);
+      parts.push(`Final image prompts:\n${pageTexts.join("\n\n")}`);
+    }
+    return parts.join("\n\n---\n\n");
+  }
+
+  function renderReasoningDrawer(drop) {
     const drawer = el("div", "studio-drawer");
+    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+
     if (drop.studioNote) {
       drawer.append(el("p", "studio-note-body", drop.studioNote));
     }
@@ -517,47 +600,172 @@
       }
       drawer.append(sparksRow);
     }
+
     const details = el("div", "studio-drop-meta");
     details.style.marginBottom = "10px";
+    if (trace.triggeredBy) details.append(el("span", "studio-pill", `trigger: ${trace.triggeredBy}`));
+    if (drop.authorModel) details.append(el("span", "studio-pill", `author: ${drop.authorModel}`));
     if (drop.splitWriterModel) details.append(el("span", "studio-pill", `split: ${drop.splitWriterModel}`));
+    if (drop.imageModels?.length) details.append(el("span", "studio-pill", `img: ${drop.imageModels.join(", ")}`));
     if (typeof drop.estimatedCostUsd === "number") {
       details.append(el("span", "studio-pill", `est. $${drop.estimatedCostUsd.toFixed(3)}`));
     }
+    if (trace.ideationConversationId) {
+      details.append(el("span", "studio-pill", `session: ${String(trace.ideationConversationId).slice(0, 12)}`));
+    }
     drawer.append(details);
 
-    const promptText = drop.sourcePrompt || drop.pages?.[0]?.prompt || "";
-    if (promptText) {
-      drawer.append(el("strong", null, drop.kind === "comic" ? "Source premise" : "Prompt"));
-      drawer.append(el("pre", "studio-prompt-pre", promptText));
+    if (trace.planningNotes) {
+      const planSec = buildTraceSection("Planning reasoning (Why this idea?)", "author rationale", true);
+      planSec.body.append(el("p", "studio-note-body", trace.planningNotes));
+      drawer.append(planSec.details);
     }
-    if (drop.kind === "comic" && drop.pages?.length) {
+
+    const steps = Array.isArray(trace.ideationSteps) ? trace.ideationSteps : [];
+    if (steps.length > 0) {
+      const totalChars = steps.reduce((acc, s) => acc + (s.thinking ? String(s.thinking).length : 0), 0);
+      const badge = `${steps.length} step${steps.length === 1 ? "" : "s"} · ${Math.max(1, Math.round(totalChars / 1000))}k chars`;
+      const thinkSec = buildTraceSection("Model thinking & research trace", badge, false);
+      steps.forEach((step, idx) => {
+        const card = el("div", "studio-trace-step");
+        const header = el("div", "studio-drop-meta");
+        header.append(el("strong", null, `Step ${step.stepIndex ?? idx}`));
+        if (Array.isArray(step.toolCalls)) {
+          for (const tc of step.toolCalls) {
+            const label = tc.summary ? `${tc.name}: ${tc.summary}` : String(tc.name || "tool");
+            header.append(el("span", "studio-tool-pill", label));
+          }
+        }
+        card.append(header);
+        if (step.thinking) {
+          card.append(el("pre", "studio-thinking-pre", step.thinking));
+        }
+        thinkSec.body.append(card);
+      });
+      drawer.append(thinkSec.details);
+    }
+
+    const ctx = trace.contextSummary && typeof trace.contextSummary === "object" ? trace.contextSummary : null;
+    if (ctx) {
+      const counts = [];
+      if (ctx.phoneIdeas?.length) counts.push(`${ctx.phoneIdeas.length} idea`);
+      if (ctx.miicRecentCount) counts.push(`${ctx.miicRecentCount} miic`);
+      if (ctx.xBookmarksCount) counts.push(`${ctx.xBookmarksCount} bmk`);
+      if (ctx.xLikesCount) counts.push(`${ctx.xLikesCount} likes`);
+      if (ctx.chatsCount) counts.push(`${ctx.chatsCount} chats`);
+      if (ctx.commitsCount) counts.push(`${ctx.commitsCount} commits`);
+      const ctxSec = buildTraceSection("Context fed into ideation", counts.join(" · ") || "sources", false);
+      appendContextGroup(ctxSec.body, "Phone ideas / explicit seeds", ctx.phoneIdeas);
+      appendContextGroup(ctxSec.body, "Recent drop replies", ctx.dropReplies);
+      appendContextGroup(ctxSec.body, "Recent MultiImageClient prompts", ctx.miicRecentSamples);
+      appendContextGroup(ctxSec.body, "2022–2026 prompt archive samples", ctx.miicArchiveSamples);
+      appendContextGroup(ctxSec.body, "X bookmarks & likes", [...(ctx.xBookmarks || []), ...(ctx.xLikes || [])]);
+      appendContextGroup(ctxSec.body, "AI chats & voice/notes", [...(ctx.chats || []), ...(ctx.notes || [])]);
+      appendContextGroup(ctxSec.body, "Manifold markets", ctx.manifoldMarkets);
+      appendContextGroup(ctxSec.body, "Local project commits", ctx.gitCommits);
+      drawer.append(ctxSec.details);
+    }
+
+    const promptText = drop.sourcePrompt || drop.pages?.[0]?.prompt || "";
+    const splitPlan = trace.splitPlan && typeof trace.splitPlan === "object" ? trace.splitPlan : null;
+    if (drop.kind === "comic" || splitPlan || trace.splitInstruction || trace.styleNote) {
+      const splitSec = buildTraceSection(
+        drop.kind === "comic" ? "Source premise & PromptSplit decision" : "Source brief & style plan",
+        splitPlan?.imageCount ? `${splitPlan.imageCount}p · ${splitPlan.suggestedShape || trace.shape || "auto"}` : (trace.shape || ""),
+        drop.kind === "comic" || Boolean(splitPlan)
+      );
+      if (trace.styleNote || trace.shape) {
+        const metaLine = el("div", "studio-drop-meta");
+        metaLine.style.marginBottom = "8px";
+        if (trace.shape) metaLine.append(el("span", "studio-pill", `shape: ${trace.shape}`));
+        if (trace.styleNote) metaLine.append(el("span", null, `Style note: ${trace.styleNote}`));
+        splitSec.body.append(metaLine);
+      }
+      if (splitPlan?.reason) {
+        splitSec.body.append(el("strong", null, `PromptSplit reason (${splitPlan.model || drop.splitWriterModel || "splitter"}):`));
+        splitSec.body.append(el("p", "studio-note-body", splitPlan.reason));
+      }
+      if (trace.splitInstruction) {
+        splitSec.body.append(el("strong", null, "Split instruction"));
+        splitSec.body.append(el("pre", "studio-prompt-pre", trace.splitInstruction));
+      }
+      if (promptText) {
+        splitSec.body.append(el("strong", null, drop.kind === "comic" ? "Source premise passed to PromptSplit" : "Source prompt"));
+        splitSec.body.append(el("pre", "studio-prompt-pre", promptText));
+      }
+      drawer.append(splitSec.details);
+    }
+
+    const pagesCount = drop.pages?.length || 0;
+    const renderSec = buildTraceSection(
+      drop.kind === "comic" ? `Final image prompts (${pagesCount} pages)` : "Final image prompt",
+      drop.imageModels?.join(", ") || "",
+      true
+    );
+    const activePageIdx = state.pageIndexByDrop.get(drop.id) || 0;
+    const jobsById = new Map((Array.isArray(trace.renderJobs) ? trace.renderJobs : []).map((j) => [j.jobId, j]));
+    if (drop.kind !== "comic") {
+      const p = drop.pages?.[0];
+      const jobId = drop.localJobIds?.[0];
+      const jobMeta = jobId ? jobsById.get(jobId) : null;
+      const pMeta = el("div", "studio-drop-meta");
+      if (p?.generator) pMeta.append(el("span", "studio-pill", p.generator));
+      if (p?.width && p?.height) pMeta.append(el("span", "studio-pill", `${p.width}×${p.height}`));
+      if (jobMeta?.detail) pMeta.append(el("span", "studio-pill", `detail: ${jobMeta.detail}`));
+      if (jobId) pMeta.append(el("span", "studio-pill", `job: ${jobId}`));
+      if (pMeta.childNodes.length) renderSec.body.append(pMeta);
+      if (p?.prompt || promptText) {
+        renderSec.body.append(el("pre", "studio-prompt-pre", p?.prompt || promptText));
+      }
+    } else {
       drop.pages.forEach((p, idx) => {
         if (!p.prompt) return;
-        drawer.append(el("strong", null, `Page ${idx + 1}${p.title ? ` · ${p.title}` : ""}`));
-        drawer.append(el("pre", "studio-prompt-pre", p.prompt));
+        const jobId = drop.localJobIds?.[idx];
+        const sizeLabel = p.width && p.height ? `${p.width}×${p.height}` : "";
+        const badge = [p.generator, sizeLabel].filter(Boolean).join(" · ");
+        const pageSec = buildTraceSection(
+          `Page ${p.pageNum ?? idx + 1}${p.title ? ` · ${p.title}` : ""}`,
+          badge,
+          idx === activePageIdx || pagesCount <= 3,
+          `drop-${drop.id}-prompt-p${p.pageNum ?? idx + 1}`
+        );
+        if (jobId) {
+          const jMeta = el("div", "studio-drop-meta");
+          jMeta.append(el("span", "studio-pill", `job: ${jobId}`));
+          pageSec.body.append(jMeta);
+        }
+        pageSec.body.append(el("pre", "studio-prompt-pre", p.prompt));
+        renderSec.body.append(pageSec.details);
       });
     }
+    drawer.append(renderSec.details);
 
     const row = el("div", "studio-idea-actions");
     const copyBtn = el("button", "studio-btn", "Copy prompt");
     copyBtn.type = "button";
+    const copyChainBtn = el("button", "studio-btn", "Copy full chain");
+    copyChainBtn.type = "button";
     const copyStatus = el("span", "studio-status-inline");
-    copyBtn.addEventListener("click", async () => {
-      const full = drop.kind === "comic"
-        ? drop.pages.map((p, i) => `Page ${i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt}`).join("\n\n")
-        : promptText;
+    const doCopy = async (text, label) => {
       try {
-        await navigator.clipboard.writeText(full);
+        await navigator.clipboard.writeText(text);
         copyStatus.className = "studio-status-inline ok";
-        copyStatus.textContent = "Copied";
+        copyStatus.textContent = label;
       } catch (err) {
         copyStatus.className = "studio-status-inline err";
         copyStatus.textContent = `Copy failed: ${err.message}`;
       }
+    };
+    copyBtn.addEventListener("click", () => {
+      const full = drop.kind === "comic"
+        ? drop.pages.map((p, i) => `Page ${i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt}`).join("\n\n")
+        : (drop.pages?.[0]?.prompt || promptText);
+      doCopy(full, "Copied prompt");
     });
+    copyChainBtn.addEventListener("click", () => doCopy(formatFullChainText(drop), "Copied chain"));
     const openLink = el("a", "studio-nav-link", "Open in composer");
     openLink.href = `./?studioDrop=${encodeURIComponent(drop.id)}`;
-    row.append(copyBtn, openLink, copyStatus);
+    row.append(copyBtn, copyChainBtn, openLink, copyStatus);
     drawer.append(row);
     return drawer;
   }

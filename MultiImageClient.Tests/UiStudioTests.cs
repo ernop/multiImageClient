@@ -33,8 +33,20 @@ public sealed class UiStudioTests
         }
     }
 
-    private static StudioDropUpsert SampleDrop(string id = "drop-001", string kind = "comic", int pages = 2) =>
-        new(
+    private static StudioDropUpsert SampleDrop(string id = "drop-001", string kind = "comic", int pages = 2)
+    {
+        using var traceDoc = JsonDocument.Parse(
+            """
+            {
+              "triggeredBy": "schedule",
+              "planningNotes": "Chose the flood diary spark after rejecting a static diagram.",
+              "ideationSteps": [
+                { "stepIndex": 1, "thinking": "Checking historical sea wall heights.", "toolCalls": [{ "name": "search_web", "summary": "1953 sea wall" }] }
+              ],
+              "splitPlan": { "model": "manager-gemini-4-neon", "imageCount": 2, "suggestedShape": "portrait", "reason": "Before and after eras" }
+            }
+            """);
+        return new(
             Id: id,
             CreatedAtUtc: "2026-12-10T18:00:00Z",
             Title: kind == "comic" ? "After the Sea Wall Held" : "Far Side Bench",
@@ -56,7 +68,9 @@ public sealed class UiStudioTests
                 Height: 1536,
                 Generator: "google3")).ToList(),
             EstimatedCostUsd: 0.116,
-            LocalJobIds: new[] { "abc123" });
+            LocalJobIds: new[] { "abc123" },
+            PlanningTrace: traceDoc.RootElement.Clone());
+    }
 
     [Fact]
     public void StorePersistsDropsPreservesRatingsAndTracksFeedbackAcrossReopen()
@@ -97,6 +111,8 @@ public sealed class UiStudioTests
         Assert.Equal("love", fetched.Rating);
         Assert.Equal(seenAt, fetched.SeenAtUtc);
         Assert.Equal(3, fetched.Pages.Count);
+        Assert.True(fetched.PlanningTrace.HasValue);
+        Assert.Equal("Before and after eras", fetched.PlanningTrace!.Value.GetProperty("splitPlan").GetProperty("reason").GetString());
 
         var loved = reopened.ListDrops("loved", 10);
         Assert.Single(loved.Drops);
@@ -132,6 +148,21 @@ public sealed class UiStudioTests
         var store = new UiStudioStore(tmp.DbPath);
 
         Assert.Throws<InvalidDataException>(() => store.UpsertDrop(SampleDrop("bad id!")));
+        using (var badTraceDoc = JsonDocument.Parse("[1, 2, 3]"))
+        {
+            Assert.Throws<InvalidDataException>(() => store.UpsertDrop(SampleDrop("drop-bad-trace") with
+            {
+                PlanningTrace = badTraceDoc.RootElement.Clone(),
+            }));
+        }
+        var giantString = JsonSerializer.Serialize(new { padding = new string('x', 205_000) });
+        using (var giantDoc = JsonDocument.Parse(giantString))
+        {
+            Assert.Throws<InvalidDataException>(() => store.UpsertDrop(SampleDrop("drop-huge-trace") with
+            {
+                PlanningTrace = giantDoc.RootElement.Clone(),
+            }));
+        }
         Assert.Throws<InvalidDataException>(() => store.UpsertDrop(SampleDrop("drop-bad-url") with
         {
             Pages = new[] { new StudioPageInput(1, "p1", "javascript:alert(1)") },
@@ -156,6 +187,88 @@ public sealed class UiStudioTests
             cmd.ExecuteNonQuery();
         }
         Assert.Throws<InvalidDataException>(() => new UiStudioStore(tmp.DbPath));
+    }
+
+    [Fact]
+    public void StoreMigratesV1DatabaseToV2WithoutLosingExistingRows()
+    {
+        using var tmp = new TempStudioDir();
+        var csb = new SqliteConnectionStringBuilder { DataSource = tmp.DbPath, Pooling = false };
+        using (var conn = new SqliteConnection(csb.ConnectionString))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText =
+                """
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO meta (key, value) VALUES ('schema_version', '1');
+                CREATE TABLE studio_drops (
+                    id TEXT PRIMARY KEY,
+                    created_at_utc TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('single', 'comic')),
+                    mode TEXT NOT NULL,
+                    style_label TEXT NOT NULL,
+                    author_model TEXT NOT NULL,
+                    image_models_json TEXT NOT NULL,
+                    split_writer_model TEXT NOT NULL DEFAULT '',
+                    studio_note TEXT NOT NULL,
+                    sparks_json TEXT NOT NULL,
+                    source_prompt TEXT NOT NULL,
+                    pages_json TEXT NOT NULL,
+                    estimated_cost_usd REAL NOT NULL DEFAULT 0,
+                    local_job_ids_json TEXT NOT NULL DEFAULT '[]',
+                    seen_at_utc TEXT,
+                    rating TEXT NOT NULL DEFAULT '' CHECK(rating IN ('', 'love', 'meh')),
+                    rating_updated_at_utc TEXT
+                );
+                INSERT INTO studio_drops (
+                    id, created_at_utc, title, kind, mode, style_label,
+                    author_model, image_models_json, studio_note, sparks_json,
+                    source_prompt, pages_json, estimated_cost_usd, rating
+                ) VALUES (
+                    'legacy-drop-1', '2026-12-10T10:00:00Z', 'Legacy Drop', 'single', 'Deadpan', 'Cel',
+                    'opus', '["gpt26-sunburst"]', 'Old note', '["spark1"]',
+                    'Old prompt', '[{"pageNum":1,"title":"p1","imageUrl":"https://example.com/1.png","prompt":"Old prompt"}]',
+                    0.25, 'love'
+                );
+                CREATE TABLE studio_drop_replies (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    drop_id TEXT NOT NULL REFERENCES studio_drops(id) ON DELETE CASCADE,
+                    created_at_utc TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    consumed_at_utc TEXT,
+                    consumed_by_drop_id TEXT
+                );
+                INSERT INTO studio_drop_replies (drop_id, created_at_utc, body) VALUES ('legacy-drop-1', '2026-12-10T10:05:00Z', 'Keep me');
+                CREATE TABLE studio_ideas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at_utc TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'consumed')),
+                    consumed_at_utc TEXT,
+                    consumed_by_drop_id TEXT
+                );
+                INSERT INTO studio_ideas (created_at_utc, body) VALUES ('2026-12-10T10:06:00Z', 'Existing idea');
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        var migrated = new UiStudioStore(tmp.DbPath);
+        var legacy = migrated.GetDrop("legacy-drop-1");
+        Assert.NotNull(legacy);
+        Assert.Equal("Legacy Drop", legacy!.Title);
+        Assert.Equal("love", legacy.Rating);
+        Assert.Null(legacy.PlanningTrace);
+        Assert.Single(legacy.Replies);
+        Assert.Equal("Keep me", legacy.Replies[0].Body);
+        Assert.Single(migrated.ListIdeas(10));
+
+        // Verify schema_version updated to 2 and new planningTrace writes work
+        migrated.UpsertDrop(SampleDrop("new-after-v2", "comic", 2));
+        var updated = migrated.GetDrop("new-after-v2");
+        Assert.NotNull(updated);
+        Assert.True(updated!.PlanningTrace.HasValue);
     }
 
     [Fact]

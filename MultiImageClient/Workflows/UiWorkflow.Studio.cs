@@ -14,7 +14,7 @@ namespace MultiImageClient
 {
     public partial class UiWorkflow
     {
-        private const int MaxStudioBodyBytes = 512 * 1024;
+        private const int MaxStudioBodyBytes = 1024 * 1024;
 
         private sealed record StudioRatingRequest(string? Rating);
         private sealed record StudioTextBodyRequest(string? Body);
@@ -76,7 +76,7 @@ namespace MultiImageClient
         {
             if (ctx.Request.ContentLength is > MaxStudioBodyBytes)
             {
-                return (false, default, RejectStudio(ctx, 413, "payload_too_large", "Request payload exceeds 512 KiB limit."));
+                return (false, default, RejectStudio(ctx, 413, "payload_too_large", "Request payload exceeds 1 MiB limit."));
             }
             string raw;
             using (var ms = new MemoryStream())
@@ -86,7 +86,7 @@ namespace MultiImageClient
                 while ((read = await ctx.Request.Body.ReadAsync(buffer, 0, buffer.Length, ctx.RequestAborted)) > 0)
                 {
                     if (ms.Length + read > MaxStudioBodyBytes)
-                        return (false, default, RejectStudio(ctx, 413, "payload_too_large", "Request payload exceeds 512 KiB limit."));
+                        return (false, default, RejectStudio(ctx, 413, "payload_too_large", "Request payload exceeds 1 MiB limit."));
                     ms.Write(buffer, 0, read);
                 }
                 raw = Encoding.UTF8.GetString(ms.ToArray());
