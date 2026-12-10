@@ -36,7 +36,9 @@ namespace MultiImageClient
         IReadOnlyList<StudioPageInput> Pages,
         double EstimatedCostUsd,
         IReadOnlyList<string>? LocalJobIds,
-        JsonElement? PlanningTrace = null);
+        JsonElement? PlanningTrace = null,
+        string Status = "published",
+        string ErrorMessage = "");
 
     public sealed record StudioDropReply(
         long Id,
@@ -66,7 +68,9 @@ namespace MultiImageClient
         string Rating,
         string? RatingUpdatedAtUtc,
         IReadOnlyList<StudioDropReply> Replies,
-        JsonElement? PlanningTrace = null);
+        JsonElement? PlanningTrace = null,
+        string Status = "published",
+        string ErrorMessage = "");
 
     public sealed record StudioIdea(
         long Id,
@@ -101,7 +105,7 @@ namespace MultiImageClient
     public sealed class UiStudioStore
     {
         public const string FileName = "studio.sqlite3";
-        private const string SchemaVersion = "2";
+        private const string SchemaVersion = "3";
         private const int MaxPageSize = 50;
         private const int MaxDropPages = 12;
         private const int MaxBodyChars = 4000;
@@ -110,6 +114,7 @@ namespace MultiImageClient
         private static readonly Regex DropIdRegex = new(@"\A[A-Za-z0-9_-]{4,64}\z", RegexOptions.Compiled);
         private static readonly HashSet<string> AllowedFilters = new(StringComparer.Ordinal) { "unread", "all", "loved" };
         private static readonly HashSet<string> AllowedKinds = new(StringComparer.Ordinal) { "single", "comic" };
+        private static readonly HashSet<string> AllowedStatuses = new(StringComparer.Ordinal) { "published", "rejected", "failed" };
         private static readonly HashSet<string> AllowedRatings = new(StringComparer.Ordinal) { "", "love", "meh" };
         private static readonly JsonSerializerOptions ReadJsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -183,6 +188,7 @@ namespace MultiImageClient
                     if (hasMeta)
                     {
                         MigrateV1ToV2IfNeeded(conn);
+                        MigrateV2ToV3IfNeeded(conn);
                         VerifySchemaVersion(conn);
                     }
                     else
@@ -202,7 +208,7 @@ namespace MultiImageClient
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL
                     );
-                    INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '2');
+                    INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '3');
 
                     CREATE TABLE IF NOT EXISTS studio_drops (
                         id TEXT PRIMARY KEY,
@@ -221,6 +227,8 @@ namespace MultiImageClient
                         estimated_cost_usd REAL NOT NULL DEFAULT 0,
                         local_job_ids_json TEXT NOT NULL DEFAULT '[]',
                         planning_trace_json TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'published' CHECK(status IN ('published', 'rejected', 'failed')),
+                        error_message TEXT NOT NULL DEFAULT '',
                         seen_at_utc TEXT,
                         rating TEXT NOT NULL DEFAULT '' CHECK(rating IN ('', 'love', 'meh')),
                         rating_updated_at_utc TEXT
@@ -307,6 +315,45 @@ namespace MultiImageClient
             tx.Commit();
         }
 
+        private static void MigrateV2ToV3IfNeeded(SqliteConnection conn)
+        {
+            using var verCmd = conn.CreateCommand();
+            verCmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
+            var ver = verCmd.ExecuteScalar() as string;
+            if (!string.Equals(ver, "2", StringComparison.Ordinal))
+                return;
+
+            using var tx = conn.BeginTransaction();
+            var existingCols = new HashSet<string>(StringComparer.Ordinal);
+            using (var colCmd = conn.CreateCommand())
+            {
+                colCmd.Transaction = tx;
+                colCmd.CommandText = "PRAGMA table_info(studio_drops);";
+                using var reader = colCmd.ExecuteReader();
+                while (reader.Read())
+                    existingCols.Add(reader.GetString(1));
+            }
+            if (!existingCols.Contains("status"))
+            {
+                using var alterCmd = conn.CreateCommand();
+                alterCmd.Transaction = tx;
+                alterCmd.CommandText = "ALTER TABLE studio_drops ADD COLUMN status TEXT NOT NULL DEFAULT 'published' CHECK(status IN ('published', 'rejected', 'failed'));";
+                alterCmd.ExecuteNonQuery();
+            }
+            if (!existingCols.Contains("error_message"))
+            {
+                using var alterCmd = conn.CreateCommand();
+                alterCmd.Transaction = tx;
+                alterCmd.CommandText = "ALTER TABLE studio_drops ADD COLUMN error_message TEXT NOT NULL DEFAULT '';";
+                alterCmd.ExecuteNonQuery();
+            }
+            using var upCmd = conn.CreateCommand();
+            upCmd.Transaction = tx;
+            upCmd.CommandText = "UPDATE meta SET value = '3' WHERE key = 'schema_version';";
+            upCmd.ExecuteNonQuery();
+            tx.Commit();
+        }
+
         private static void VerifySchemaVersion(SqliteConnection conn)
         {
             using var cmd = conn.CreateCommand();
@@ -380,10 +427,13 @@ namespace MultiImageClient
             return clean;
         }
 
-        private static List<StudioPageInput> ValidatePages(IReadOnlyList<StudioPageInput>? pages)
+        private static List<StudioPageInput> ValidatePages(IReadOnlyList<StudioPageInput>? pages, bool allowEmpty)
         {
             if (pages == null || pages.Count == 0)
+            {
+                if (allowEmpty) return new List<StudioPageInput>();
                 throw new InvalidDataException("pages must contain at least one page.");
+            }
             if (pages.Count > MaxDropPages)
                 throw new InvalidDataException($"pages supports at most {MaxDropPages} pages.");
             var clean = new List<StudioPageInput>(pages.Count);
@@ -442,6 +492,10 @@ namespace MultiImageClient
             var kind = (input.Kind ?? "").Trim().ToLowerInvariant();
             if (!AllowedKinds.Contains(kind))
                 throw new InvalidDataException("kind must be 'single' or 'comic'.");
+            var status = string.IsNullOrWhiteSpace(input.Status) ? "published" : input.Status.Trim().ToLowerInvariant();
+            if (!AllowedStatuses.Contains(status))
+                throw new InvalidDataException("status must be 'published', 'rejected', or 'failed'.");
+            var errorMessage = ValidateOptionalText(input.ErrorMessage, "errorMessage", 4000);
             var mode = ValidateRequiredText(input.Mode, "mode", 80);
             var styleLabel = ValidateRequiredText(input.StyleLabel, "styleLabel", 160);
             var authorModel = ValidateRequiredText(input.AuthorModel, "authorModel", 120);
@@ -450,7 +504,7 @@ namespace MultiImageClient
             var studioNote = ValidateOptionalText(input.StudioNote, "studioNote", 8000);
             var sparks = ValidateStringList(input.Sparks, "sparks", requiredNonEmpty: false, maxItems: 20, maxChars: 400);
             var sourcePrompt = ValidateOptionalText(input.SourcePrompt, "sourcePrompt", 32_000);
-            var pages = ValidatePages(input.Pages);
+            var pages = ValidatePages(input.Pages, allowEmpty: status != "published");
             if (!double.IsFinite(input.EstimatedCostUsd) || input.EstimatedCostUsd < 0 || input.EstimatedCostUsd > 500)
                 throw new InvalidDataException("estimatedCostUsd must be between 0 and 500.");
             var localJobIds = ValidateStringList(input.LocalJobIds, "localJobIds", requiredNonEmpty: false, maxItems: 24, maxChars: 64);
@@ -469,11 +523,12 @@ namespace MultiImageClient
                         id, created_at_utc, title, kind, mode, style_label,
                         author_model, image_models_json, split_writer_model, studio_note,
                         sparks_json, source_prompt, pages_json, estimated_cost_usd,
-                        local_job_ids_json, planning_trace_json
+                        local_job_ids_json, planning_trace_json, status, error_message
                     ) VALUES (
                         @id, @created, @title, @kind, @mode, @style,
                         @author, @imageModels, @splitWriter, @note,
-                        @sparks, @sourcePrompt, @pages, @cost, @localJobs, @planningTrace
+                        @sparks, @sourcePrompt, @pages, @cost, @localJobs, @planningTrace,
+                        @status, @errorMessage
                     )
                     ON CONFLICT(id) DO UPDATE SET
                         created_at_utc = excluded.created_at_utc,
@@ -490,7 +545,9 @@ namespace MultiImageClient
                         pages_json = excluded.pages_json,
                         estimated_cost_usd = excluded.estimated_cost_usd,
                         local_job_ids_json = excluded.local_job_ids_json,
-                        planning_trace_json = excluded.planning_trace_json;
+                        planning_trace_json = excluded.planning_trace_json,
+                        status = excluded.status,
+                        error_message = excluded.error_message;
                     """;
                 cmd.Parameters.AddWithValue("@id", id);
                 cmd.Parameters.AddWithValue("@created", createdAt);
@@ -508,6 +565,8 @@ namespace MultiImageClient
                 cmd.Parameters.AddWithValue("@cost", input.EstimatedCostUsd);
                 cmd.Parameters.AddWithValue("@localJobs", JsonSerializer.Serialize(localJobIds));
                 cmd.Parameters.AddWithValue("@planningTrace", planningTraceJson);
+                cmd.Parameters.AddWithValue("@status", status);
+                cmd.Parameters.AddWithValue("@errorMessage", errorMessage);
                 cmd.ExecuteNonQuery();
                 tx.Commit();
                 return CountUnread(conn);
@@ -580,7 +639,7 @@ namespace MultiImageClient
                     author_model, image_models_json, split_writer_model, studio_note,
                     sparks_json, source_prompt, pages_json, estimated_cost_usd,
                     local_job_ids_json, seen_at_utc, rating, rating_updated_at_utc,
-                    planning_trace_json
+                    planning_trace_json, status, error_message
                 FROM studio_drops
                 {whereSql}
                 ORDER BY created_at_utc DESC, id DESC
@@ -588,7 +647,7 @@ namespace MultiImageClient
                 """;
             cmd.Parameters.AddWithValue("@limit", limit);
 
-            var rawRows = new List<(string Id, string CreatedAt, string Title, string Kind, string Mode, string Style, string Author, string ImageModelsJson, string SplitWriter, string Note, string SparksJson, string SourcePrompt, string PagesJson, double Cost, string LocalJobsJson, string? SeenAt, string Rating, string? RatingAt, string PlanningTraceJson)>();
+            var rawRows = new List<(string Id, string CreatedAt, string Title, string Kind, string Mode, string Style, string Author, string ImageModelsJson, string SplitWriter, string Note, string SparksJson, string SourcePrompt, string PagesJson, double Cost, string LocalJobsJson, string? SeenAt, string Rating, string? RatingAt, string PlanningTraceJson, string Status, string ErrorMessage)>();
             using (var reader = cmd.ExecuteReader())
             {
                 while (reader.Read())
@@ -612,7 +671,9 @@ namespace MultiImageClient
                         reader.IsDBNull(15) ? null : reader.GetString(15),
                         reader.GetString(16),
                         reader.IsDBNull(17) ? null : reader.GetString(17),
-                        reader.GetString(18)));
+                        reader.GetString(18),
+                        reader.GetString(19),
+                        reader.GetString(20)));
                 }
             }
 
@@ -637,7 +698,9 @@ namespace MultiImageClient
                 Rating: r.Rating,
                 RatingUpdatedAtUtc: r.RatingAt,
                 Replies: repliesByDrop.TryGetValue(r.Id, out var list) ? list : Array.Empty<StudioDropReply>(),
-                PlanningTrace: ParsePlanningTrace(r.PlanningTraceJson))).ToList();
+                PlanningTrace: ParsePlanningTrace(r.PlanningTraceJson),
+                Status: r.Status,
+                ErrorMessage: r.ErrorMessage)).ToList();
 
             return new StudioDropsPage(drops, unreadCount, totalCount, lovedCount);
         }
@@ -655,7 +718,7 @@ namespace MultiImageClient
                     author_model, image_models_json, split_writer_model, studio_note,
                     sparks_json, source_prompt, pages_json, estimated_cost_usd,
                     local_job_ids_json, seen_at_utc, rating, rating_updated_at_utc,
-                    planning_trace_json
+                    planning_trace_json, status, error_message
                 FROM studio_drops
                 WHERE id = @id
                 LIMIT 1;
@@ -683,6 +746,8 @@ namespace MultiImageClient
             var rating = reader.GetString(16);
             var ratingAt = reader.IsDBNull(17) ? null : reader.GetString(17);
             var planningTraceJson = reader.GetString(18);
+            var status = reader.GetString(19);
+            var errorMessage = reader.GetString(20);
             reader.Close();
 
             var repliesByDrop = FetchRepliesByDrop(conn, new[] { rowId });
@@ -706,7 +771,9 @@ namespace MultiImageClient
                 Rating: rating,
                 RatingUpdatedAtUtc: ratingAt,
                 Replies: repliesByDrop.TryGetValue(rowId, out var list) ? list : Array.Empty<StudioDropReply>(),
-                PlanningTrace: ParsePlanningTrace(planningTraceJson));
+                PlanningTrace: ParsePlanningTrace(planningTraceJson),
+                Status: status,
+                ErrorMessage: errorMessage);
         }
 
         private static Dictionary<string, List<StudioDropReply>> FetchRepliesByDrop(SqliteConnection conn, IReadOnlyList<string> dropIds)

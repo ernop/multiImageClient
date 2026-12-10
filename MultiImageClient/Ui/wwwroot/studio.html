@@ -240,6 +240,35 @@
   .studio-drop.is-unread {
     border-color: var(--accent);
   }
+  .studio-drop.is-rejected {
+    border-color: var(--err);
+  }
+  .studio-pill.rejected {
+    background: var(--err);
+    border-color: var(--err);
+    color: #fff;
+  }
+  .studio-rejection-box {
+    padding: 12px;
+    background: var(--err-bg);
+    border-bottom: 1px solid var(--err);
+    color: var(--err-ink);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .studio-rejection-reason {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+    padding: 8px 10px;
+    background: var(--card);
+    border: 1px solid var(--err);
+    border-radius: 6px;
+    color: var(--ink);
+  }
   .studio-drop-head {
     padding: 12px;
     border-bottom: 1px solid var(--line-subtle);
@@ -562,6 +591,6 @@
 </div>
 
 <script src="telemetry.js?v=20261126"></script>
-<script src="studio.js?v=20261210-studio-v2"></script>
+<script src="studio.js?v=20261210-studio-v3"></script>
 </body>
 </html>

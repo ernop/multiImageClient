@@ -13,6 +13,7 @@
     pageIndexByDrop: new Map(),
     viewModeByDrop: new Map(), // "page" | "all"
     openNoteDrops: new Set(),
+    closedNoteDrops: new Set(),
     openReplyDrops: new Set(),
     showAllIdeas: false,
     lightbox: {
@@ -286,19 +287,23 @@
   }
 
   function renderDropCard(drop) {
-    const card = el("article", `studio-drop${drop.seenAtUtc ? "" : " is-unread"}`);
+    const isRejected = drop.status === "rejected" || drop.status === "failed";
+    const card = el("article", `studio-drop${drop.seenAtUtc ? "" : " is-unread"}${isRejected ? " is-rejected" : ""}`);
     card.id = `drop-${drop.id}`;
 
     const head = el("div", "studio-drop-head");
     const titleRow = el("div", "studio-drop-title-row");
     const titleEl = el("h2", "studio-drop-title", drop.title);
     titleRow.append(titleEl);
-    if (!drop.seenAtUtc) {
+    if (isRejected) {
+      titleRow.append(el("span", "studio-pill rejected", drop.status === "rejected" ? "rejected" : "failed"));
+    } else if (!drop.seenAtUtc) {
       titleRow.append(el("span", "studio-pill unread", "new"));
     }
 
+    const pages = Array.isArray(drop.pages) ? drop.pages : [];
+    const pagesCount = pages.length;
     const meta = el("div", "studio-drop-meta");
-    const pagesCount = drop.pages?.length || 1;
     meta.append(el("span", "studio-pill", drop.kind === "comic" ? `comic · ${pagesCount}p` : "single"));
     meta.append(el("span", "studio-pill", drop.mode));
     meta.append(el("span", "studio-pill", drop.styleLabel));
@@ -310,11 +315,20 @@
     head.append(titleRow, meta);
     card.append(head);
 
+    if (isRejected) {
+      const box = el("div", "studio-rejection-box");
+      box.append(el("strong", null, drop.status === "rejected" ? "Image generation rejected — prompt & reasoning preserved" : "Image generation failed — prompt & reasoning preserved"));
+      box.append(el("pre", "studio-rejection-reason", drop.errorMessage || "Generator returned no output."));
+      card.append(box);
+    }
+
     const isMultiPage = pagesCount > 1;
     const viewMode = state.viewModeByDrop.get(drop.id) || "page";
 
-    if (!isMultiPage) {
-      const p = drop.pages[0];
+    if (pagesCount === 0) {
+      // Rejected or failed before producing any images
+    } else if (!isMultiPage) {
+      const p = pages[0];
       const img = el("img", "studio-media-img");
       img.src = p.imageUrl;
       img.alt = drop.title;
@@ -326,7 +340,7 @@
       state.pageIndexByDrop.set(drop.id, currentIdx);
 
       const comicBar = el("div", "studio-comic-bar");
-      const currentPage = drop.pages[currentIdx];
+      const currentPage = pages[currentIdx];
       const pageLabel = viewMode === "all"
         ? `All ${pagesCount} pages`
         : `Page ${currentIdx + 1} of ${pagesCount}${currentPage.title ? ` · ${currentPage.title}` : ""}`;
@@ -456,15 +470,23 @@
       renderDrops();
     });
 
-    const noteOpen = state.openNoteDrops.has(drop.id);
+    const noteOpen = isRejected ? !state.closedNoteDrops.has(drop.id) : state.openNoteDrops.has(drop.id);
     const noteBtn = el("button", `studio-btn${noteOpen ? " active" : ""}`, "Prompt & reasoning");
     noteBtn.type = "button";
     noteBtn.setAttribute("aria-expanded", String(noteOpen));
     noteBtn.addEventListener("click", () => {
-      if (noteOpen) state.openNoteDrops.delete(drop.id);
-      else {
-        state.openNoteDrops.add(drop.id);
-        if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
+      if (isRejected) {
+        if (noteOpen) state.closedNoteDrops.add(drop.id);
+        else {
+          state.closedNoteDrops.delete(drop.id);
+          if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
+        }
+      } else {
+        if (noteOpen) state.openNoteDrops.delete(drop.id);
+        else {
+          state.openNoteDrops.add(drop.id);
+          if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
+        }
       }
       renderDrops();
     });
@@ -704,7 +726,7 @@
     );
     const activePageIdx = state.pageIndexByDrop.get(drop.id) || 0;
     const jobsById = new Map((Array.isArray(trace.renderJobs) ? trace.renderJobs : []).map((j) => [j.jobId, j]));
-    if (drop.kind !== "comic") {
+    if (drop.kind !== "comic" || pagesCount === 0) {
       const p = drop.pages?.[0];
       const jobId = drop.localJobIds?.[0];
       const jobMeta = jobId ? jobsById.get(jobId) : null;
@@ -757,7 +779,7 @@
       }
     };
     copyBtn.addEventListener("click", () => {
-      const full = drop.kind === "comic"
+      const full = (drop.kind === "comic" && drop.pages?.length)
         ? drop.pages.map((p, i) => `Page ${i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt}`).join("\n\n")
         : (drop.pages?.[0]?.prompt || promptText);
       doCopy(full, "Copied prompt");

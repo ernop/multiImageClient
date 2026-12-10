@@ -178,6 +178,29 @@ public sealed class UiStudioTests
         Assert.Null(store.AddReply("missing-drop", "hello"));
 
         // Wrong schema_version fails closed on reopen
+        Assert.Throws<InvalidDataException>(() => store.UpsertDrop(SampleDrop("drop-bad-status") with
+        {
+            Status = "unknown",
+        }));
+        Assert.Throws<InvalidDataException>(() => store.UpsertDrop(SampleDrop("drop-empty-published", "single", 1) with
+        {
+            Status = "published",
+            Pages = Array.Empty<StudioPageInput>(),
+        }));
+
+        // Rejected drops can persist with zero rendered pages and surface their exact reason
+        store.UpsertDrop(SampleDrop("drop-rejected-1", "single", 1) with
+        {
+            Pages = Array.Empty<StudioPageInput>(),
+            Status = "rejected",
+            ErrorMessage = "gpt26-flare: Your request was rejected by the safety system.",
+        });
+        var rejected = store.GetDrop("drop-rejected-1");
+        Assert.NotNull(rejected);
+        Assert.Equal("rejected", rejected!.Status);
+        Assert.Contains("safety system", rejected.ErrorMessage);
+        Assert.Empty(rejected.Pages);
+
         var csb = new SqliteConnectionStringBuilder { DataSource = tmp.DbPath, Pooling = false };
         using (var conn = new SqliteConnection(csb.ConnectionString))
         {
@@ -264,11 +287,74 @@ public sealed class UiStudioTests
         Assert.Equal("Keep me", legacy.Replies[0].Body);
         Assert.Single(migrated.ListIdeas(10));
 
-        // Verify schema_version updated to 2 and new planningTrace writes work
+        // Verify schema_version updated to 3 and new planningTrace + status writes work
         migrated.UpsertDrop(SampleDrop("new-after-v2", "comic", 2));
         var updated = migrated.GetDrop("new-after-v2");
         Assert.NotNull(updated);
-        Assert.True(updated!.PlanningTrace.HasValue);
+        Assert.Equal("published", updated!.Status);
+        Assert.True(updated.PlanningTrace.HasValue);
+
+        using var v3Conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = tmp.DbPath, Pooling = false }.ConnectionString);
+        v3Conn.Open();
+        using var verCmd = v3Conn.CreateCommand();
+        verCmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
+        Assert.Equal("3", verCmd.ExecuteScalar() as string);
+    }
+
+    [Fact]
+    public void StoreMigratesV2DatabaseToV3WithoutLosingExistingRows()
+    {
+        using var tmp = new TempStudioDir();
+        var csb = new SqliteConnectionStringBuilder { DataSource = tmp.DbPath, Pooling = false };
+        using (var conn = new SqliteConnection(csb.ConnectionString))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText =
+                """
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO meta (key, value) VALUES ('schema_version', '2');
+                CREATE TABLE studio_drops (
+                    id TEXT PRIMARY KEY,
+                    created_at_utc TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('single', 'comic')),
+                    mode TEXT NOT NULL,
+                    style_label TEXT NOT NULL,
+                    author_model TEXT NOT NULL,
+                    image_models_json TEXT NOT NULL,
+                    split_writer_model TEXT NOT NULL DEFAULT '',
+                    studio_note TEXT NOT NULL,
+                    sparks_json TEXT NOT NULL,
+                    source_prompt TEXT NOT NULL,
+                    pages_json TEXT NOT NULL,
+                    estimated_cost_usd REAL NOT NULL DEFAULT 0,
+                    local_job_ids_json TEXT NOT NULL DEFAULT '[]',
+                    planning_trace_json TEXT NOT NULL DEFAULT '',
+                    seen_at_utc TEXT,
+                    rating TEXT NOT NULL DEFAULT '' CHECK(rating IN ('', 'love', 'meh')),
+                    rating_updated_at_utc TEXT
+                );
+                INSERT INTO studio_drops (
+                    id, created_at_utc, title, kind, mode, style_label,
+                    author_model, image_models_json, studio_note, sparks_json,
+                    source_prompt, pages_json, estimated_cost_usd, planning_trace_json
+                ) VALUES (
+                    'v2-drop-1', '2026-12-10T11:00:00Z', 'V2 Drop', 'single', 'Deadpan', 'Cel',
+                    'gpt-6-astra', '["gpt26-sunburst"]', 'Note', '["spark1"]',
+                    'Prompt', '[{"pageNum":1,"title":"p1","imageUrl":"https://example.com/1.png","prompt":"Prompt"}]',
+                    0.25, '{"planningNotes":"From v2"}'
+                );
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        var migrated = new UiStudioStore(tmp.DbPath);
+        var v2 = migrated.GetDrop("v2-drop-1");
+        Assert.NotNull(v2);
+        Assert.Equal("published", v2!.Status);
+        Assert.Equal("", v2.ErrorMessage);
+        Assert.Equal("From v2", v2.PlanningTrace!.Value.GetProperty("planningNotes").GetString());
     }
 
     [Fact]
