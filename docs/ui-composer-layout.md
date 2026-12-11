@@ -339,4 +339,27 @@ Owner request (2026-11-28): allow pipe (`|`) prompt fanout inside the composer s
 Implementation: `prompt-fanout.js`, `index.html`, `app.js`, `style.css`.
 Tests: `Ui/tests/prompt-fanout.test.js`, `tools/test-pipe-fanout-browser.cjs`.
 
+## Mobile uncluttered fullscreen viewer — 2026-12-11
+
+Owner request (2026-12-11): open mobile image viewing directly in an uncluttered edge-to-edge fullscreen mode with subtle exit UI, plus a toggle to inspect the full details panel.
+
+- **Default entry on phones (`PhoneLayoutQuery`):**
+  - Tapping a generated image on portrait or landscape phones opens `#image-viewer` directly in `.mobile-fullscreen` mode: solid `#000` full-viewport stage (`inset: 0`, zero border or outer margin) with `#image-viewer-status`, `#image-viewer-preload`, and `#image-viewer-resize` hidden.
+  - Opening a describe (`resultKind === "text"`) item directly keeps the details panel visible so the returned text reads immediately.
+  - Desktop viewports (`!PhoneLayoutQuery.matches`) remain unchanged, and resizing a phone viewer past the phone media query automatically exits `.mobile-fullscreen` into normal shrink-wrapped layout.
+  - `#image-viewer-stage` uses an explicit `#000` background so dark mode (`--ink: #f8faff`) keeps a dark viewing stage.
+  - `.copy-prompt-wrap` wraps within narrow phone and multi-column group headers (`flex-wrap: wrap; max-width: 100%`) so no card widens the mobile layout viewport and clips fullscreen corner controls.
+- **Subtle exit and details controls:**
+  - `#image-viewer-mobile-controls` sits in the safe-area top-right corner with two translucent dark-glass buttons in crisp `#fff` ink (no gray text): **details** (`#image-viewer-mobile-details`) and **×** (`#image-viewer-mobile-close`).
+  - Tapping the image stage in mobile fullscreen toggles `.mobile-chrome-hidden` (setting `inert` and `aria-hidden="true"` on the corner controls) for zero-chrome inspection; horizontal swipe stepping suppresses trailing stage clicks so swipes never accidentally toggle controls.
+  - Tapping **details** switches to the full `#image-viewer-status` panel, which exposes a phone-only header row (`#image-viewer-mobile-status-bar`) with **fullscreen** (`#image-viewer-enter-fullscreen`) and **close ×** (`#image-viewer-details-close`). Tapping the image stage in mobile details view also returns to uncluttered fullscreen when not zoomed in.
+  - Phone Back, **×**, **close ×**, and Escape close the viewer cleanly while preserving the single viewer history entry.
+- **Preloading and failure observability:**
+  - Atomic preview-first presentation stays intact: `#image-viewer-awaiting-pixels` and `#image-viewer-preview-badge` (repositioned to top-left in mobile fullscreen so they never collide with top-right controls) remain visible until full-resolution pixels decode.
+  - Load or missing-item failures render an inline `#image-viewer-stage-error` banner with one-tap **retry** / **details** recovery and reveal the corner controls so fullscreen never strands users on a blank stage.
+
+Implementation: `index.html`, `style.css`, `image-viewer.js`.
+Tests: `tools/test-mobile-viewer-fullscreen-browser.cjs`, `tools/test-phone-layout-browser.cjs`.
+
+
 

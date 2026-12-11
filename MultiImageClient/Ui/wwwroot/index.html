@@ -11,7 +11,7 @@
 <script src="theme.js?v=20261128-dark-mode"></script>
 <title>MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="stylesheet" href="style.css?v=20261201-describe-layout">
+<link rel="stylesheet" href="style.css?v=20261211-mobile-fullscreen">
 <link rel="stylesheet" href="mcphee/mcphee.css?v=20261208-mcphee-3-14-1">
 </head>
 <body class="composer-page">
@@ -667,6 +667,25 @@
         <strong>preview</strong>
         <span>not full resolution</span>
       </div>
+      <div id="image-viewer-mobile-controls" aria-label="Fullscreen viewer controls">
+        <button id="image-viewer-mobile-details" type="button"
+          title="Show image details and actions"
+          aria-label="Show image details and actions">details</button>
+        <button id="image-viewer-mobile-close" type="button"
+          title="Close image viewer"
+          aria-label="Close image viewer">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="image-viewer-stage-error" hidden role="alert">
+        <span id="image-viewer-stage-error-text"></span>
+        <div id="image-viewer-stage-error-actions">
+          <button id="image-viewer-stage-retry" type="button" hidden>retry</button>
+          <button id="image-viewer-stage-details" type="button" hidden>details</button>
+        </div>
+      </div>
       <div id="image-viewer-help" hidden>
         <div id="image-viewer-help-panel">
           <h2>Viewer navigation and controls</h2>
@@ -676,6 +695,14 @@
       </div>
     </div>
     <div id="image-viewer-status">
+      <div id="image-viewer-mobile-status-bar">
+        <button id="image-viewer-enter-fullscreen" type="button"
+          title="Return to uncluttered fullscreen view"
+          aria-label="Return to uncluttered fullscreen view">fullscreen</button>
+        <button id="image-viewer-details-close" type="button"
+          title="Close image viewer"
+          aria-label="Close image viewer">close &times;</button>
+      </div>
       <div id="image-viewer-meta-row">
         <span id="image-viewer-generator"></span>
         <div id="image-viewer-copy-wrap" class="copy-prompt-wrap" hidden>
@@ -1132,7 +1159,7 @@
 <script src="app.js?v=20261208-mcphee-3-14-1"></script>
 <script src="activity-center.js?v=20261119-pipeline"></script>
 <script src="sketch-composer.js?v=20261201-describe-layout"></script>
-<script src="image-viewer.js?v=20261201-describe-layout"></script>
+<script src="image-viewer.js?v=20261211-mobile-fullscreen"></script>
 <script src="prompt-pipeline.js?v=20261201-contact-sheet"></script>
 </body>
 </html>

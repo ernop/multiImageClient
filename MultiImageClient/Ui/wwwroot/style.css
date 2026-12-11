@@ -644,6 +644,7 @@ body.logs-open { overflow: hidden; }
 }
 @media (prefers-reduced-motion: reduce) {
   .activity-decoration-icons { animation: none; }
+  #image-viewer-mobile-controls { transition: none; }
 }
 #activity-options {
   display: grid;
@@ -2313,7 +2314,8 @@ body.image-viewer-open { overflow: hidden; }
   box-shadow: 0 12px 42px rgba(20, 22, 31, 0.42);
 }
 /* Dark stage: the unused area around the image fades away instead of
-   glowing white, so the image itself carries the frame. */
+   glowing white, so the image itself carries the frame. Explicit #000 keeps
+   the stage black in both light and dark themes (--ink flips white in dark mode). */
 #image-viewer-stage {
   position: relative;
   display: flex;
@@ -2322,7 +2324,7 @@ body.image-viewer-open { overflow: hidden; }
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  background: var(--ink);
+  background: #000;
 }
 /* Fill the stage and let object-fit letterbox: images draw at the largest
    undistorted size the stage allows, upscaling small ones on big monitors. */
@@ -2442,6 +2444,51 @@ body.image-viewer-open { overflow: hidden; }
   left: 8px;
   top: calc(50% + 10px);
 }
+/* Mobile fullscreen corner controls and details-bar header stay hidden on desktop. */
+#image-viewer-mobile-controls,
+#image-viewer-mobile-status-bar {
+  display: none;
+}
+/* Stage-level error banner: keeps load/missing-item failures visible and
+   recoverable even when mobile uncluttered fullscreen hides the status bar. */
+#image-viewer-stage-error {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 20px);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 10px 14px;
+  color: #fff;
+  background: rgba(138, 28, 28, 0.94);
+  border: 1px solid #fff;
+  border-radius: 6px;
+  font: 600 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  text-align: center;
+}
+#image-viewer-stage-error[hidden] { display: none; }
+#image-viewer-stage-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+#image-viewer-stage-error-actions button {
+  min-height: 34px;
+  padding: 5px 12px;
+  color: #000;
+  background: #fff;
+  border: 1px solid #fff;
+  border-radius: 999px;
+  font: 700 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+#image-viewer-stage-error-actions button[hidden] { display: none; }
 /* Temporary, trivially dismissable shortcut overlay — allowed over the stage. */
 #image-viewer-help {
   position: absolute;
@@ -5291,6 +5338,7 @@ body.image-viewer-open { overflow: hidden; }
 }
 .split-group-parts .job-prompt-toggle,
 .split-group-parts .copy-prompt-wrap { order: 2; }
+.split-group-parts .copy-prompt-wrap { flex-wrap: wrap; max-width: 100%; }
 .split-group-parts .job-meta {
   order: 2;
   flex: 1 1 auto;
@@ -5587,6 +5635,8 @@ body.image-viewer-open { overflow: hidden; }
 .rewrite-group-items .copy-prompt-wrap,
 .describe-viz-group-items .job-prompt-toggle,
 .describe-viz-group-items .copy-prompt-wrap { order: 2; }
+.rewrite-group-items .copy-prompt-wrap,
+.describe-viz-group-items .copy-prompt-wrap { flex-wrap: wrap; max-width: 100%; }
 .rewrite-group-items .job-meta,
 .describe-viz-group-items .job-meta {
   order: 2;
@@ -6592,7 +6642,7 @@ html[data-theme="dark"] .mcphee-formality-selected:hover {
     -webkit-line-clamp: 6;
   }
   .job-prompt-toggle { order: 2; }
-  .copy-prompt-wrap { order: 2; }
+  .copy-prompt-wrap { order: 2; flex-wrap: wrap; max-width: 100%; }
   .job-meta {
     order: 2;
     flex: 1 1 auto;
@@ -6611,6 +6661,50 @@ html[data-theme="dark"] .mcphee-formality-selected:hover {
   }
   #sketch-maximize { min-height: 36px; padding: 6px 12px; }
   #sketch-resize { width: 36px; height: 36px; }
+  #image-viewer-status {
+    padding: 8px 12px 10px;
+  }
+  #image-viewer-mobile-status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 6px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid var(--line-subtle);
+  }
+  #image-viewer-enter-fullscreen,
+  #image-viewer-details-close {
+    min-height: 34px;
+    padding: 5px 12px;
+    border-radius: 16px;
+    font: 700 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  #image-viewer-enter-fullscreen {
+    color: var(--accent-dark);
+    background: var(--surface-subtle);
+    border: 1px solid var(--accent);
+  }
+  #image-viewer-enter-fullscreen:hover,
+  #image-viewer-enter-fullscreen:focus-visible {
+    color: #fff;
+    background: var(--accent);
+    outline: none;
+  }
+  #image-viewer-details-close {
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--line);
+  }
+  #image-viewer-details-close:hover,
+  #image-viewer-details-close:focus-visible {
+    color: #fff;
+    background: var(--accent);
+    border-color: var(--accent);
+    outline: none;
+  }
   /* The bottom bar takes at most about a third of the screen, so the image
      keeps most of the window. It scrolls as one region, like the side column:
      nested scroll boxes are hard to use with a finger. */
@@ -6628,6 +6722,101 @@ html[data-theme="dark"] .mcphee-formality-selected:hover {
     overflow-y: visible;
   }
   #image-viewer-actions { flex-wrap: wrap; }
+  /* Uncluttered mobile fullscreen mode: edge-to-edge black stage, hidden
+     status panel and preload strip, subtle top-right details/exit controls. */
+  #image-viewer.mobile-fullscreen {
+    background: #000;
+  }
+  #image-viewer.mobile-fullscreen #image-viewer-window {
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    background: #000;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  #image-viewer.mobile-fullscreen #image-viewer-stage {
+    width: 100%;
+    height: 100%;
+    background: #000;
+  }
+  #image-viewer.mobile-fullscreen #image-viewer-status,
+  #image-viewer.mobile-fullscreen #image-viewer-preload,
+  #image-viewer.mobile-fullscreen #image-viewer-resize {
+    display: none;
+  }
+  #image-viewer.mobile-fullscreen #image-viewer-preview-badge {
+    top: calc(env(safe-area-inset-top, 0px) + 10px);
+    left: calc(env(safe-area-inset-left, 0px) + 10px);
+    right: auto;
+    align-items: flex-start;
+  }
+  #image-viewer.mobile-fullscreen .image-viewer-pane-label {
+    top: calc(env(safe-area-inset-top, 0px) + 10px);
+  }
+  #image-viewer.mobile-fullscreen #image-viewer-input-label {
+    left: calc(env(safe-area-inset-left, 0px) + 10px);
+  }
+  #image-viewer.mobile-fullscreen #image-viewer-stage.compare.stacked #image-viewer-output-label {
+    left: calc(env(safe-area-inset-left, 0px) + 10px);
+    top: calc(50% + 10px);
+  }
+  #image-viewer.mobile-fullscreen #image-viewer-mobile-controls {
+    position: absolute;
+    top: calc(env(safe-area-inset-top, 0px) + 10px);
+    right: calc(env(safe-area-inset-right, 0px) + 10px);
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.14s ease, visibility 0s linear 0s;
+  }
+  #image-viewer.mobile-fullscreen.mobile-chrome-hidden #image-viewer-mobile-controls {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.14s ease, visibility 0s linear 0.14s;
+  }
+  #image-viewer-mobile-details,
+  #image-viewer-mobile-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 36px;
+    color: #fff;
+    background: rgba(10, 12, 18, 0.36);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    border-radius: 999px;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    font: 600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #image-viewer-mobile-details {
+    padding: 0 12px;
+  }
+  #image-viewer-mobile-close {
+    width: 36px;
+    padding: 0;
+  }
+  #image-viewer-mobile-details:active,
+  #image-viewer-mobile-close:active,
+  #image-viewer-mobile-details:focus-visible,
+  #image-viewer-mobile-close:focus-visible {
+    background: rgba(10, 12, 18, 0.72);
+    border-color: #fff;
+    outline: none;
+  }
   /* The viewer backdrop already covers the bar; hiding it keeps the preload
      ticks in the same corner legible. */
   body.image-viewer-open #activity-panel { visibility: hidden; }

@@ -559,8 +559,92 @@ function prepareImageViewerWindow(prompts, current) {
   return currentEntry;
 }
 
+const imageViewerMobileControls = el("image-viewer-mobile-controls");
+const imageViewerMobileDetails = el("image-viewer-mobile-details");
+const imageViewerMobileClose = el("image-viewer-mobile-close");
+const imageViewerEnterFullscreen = el("image-viewer-enter-fullscreen");
+const imageViewerDetailsClose = el("image-viewer-details-close");
+const imageViewerStageError = el("image-viewer-stage-error");
+const imageViewerStageErrorText = el("image-viewer-stage-error-text");
+const imageViewerStageRetry = el("image-viewer-stage-retry");
+const imageViewerStageDetails = el("image-viewer-stage-details");
+
+let imageViewerMobileFullscreen = false;
+let imageViewerMobileChromeHidden = false;
+let imageViewerSuppressStageClickUntil = 0;
+
+function clearImageViewerWindowGeometry() {
+  imageViewerWindow.style.width = "";
+  imageViewerWindow.style.height = "";
+  imageViewerWindow.style.left = "";
+  imageViewerWindow.style.top = "";
+}
+
+function setImageViewerMobileChromeHidden(hidden) {
+  const next = Boolean(hidden) && imageViewerMobileFullscreen;
+  imageViewerMobileChromeHidden = next;
+  if (next && imageViewerMobileControls &&
+      document.activeElement instanceof Node &&
+      imageViewerMobileControls.contains(document.activeElement)) {
+    imageViewerWindow.focus({ preventScroll: true });
+  }
+  imageViewer.classList.toggle("mobile-chrome-hidden", next);
+  if (imageViewerMobileControls) {
+    imageViewerMobileControls.inert = next;
+    imageViewerMobileControls.setAttribute("aria-hidden", next ? "true" : "false");
+  }
+}
+
+function setImageViewerStageError(message, { retryable = false } = {}) {
+  if (!imageViewerStageError) return;
+  const text = message ? String(message) : "";
+  if (!text) {
+    imageViewerStageError.hidden = true;
+    if (imageViewerStageErrorText) imageViewerStageErrorText.textContent = "";
+    if (imageViewerStageRetry) imageViewerStageRetry.hidden = true;
+    if (imageViewerStageDetails) imageViewerStageDetails.hidden = true;
+    return;
+  }
+  if (imageViewerStageErrorText) imageViewerStageErrorText.textContent = text;
+  if (imageViewerStageRetry) imageViewerStageRetry.hidden = !retryable;
+  if (imageViewerStageDetails) imageViewerStageDetails.hidden = !imageViewerMobileFullscreen;
+  imageViewerStageError.hidden = false;
+  if (imageViewerMobileFullscreen) setImageViewerMobileChromeHidden(false);
+}
+
+function setImageViewerMobileFullscreen(enabled, { focus = false } = {}) {
+  const next = Boolean(enabled) && PhoneLayoutQuery.matches;
+  imageViewerMobileFullscreen = next;
+  imageViewerSuppressStageClickUntil = 0;
+  imageViewer.classList.toggle("mobile-fullscreen", next);
+  if (imageViewerStageDetails && imageViewerStageError && !imageViewerStageError.hidden) {
+    imageViewerStageDetails.hidden = !next;
+  }
+  if (next) {
+    hideImageViewerHelp();
+    delete imageViewerWindow.dataset.userSized;
+    imageViewerWindow.classList.remove("side-status");
+    clearImageViewerWindowGeometry();
+    setImageViewerMobileChromeHidden(false);
+    hideImageViewerPreloadHud();
+    if (!imageViewer.hidden) {
+      applyCompareOrientationFromStageBox();
+      if (focus) imageViewerWindow.focus({ preventScroll: true });
+    }
+    return;
+  }
+  setImageViewerMobileChromeHidden(false);
+  if (!imageViewer.hidden) {
+    if (imageViewerContentAr) fitImageViewerWindow();
+    else sizeImageViewerWindow();
+    scheduleImageViewerPreloadHud();
+    if (focus) imageViewerWindow.focus({ preventScroll: true });
+  }
+}
+
 function showImageViewerEntry(current, entry) {
   imageViewerPreviewLoadToken++;
+  setImageViewerStageError("");
   setImageViewerAwaitingPixels(false);
   setImageViewerPreviewNotFinal(false);
   imageViewerImage.src = entry.blobUrl;
@@ -1273,6 +1357,7 @@ function paintImageViewerPreview(current) {
   const thumbUrl = current.item.thumbUrl || viewerPreviewThumbUrl(thumb);
   const thumbReady = !!(thumb && thumb.complete && thumb.naturalWidth > 0);
   const token = ++imageViewerPreviewLoadToken;
+  setImageViewerStageError("");
   paintImageViewerChrome(current);
   imageViewerImage.removeAttribute("src");
   imageViewerImage.alt =
@@ -1313,6 +1398,7 @@ function paintImageViewerPreview(current) {
 function clearImageViewerPresentation() {
   imageViewerPaintedItem = null;
   hideImageViewerPreloadHud();
+  setImageViewerStageError("");
   setImageViewerAwaitingPixels(false);
   setImageViewerPreviewNotFinal(false);
   imageViewerImage.removeAttribute("src");
@@ -1362,6 +1448,7 @@ async function renderImageViewer() {
     hideImageViewerPreloadHud();
     setImageViewerPreviewNotFinal(false);
     setImageViewerAwaitingPixels(false);
+    setImageViewerStageError("Selected image is no longer available.", { retryable: false });
     return;
   }
 
@@ -1420,6 +1507,8 @@ async function renderImageViewer() {
     if (version !== imageViewerRenderVersion || imageViewer.hidden) return;
     if (error && error.name === "AbortError") return;
     imageViewerDimensions.textContent = `load failed: ${error}`;
+    setImageViewerAwaitingPixels(false);
+    setImageViewerStageError(`Image failed to load: ${error}`, { retryable: true });
   }
 }
 
@@ -1518,7 +1607,7 @@ function scheduleImageViewerPreloadHud() {
 // is not item chrome: the place-in-list counter still swaps atomically
 // with the visible media.
 function renderImageViewerPreloadHud() {
-  if (imageViewer.hidden) {
+  if (imageViewer.hidden || imageViewerMobileFullscreen) {
     hideImageViewerPreloadHud();
     return;
   }
@@ -1651,6 +1740,14 @@ const ImageViewerCommands = [
     name: "Touch swipe stepping",
     match: () => false,
     help: "On a touch screen, swipe the image left for the next item or right for the previous item. Pinch zoom works normally. While the page is zoomed in, a swipe pans instead.",
+    run: () => {},
+  },
+  {
+    id: "mobileFullscreen",
+    keys: ["Tap image", "details / ×"],
+    name: "Uncluttered mobile fullscreen",
+    match: () => false,
+    help: "On phones, images open edge-to-edge without the details panel or preload strip. Tap the image to hide or show the subtle corner controls; tap details to inspect prompts and actions, or × / Back to close.",
     run: () => {},
   },
   {
@@ -1826,8 +1923,16 @@ const ImageViewerCommands = [
 
 // Fullscreen covers the whole monitor with the viewer overlay; entering and
 // exiting both fire a window resize, so fitImageViewerWindow re-shrink-wraps
-// the window to the new viewport automatically.
+// the window to the new viewport automatically. On phones, toggles uncluttered
+// viewport fullscreen instead of browser Fullscreen API chrome.
 async function toggleImageViewerFullscreen() {
+  if (PhoneLayoutQuery.matches) {
+    if (document.fullscreenElement === imageViewer) {
+      await document.exitFullscreen();
+    }
+    setImageViewerMobileFullscreen(!imageViewerMobileFullscreen, { focus: true });
+    return;
+  }
   if (document.fullscreenElement) {
     await document.exitFullscreen();
     return;
@@ -1842,6 +1947,15 @@ async function toggleImageViewerFullscreen() {
 // margin that keeps the click-outside-to-close backdrop reachable. Once the
 // image decodes, fitImageViewerWindow shrink-wraps the window to the content.
 function sizeImageViewerWindow() {
+  if (imageViewerMobileFullscreen) {
+    if (!PhoneLayoutQuery.matches) {
+      setImageViewerMobileFullscreen(false);
+      return;
+    }
+    clearImageViewerWindowGeometry();
+    applyCompareOrientationFromStageBox();
+    return;
+  }
   const margin = 16;
   const width = Math.max(300, window.innerWidth - margin * 2);
   const height = Math.max(260, window.innerHeight - margin * 2);
@@ -1870,7 +1984,18 @@ function imageViewerMinimumSize() {
 }
 
 function fitImageViewerWindow() {
-  if (imageViewer.hidden || imageViewerWindow.dataset.userSized || !imageViewerContentAr) return;
+  if (imageViewer.hidden) return;
+  if (imageViewerMobileFullscreen) {
+    if (!PhoneLayoutQuery.matches) {
+      setImageViewerMobileFullscreen(false);
+      return;
+    }
+    imageViewerWindow.classList.remove("side-status");
+    clearImageViewerWindowGeometry();
+    applyCompareOrientationFromStageBox();
+    return;
+  }
+  if (imageViewerWindow.dataset.userSized || !imageViewerContentAr) return;
   const margin = 16;
   const gap = 4; // matches #image-viewer-stage.compare gap
   // The window never extends past the screen.
@@ -1927,6 +2052,15 @@ function fitImageViewerWindow() {
 
 function clampImageViewerWindow() {
   if (imageViewer.hidden) return;
+  if (imageViewerMobileFullscreen) {
+    if (!PhoneLayoutQuery.matches) {
+      setImageViewerMobileFullscreen(false);
+      return;
+    }
+    clearImageViewerWindowGeometry();
+    applyCompareOrientationFromStageBox();
+    return;
+  }
   const margin = 8;
   const rect = imageViewerWindow.getBoundingClientRect();
   const width = Math.min(rect.width, window.innerWidth - margin * 2);
@@ -1942,7 +2076,10 @@ function clampImageViewerWindow() {
 function getImageViewerFocusables() {
   return [...imageViewerWindow.querySelectorAll(
     'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-  )].filter((node) => !node.closest("[hidden]") && node.offsetParent !== null);
+  )].filter((node) =>
+    !node.closest("[hidden], [inert]") &&
+    node.offsetParent !== null &&
+    getComputedStyle(node).visibility !== "hidden");
 }
 
 // Android Back, the iOS edge swipe, and the browser Back button close the
@@ -2003,6 +2140,17 @@ function openImageViewer(link) {
   recordImageViewerNavigation(0, "image");
   hideImageViewerHelp();
   imageViewerWheelAccumulator = 0;
+  // Phones open directly into uncluttered edge-to-edge fullscreen for images;
+  // describe (text) results keep details visible so the description reads immediately.
+  const startMobileFullscreen = PhoneLayoutQuery.matches && link.dataset.resultKind !== "text";
+  imageViewerMobileFullscreen = startMobileFullscreen;
+  imageViewer.classList.toggle("mobile-fullscreen", startMobileFullscreen);
+  setImageViewerMobileChromeHidden(false);
+  if (startMobileFullscreen) {
+    delete imageViewerWindow.dataset.userSized;
+    imageViewerWindow.classList.remove("side-status");
+    clearImageViewerWindowGeometry();
+  }
   imageViewer.hidden = false;
   document.body.classList.add("image-viewer-open");
   addImageViewerHistoryEntry();
@@ -2010,9 +2158,11 @@ function openImageViewer(link) {
   // open pre-sizes to the viewport (content unknown while loading); later
   // opens keep the previous shrink-wrapped size until the new image decodes
   // and fitImageViewerWindow refits, avoiding a full-screen flash.
-  if (imageViewerWindow.dataset.userSized) clampImageViewerWindow();
-  else if (!imageViewerWindow.style.width) sizeImageViewerWindow();
-  else clampImageViewerWindow();
+  if (!startMobileFullscreen) {
+    if (imageViewerWindow.dataset.userSized) clampImageViewerWindow();
+    else if (!imageViewerWindow.style.width) sizeImageViewerWindow();
+    else clampImageViewerWindow();
+  }
   renderImageViewer();
   imageViewerWindow.focus({ preventScroll: true });
 }
@@ -2034,6 +2184,9 @@ function closeImageViewer() {
   // departure pulse (always) and the close handback (opt-in, `s` / settings)
   // both target it.
   const departedAnchor = findViewerAnchor(imageViewerState);
+  imageViewerMobileFullscreen = false;
+  imageViewer.classList.remove("mobile-fullscreen");
+  setImageViewerMobileChromeHidden(false);
   imageViewer.hidden = true;
   document.body.classList.remove("image-viewer-open");
   releaseImageViewerHistoryEntry();
@@ -2086,6 +2239,12 @@ imageViewer.addEventListener("click", (event) => {
     "image-viewer-compare-toggle": "compare",
     "image-viewer-set-active": "set_active",
     "image-viewer-set-input": "set_input",
+    "image-viewer-mobile-details": "mobile_details",
+    "image-viewer-mobile-close": "mobile_close",
+    "image-viewer-enter-fullscreen": "mobile_fullscreen",
+    "image-viewer-details-close": "mobile_close",
+    "image-viewer-stage-retry": "retry",
+    "image-viewer-stage-details": "mobile_details",
   };
   const action = map[btn.id];
   if (action) {
@@ -2178,8 +2337,43 @@ document.addEventListener("pointerout", (event) => {
 
 // Navigation uses keys, normalized wheel intent, optional mouse thumb
 // buttons, and touch swipes (see ImageViewerCommands; ? shows the named
-// interaction glossary). Closing is Escape, a click outside the window, or Back.
+// interaction glossary). Closing is Escape, a click outside the window, Back,
+// or the subtle mobile × control.
 el("image-viewer-help-toggle").addEventListener("click", () => toggleImageViewerHelp());
+imageViewerMobileDetails?.addEventListener("click", () => {
+  setImageViewerMobileFullscreen(false, { focus: true });
+});
+imageViewerMobileClose?.addEventListener("click", () => {
+  closeImageViewer();
+});
+imageViewerEnterFullscreen?.addEventListener("click", () => {
+  setImageViewerMobileFullscreen(true, { focus: true });
+});
+imageViewerDetailsClose?.addEventListener("click", () => {
+  closeImageViewer();
+});
+imageViewerStageRetry?.addEventListener("click", () => {
+  setImageViewerStageError("");
+  renderImageViewer();
+});
+imageViewerStageDetails?.addEventListener("click", () => {
+  setImageViewerMobileFullscreen(false, { focus: true });
+});
+imageViewerStage.addEventListener("click", (event) => {
+  if (imageViewer.hidden || !PhoneLayoutQuery.matches || imageViewerHelpOpen) return;
+  if (performance.now() < imageViewerSuppressStageClickUntil) return;
+  if (event.target instanceof Element &&
+      event.target.closest("button, a, #image-viewer-mobile-controls, #image-viewer-stage-error, #image-viewer-help")) {
+    return;
+  }
+  if (imageViewerMobileFullscreen) {
+    setImageViewerMobileChromeHidden(!imageViewerMobileChromeHidden);
+    return;
+  }
+  if ((window.visualViewport?.scale ?? 1) <= 1.01) {
+    setImageViewerMobileFullscreen(true, { focus: true });
+  }
+});
 
 imageViewer.addEventListener("click", (event) => {
   if (event.target === imageViewer) {
@@ -2301,6 +2495,7 @@ imageViewerStage.addEventListener("touchend", (event) => {
   const dx = touch.clientX - start.x;
   const dy = touch.clientY - start.y;
   if (Math.abs(dx) < ImageViewerSwipeMinDistance || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+  imageViewerSuppressStageClickUntil = performance.now() + 120;
   if (imageViewerHelpOpen) hideImageViewerHelp();
   navigateImageViewerImage(dx < 0 ? 1 : -1);
 }, { passive: true });
@@ -2392,8 +2587,22 @@ imageViewerResize.addEventListener("pointerup", (event) => {
 imageViewerResize.addEventListener("pointercancel", () => {
   imageViewerResizeStart = null;
 });
+PhoneLayoutQuery.addEventListener("change", () => {
+  if (imageViewer.hidden) return;
+  if (!PhoneLayoutQuery.matches && imageViewerMobileFullscreen) {
+    setImageViewerMobileFullscreen(false);
+  }
+});
 window.addEventListener("resize", () => {
   if (imageViewer.hidden) return;
+  if (imageViewerMobileFullscreen) {
+    if (!PhoneLayoutQuery.matches) {
+      setImageViewerMobileFullscreen(false);
+    } else {
+      applyCompareOrientationFromStageBox();
+    }
+    return;
+  }
   if (imageViewerWindow.dataset.userSized || !imageViewerContentAr) {
     clampImageViewerWindow();
     applyCompareOrientationFromStageBox();
