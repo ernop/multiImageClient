@@ -121,7 +121,7 @@ namespace MultiImageClient.Tests
         public void DescribeDisplayNamesUseCurrentProviderModels()
         {
             Assert.Equal("gpt-6.2-sol", OpenAIVisionDescriber.DefaultModel);
-            Assert.Equal("gpt-6.2-astra", OpenAIVisionDescriber.AstraModel);
+            Assert.Equal("gpt-6.3-astra", OpenAIVisionDescriber.AstraModel);
             Assert.Equal("claude-sonnet-5-5", ClaudeVisionDescriber.DefaultModel);
             Assert.Equal("gemini-3.8-flash", GeminiVisionDescriber.DefaultModel);
             Assert.Equal("gemini-4-neon", GeminiVisionDescriber.NeonModel);
@@ -132,7 +132,7 @@ namespace MultiImageClient.Tests
                 "OpenAI describe (gpt-6.2-sol)",
                 GeneratorPresentation.UiDisplayName(UiJobRunner.KeyDescribeOpenAi));
             Assert.Equal(
-                "OpenAI describe (gpt-6.2-astra)",
+                "OpenAI describe (gpt-6.3-astra)",
                 GeneratorPresentation.UiDisplayName(UiJobRunner.KeyDescribeOpenAiAstra));
             Assert.Equal(
                 "Claude describe (claude-sonnet-5-5)",

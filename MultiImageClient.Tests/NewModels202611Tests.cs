@@ -190,6 +190,11 @@ namespace MultiImageClient.Tests
             Assert.Equal(64_000, hydrogen.MaxOutputTokens);
             Assert.Equal(((decimal?)1.50m, (decimal?)7.50m), hydrogen.PricesAt(LastIntroductoryMoment));
 
+            var astra63 = ManagerCatalog.Find(ManagerCatalog.KeyGpt63Astra)!;
+            Assert.Equal("gpt-6.3-astra", astra63.Model);
+            Assert.Equal(4.80m, ManagerCatalog.EstimateCostUsd(astra63, 100_000, 100_000, LastIntroductoryMoment));
+            Assert.Equal(10.80m, ManagerCatalog.EstimateCostUsd(astra63, 300_000, 100_000, LastIntroductoryMoment));
+
             var astra62 = ManagerCatalog.Find(ManagerCatalog.KeyGpt62Astra)!;
             Assert.Equal("gpt-6.2-astra", astra62.Model);
             Assert.Equal(4.80m, ManagerCatalog.EstimateCostUsd(astra62, 100_000, 100_000, LastIntroductoryMoment));

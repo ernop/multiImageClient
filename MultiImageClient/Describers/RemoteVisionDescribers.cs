@@ -57,7 +57,7 @@ namespace MultiImageClient
         };
 
         public const string DefaultModel = "gpt-6.2-sol";
-        public const string AstraModel = "gpt-6.2-astra";
+        public const string AstraModel = "gpt-6.3-astra";
 
         private readonly string _apiKey;
         private readonly string _model;

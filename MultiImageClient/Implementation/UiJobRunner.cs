@@ -2692,7 +2692,7 @@ namespace MultiImageClient
         {
             KeyDescribeIdeogram => IdeogramModelPricing.IdeogramDescribe,
             KeyDescribeOpenAi => CatalogDescribeCostEstimate(ManagerCatalog.KeyGpt62Sol, DateTimeOffset.UtcNow),
-            KeyDescribeOpenAiAstra => CatalogDescribeCostEstimate(ManagerCatalog.KeyGpt62Astra, DateTimeOffset.UtcNow),
+            KeyDescribeOpenAiAstra => CatalogDescribeCostEstimate(ManagerCatalog.KeyGpt63Astra, DateTimeOffset.UtcNow),
             KeyDescribeClaude => CatalogDescribeCostEstimate(ManagerCatalog.KeyClaudeSonnet55, DateTimeOffset.UtcNow),
             KeyDescribeGemini => FlashDescribeCostEstimate(DateTimeOffset.UtcNow),
             KeyDescribeGeminiNeon => CatalogDescribeCostEstimate(ManagerCatalog.KeyGemini4Neon, DateTimeOffset.UtcNow),

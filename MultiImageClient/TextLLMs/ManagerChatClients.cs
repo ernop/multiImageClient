@@ -162,6 +162,7 @@ namespace MultiImageClient
 
     public static class ManagerCatalog
     {
+        public const string KeyGpt63Astra = "manager-gpt-6.3-astra";
         public const string KeyGpt62Astra = "manager-gpt-6.2-astra";
         public const string KeyGpt62Sol = "manager-gpt-6.2-sol";
         public const string KeyGpt61Terra = "manager-gpt-6.1-terra";
@@ -254,6 +255,14 @@ namespace MultiImageClient
         // keep their exact recorded model identity.
         public static readonly IReadOnlyList<ManagerDefinition> All = new[]
         {
+            new ManagerDefinition
+            {
+                Key = KeyGpt63Astra, Label = "GPT-6.3 Astra", Provider = "openai", Model = "gpt-6.3-astra",
+                SettingsKeyName = nameof(Settings.OpenAIApiKey),
+                InputUsdPerMTok = 8m, OutputUsdPerMTok = 40m,
+                Detail = "OpenAI Responses API flagship (2026-12) with reasoning summaries, JSON output, and full-resolution image input. Above 272K input tokens bills 2x input and 1.5x output.",
+                ImageLimits = OpenAiLimits,
+            },
             new ManagerDefinition
             {
                 Key = KeyGpt62Astra, Label = "GPT-6.2 Astra", Provider = "openai", Model = "gpt-6.2-astra",
@@ -466,9 +475,9 @@ namespace MultiImageClient
             {
                 return null;
             }
-            // GPT-6 Astra and GPT-6.2 Astra/Sol apply 2x input / 1.5x output
+            // GPT-6 Astra, GPT-6.2 Astra/Sol, and GPT-6.3 Astra apply 2x input / 1.5x output
             // rates to the complete request above 272K input tokens.
-            bool longContext = (definition.Key is KeyGpt6Astra or KeyGpt62Astra or KeyGpt62Sol)
+            bool longContext = (definition.Key is KeyGpt6Astra or KeyGpt62Astra or KeyGpt63Astra or KeyGpt62Sol)
                 && inputTokens.Value > 272_000;
             return (inputTokens.Value * inputUsdPerMTok.Value * (longContext ? 2m : 1m)
                 + outputTokens.Value * outputUsdPerMTok.Value * (longContext ? 1.5m : 1m)) / 1_000_000m;
