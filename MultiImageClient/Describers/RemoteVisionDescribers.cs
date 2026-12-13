@@ -56,16 +56,16 @@ namespace MultiImageClient
             Timeout = TimeSpan.FromMinutes(5),
         };
 
-        public const string DefaultModel = "gpt-6.2-sol";
-        public const string AstraModel = "gpt-6.3-astra";
+        public static readonly string DefaultModel = LlmKitCatalog.DefaultModel("miic_describe_openai");
+        public static readonly string AstraModel = LlmKitCatalog.DefaultModel("miic_describe_openai_astra");
 
         private readonly string _apiKey;
         private readonly string _model;
 
-        public OpenAIVisionDescriber(string apiKey, string model = DefaultModel)
+        public OpenAIVisionDescriber(string apiKey, string model = null)
         {
             _apiKey = apiKey;
-            _model = model;
+            _model = model ?? DefaultModel;
         }
 
         // When set, the Responses API is asked for a JSON object natively

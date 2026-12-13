@@ -1,0 +1,555 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-13",
+  "defaults": {
+    "openai_flagship": "gpt-6.3-astra",
+    "openai_everyday": "gpt-6.2-sol",
+    "anthropic_flagship": "claude-opus-5-5",
+    "anthropic_everyday": "claude-sonnet-5-5",
+    "google_flagship": "gemini-4-neon",
+    "xai_flagship": "grok-4.7",
+    "voice_wei_books": "gpt-6.3-astra",
+    "fuseki_openai": "gpt-6.3-astra",
+    "miic_describe_openai": "gpt-6.2-sol",
+    "miic_describe_openai_astra": "gpt-6.3-astra"
+  },
+  "models": [
+    {
+      "id": "gpt-6.3-astra",
+      "label": "GPT-6.3 Astra",
+      "provider": "openai",
+      "tier": "flagship",
+      "status": "current",
+      "miic_key": "manager-gpt-6.3-astra",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "8.00",
+        "output_per_m": "40.00",
+        "long_context_threshold": 272000,
+        "long_context_input_mult": "2",
+        "long_context_output_mult": "1.5"
+      },
+      "retention": "everything for up to 30 days, to check for misuse",
+      "detail": "OpenAI Responses API flagship (2026-12) with reasoning summaries, JSON output, and full-resolution image input. Above 272K input tokens bills 2x input and 1.5x output.",
+      "roles": ["movie_searcher", "voice_wei_books", "voice_wei_lyrics", "voice_wei_stage", "fuseki_comments", "matthoom", "miic_manager", "miic_describe"]
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "label": "GPT-6.2 Astra",
+      "provider": "openai",
+      "tier": "flagship",
+      "status": "current",
+      "miic_key": "manager-gpt-6.2-astra",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "8.00",
+        "output_per_m": "40.00",
+        "long_context_threshold": 272000,
+        "long_context_input_mult": "2",
+        "long_context_output_mult": "1.5"
+      },
+      "retention": "everything for up to 30 days, to check for misuse",
+      "detail": "OpenAI Responses API flagship (2026-11-18) with reasoning summaries, JSON output, and full-resolution image input. Above 272K input tokens bills 2x input and 1.5x output.",
+      "roles": ["miic_manager"]
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "label": "GPT-6.2 Sol",
+      "provider": "openai",
+      "tier": "everyday",
+      "status": "current",
+      "miic_key": "manager-gpt-6.2-sol",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "2.00",
+        "output_per_m": "10.00",
+        "long_context_threshold": 272000,
+        "long_context_input_mult": "2",
+        "long_context_output_mult": "1.5"
+      },
+      "retention": "everything for up to 30 days, to check for misuse",
+      "detail": "OpenAI Responses API everyday frontier model (2026-11-18) with reasoning summaries, JSON output, and full-resolution image input. Above 272K input tokens bills 2x input and 1.5x output.",
+      "roles": ["miic_manager", "miic_describe"]
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "label": "GPT-6.1 Terra",
+      "provider": "openai",
+      "tier": "fast",
+      "status": "current",
+      "miic_key": "manager-gpt-6.1-terra",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "1.00",
+        "output_per_m": "5.00"
+      },
+      "retention": "everything for up to 30 days, to check for misuse",
+      "detail": "OpenAI Responses API fast lower-cost GPT-6 model with reasoning summaries and full-resolution image input.",
+      "roles": ["miic_manager"]
+    },
+    {
+      "id": "gpt-6-astra",
+      "label": "GPT-6 Astra",
+      "provider": "openai",
+      "tier": "flagship",
+      "status": "legacy",
+      "miic_key": "manager-gpt-6-astra",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "10.00",
+        "output_per_m": "50.00",
+        "long_context_threshold": 272000,
+        "long_context_input_mult": "2",
+        "long_context_output_mult": "1.5"
+      },
+      "retention": "everything for up to 30 days, to check for misuse",
+      "detail": "OpenAI Responses API with reasoning summaries, JSON output, and full-resolution image input.",
+      "roles": ["movie_searcher", "matthoom", "miic_manager"]
+    },
+    {
+      "id": "gpt-6.1-sol",
+      "label": "GPT-6.1 Sol",
+      "provider": "openai",
+      "tier": "everyday",
+      "status": "legacy",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "2.00",
+        "output_per_m": "10.00"
+      },
+      "retention": "everything for up to 30 days, to check for misuse",
+      "roles": ["matthoom"]
+    },
+    {
+      "id": "gpt-6-luna",
+      "label": "GPT-6 Luna",
+      "provider": "openai",
+      "tier": "fast",
+      "status": "current",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "0.10",
+        "output_per_m": "0.50"
+      },
+      "retention": "everything for up to 30 days, to check for misuse",
+      "roles": ["matthoom"]
+    },
+    {
+      "id": "gpt-5.6-sol",
+      "label": "GPT-5.6 Sol",
+      "provider": "openai",
+      "tier": "everyday",
+      "status": "legacy",
+      "miic_key": "manager-gpt-5.6-sol",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": null,
+      "retention": "everything for up to 30 days, to check for misuse",
+      "detail": "OpenAI Responses API with reasoning summaries; JSON object output mode; images at detail original (full resolution).",
+      "roles": ["miic_manager"]
+    },
+    {
+      "id": "gpt-5.5",
+      "label": "GPT-5.5",
+      "provider": "openai",
+      "tier": "everyday",
+      "status": "legacy",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "low",
+        "max_output_tokens": 64000
+      },
+      "pricing": null,
+      "roles": ["voice_wei_lyrics"]
+    },
+    {
+      "id": "gpt-5.4",
+      "label": "GPT-5.4",
+      "provider": "openai",
+      "tier": "everyday",
+      "status": "legacy",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "low",
+        "max_output_tokens": 64000
+      },
+      "pricing": null,
+      "roles": ["voice_wei_lyrics", "voice_wei_stage"]
+    },
+    {
+      "id": "gpt-5.4-mini",
+      "label": "GPT-5.4 Mini",
+      "provider": "openai",
+      "tier": "fast",
+      "status": "legacy",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "low",
+        "max_output_tokens": 64000
+      },
+      "pricing": null,
+      "roles": ["voice_wei_stage"]
+    },
+    {
+      "id": "gpt-5.1",
+      "label": "GPT-5.1",
+      "provider": "openai",
+      "tier": "everyday",
+      "status": "legacy",
+      "api": {
+        "openai_endpoint": "chat",
+        "uses_max_completion_tokens": true,
+        "supports_reasoning": true,
+        "default_effort": "low",
+        "max_output_tokens": 64000
+      },
+      "pricing": {
+        "input_per_m": "1.25",
+        "output_per_m": "10.00"
+      },
+      "roles": ["movie_searcher"]
+    },
+    {
+      "id": "gpt-4.1",
+      "label": "GPT-4.1",
+      "provider": "openai",
+      "tier": "legacy",
+      "status": "legacy",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": false,
+        "supports_reasoning": false,
+        "max_output_tokens": 32768
+      },
+      "pricing": null,
+      "roles": ["voice_wei_lyrics"]
+    },
+    {
+      "id": "gpt-4.1-mini",
+      "label": "GPT-4.1 Mini",
+      "provider": "openai",
+      "tier": "legacy",
+      "status": "legacy",
+      "api": {
+        "openai_endpoint": "responses",
+        "uses_max_completion_tokens": false,
+        "supports_reasoning": false,
+        "max_output_tokens": 32768
+      },
+      "pricing": null,
+      "roles": ["voice_wei_stage"]
+    },
+    {
+      "id": "claude-fable-5-2",
+      "label": "Fable 5.2",
+      "provider": "anthropic",
+      "tier": "flagship",
+      "status": "current",
+      "miic_key": "manager-claude-fable-5-2",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "high",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "8.00",
+        "output_per_m": "40.00"
+      },
+      "retention": "everything for 30 days; flagged for misuse, up to 2 years",
+      "detail": "Anthropic Messages API flagship (2026-11-09). Adaptive thinking is always on; thinking blocks are shown as provider reasoning.",
+      "roles": ["miic_manager"]
+    },
+    {
+      "id": "claude-fable-5-1",
+      "label": "Claude Fable 5.1",
+      "provider": "anthropic",
+      "tier": "flagship",
+      "status": "legacy",
+      "miic_key": "manager-claude-fable-5-1",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "high",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "10.00",
+        "output_per_m": "50.00"
+      },
+      "retention": "everything for 30 days; flagged for misuse, up to 2 years",
+      "detail": "Anthropic Messages API. Adaptive thinking is always on; thinking blocks are shown as provider reasoning.",
+      "roles": ["matthoom", "miic_manager"]
+    },
+    {
+      "id": "claude-opus-5-5",
+      "label": "Claude Opus 5.5",
+      "provider": "anthropic",
+      "tier": "flagship",
+      "status": "current",
+      "miic_key": "manager-claude-opus-5-5",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "4.00",
+        "output_per_m": "20.00"
+      },
+      "retention": "nothing, unless flagged for misuse (then up to 2 years)",
+      "detail": "Anthropic Messages API with adaptive thinking.",
+      "roles": ["movie_searcher", "matthoom", "miic_manager"]
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "label": "Claude Sonnet 5.5",
+      "provider": "anthropic",
+      "tier": "everyday",
+      "status": "current",
+      "miic_key": "manager-claude-sonnet-5-5",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "high",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "2.00",
+        "output_per_m": "10.00"
+      },
+      "retention": "nothing, unless flagged for misuse (then up to 2 years)",
+      "detail": "Anthropic Messages API with adaptive thinking.",
+      "roles": ["movie_searcher", "matthoom", "miic_manager", "miic_describe"]
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "label": "Claude Haiku 5.5",
+      "provider": "anthropic",
+      "tier": "fast",
+      "status": "current",
+      "miic_key": "manager-claude-haiku-5-5",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "0.10",
+        "output_per_m": "0.50"
+      },
+      "retention": "nothing, unless flagged for misuse (then up to 2 years)",
+      "detail": "Anthropic Messages API fast low-cost tier with adaptive thinking.",
+      "roles": ["matthoom", "miic_manager"]
+    },
+    {
+      "id": "claude-opus-5",
+      "label": "Opus 5",
+      "provider": "anthropic",
+      "tier": "flagship",
+      "status": "legacy",
+      "miic_key": "manager-claude-opus-5",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "5.00",
+        "output_per_m": "25.00"
+      },
+      "detail": "Anthropic Messages API with adaptive thinking.",
+      "roles": ["miic_manager"]
+    },
+    {
+      "id": "claude-sonnet-5",
+      "label": "Sonnet 5",
+      "provider": "anthropic",
+      "tier": "everyday",
+      "status": "legacy",
+      "miic_key": "manager-claude-sonnet-5",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "2.00",
+        "output_per_m": "10.00"
+      },
+      "detail": "Anthropic Messages API with adaptive thinking.",
+      "roles": ["miic_manager"]
+    },
+    {
+      "id": "gemini-4-neon",
+      "label": "Gemini 4 Neon",
+      "provider": "google",
+      "tier": "flagship",
+      "status": "current",
+      "miic_key": "manager-gemini-4-neon",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "high",
+        "max_output_tokens": 64000
+      },
+      "pricing": {
+        "input_per_m": "3.00",
+        "output_per_m": "15.00"
+      },
+      "detail": "Google generateContent flagship Gemini 4 model with high thinking level, thought parts returned, and MEDIA_RESOLUTION_ULTRA_HIGH image input. $3 in / $15 out per million tokens.",
+      "roles": ["miic_manager", "miic_describe"]
+    },
+    {
+      "id": "gemini-4-carbon",
+      "label": "Gemini 4 Carbon",
+      "provider": "google",
+      "tier": "everyday",
+      "status": "current",
+      "miic_key": "manager-gemini-4-carbon",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "high",
+        "max_output_tokens": 32768
+      },
+      "pricing": {
+        "input_per_m": "4.00",
+        "output_per_m": "20.00"
+      },
+      "detail": "Google generateContent Gemini 4 Carbon model.",
+      "roles": ["miic_manager", "miic_describe"]
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "label": "Gemini 4 Hydrogen",
+      "provider": "google",
+      "tier": "fast",
+      "status": "current",
+      "miic_key": "manager-gemini-4-hydrogen",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "high",
+        "max_output_tokens": 64000
+      },
+      "pricing": {
+        "input_per_m": "1.50",
+        "output_per_m": "7.50"
+      },
+      "detail": "Google generateContent Gemini 4 Hydrogen fast model.",
+      "roles": ["miic_manager", "miic_describe"]
+    },
+    {
+      "id": "gemini-4-argon",
+      "label": "Gemini 4 Argon",
+      "provider": "google",
+      "tier": "fast",
+      "status": "current",
+      "miic_key": "manager-gemini-4-argon",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "high",
+        "max_output_tokens": 64000
+      },
+      "pricing": null,
+      "roles": ["miic_manager", "miic_describe"]
+    },
+    {
+      "id": "gemini-3.8-flash",
+      "label": "Gemini 3.8 Flash",
+      "provider": "google",
+      "tier": "fast",
+      "status": "current",
+      "miic_key": "manager-gemini-3.5-flash",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "high",
+        "max_output_tokens": 65536
+      },
+      "pricing": null,
+      "roles": ["miic_manager", "miic_describe"]
+    },
+    {
+      "id": "grok-4.7",
+      "label": "Grok 4.7",
+      "provider": "xai",
+      "tier": "flagship",
+      "status": "current",
+      "miic_key": "manager-grok-4.7",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "low",
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "2.00",
+        "output_per_m": "6.00"
+      },
+      "detail": "xAI Responses API flagship model with store=false.",
+      "roles": ["miic_manager", "miic_describe"]
+    },
+    {
+      "id": "grok-4.6",
+      "label": "Grok 4.6",
+      "provider": "xai",
+      "tier": "flagship",
+      "status": "legacy",
+      "miic_key": "manager-grok-4.6",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "low",
+        "max_output_tokens": 128000
+      },
+      "pricing": null,
+      "roles": ["miic_manager"]
+    }
+  ]
+}

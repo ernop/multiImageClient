@@ -233,5 +233,20 @@ namespace MultiImageClient.Tests
             var declined = new PromptSplitOutcome { Error = "Declined.", Declined = true };
             Assert.Null(PromptSplit.ActionHint(declined, "google"));
         }
+
+        [Fact]
+        public void LlmKitCatalogMatchesManagerAndDescribeModels()
+        {
+            Assert.Equal(LlmKitCatalog.DefaultModel("miic_describe_openai"), OpenAIVisionDescriber.DefaultModel);
+            Assert.Equal(LlmKitCatalog.DefaultModel("miic_describe_openai_astra"), OpenAIVisionDescriber.AstraModel);
+
+            var byKey = ManagerCatalog.All.ToDictionary(m => m.Key, StringComparer.Ordinal);
+            foreach (var shared in LlmKitCatalog.ModelsForRole("miic_manager"))
+            {
+                Assert.True(byKey.TryGetValue(shared.MiicKey, out var def), $"Missing miic manager key {shared.MiicKey} ({shared.Id})");
+                Assert.Equal(shared.Id, def!.Model);
+                Assert.Equal(shared.Provider, def.Provider);
+            }
+        }
     }
 }

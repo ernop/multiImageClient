@@ -86,6 +86,10 @@
   </Target>
 
   <ItemGroup>
+    <EmbeddedResource Include="TextLLMs\llm-kit-models.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Update="settings.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
