@@ -168,6 +168,52 @@ public sealed class JobSubmitDiagnosticsTests
         Assert.True(matchedSubmitSites >= 4, $"Expected at least 4 job/video submit sites, found {matchedSubmitSites}.");
     }
 
+    [Fact]
+    public void PromptExchangePostRoutesRunDetachedFromRequestAbortedAndLogRejections()
+    {
+        var repoRoot = FindRepoRoot();
+        var source = File.ReadAllText(Path.Combine(repoRoot, "MultiImageClient", "Workflows", "UiWorkflow.PromptTools.cs"));
+        var start = source.IndexOf("app.MapPost(\"/api/prompt/advice\"", StringComparison.Ordinal);
+        var end = source.IndexOf("app.MapGet(\"/api/prompt/split/{exchangeId}\"", start, StringComparison.Ordinal);
+        Assert.True(start > 0 && end > start, "Could not locate prompt exchange POST routes.");
+        var body = source[start..end];
+
+        Assert.DoesNotContain("RequestAborted", body);
+        Assert.DoesNotContain("Results.BadRequest(", body);
+        Assert.DoesNotContain("Results.Conflict(", body);
+        Assert.Contains("promptExchangeRunner.Start(", body);
+        Assert.Contains("statusCode: 202", body);
+    }
+
+    [Fact]
+    public void BrowserPromptExchangeCallersUseSafeParsingInsteadOfBareJson()
+    {
+        var repoRoot = FindRepoRoot();
+        var wwwroot = Path.Combine(repoRoot, "MultiImageClient", "Ui", "wwwroot");
+        var matched = 0;
+
+        foreach (var fileName in new[] { "app.js", "prompt-pipeline.js" })
+        {
+            var lines = File.ReadAllLines(Path.Combine(wwwroot, fileName));
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                var isPromptPost = (line.Contains("api/prompt/split\"", StringComparison.Ordinal)
+                    || line.Contains("api/prompt/advice\"", StringComparison.Ordinal)
+                    || line.Contains("api/prompt/condense\"", StringComparison.Ordinal))
+                    && line.Contains("fetch(", StringComparison.Ordinal);
+                if (!isPromptPost) continue;
+
+                matched++;
+                var window = string.Join("\n", lines[i..Math.Min(lines.Length, i + 26)]);
+                Assert.Contains("readApiResponse(", window);
+                Assert.DoesNotContain("response.json()", window);
+            }
+        }
+
+        Assert.True(matched >= 4, $"Expected at least 4 prompt tool submit sites, found {matched}.");
+    }
+
     private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

@@ -31,12 +31,67 @@ namespace MultiImageClient
             UiJobRegistry jobs,
             UiVisibilityStore visibility,
             UiCommunityStore community,
-            UiPromptArchive promptArchive)
+            UiPromptArchive promptArchive,
+            UiPromptExchangeRunner promptExchangeRunner)
         {
+            static IResult RejectPromptTool(
+                string route,
+                int statusCode,
+                string code,
+                string actor,
+                string model,
+                string errorMessage)
+            {
+                Logger.Log(FormatPromptToolRejectionLog(route, statusCode, code, actor, model, errorMessage));
+                return Results.Json(new { error = errorMessage, code }, statusCode: statusCode);
+            }
+
+            static async Task<(IFormCollection? Form, IResult? Error)> TryReadPromptFormAsync(
+                HttpRequest request,
+                string route,
+                string actor)
+            {
+                try
+                {
+                    return (await request.ReadFormAsync(), null);
+                }
+                catch (Exception ex) when (ex is InvalidDataException or BadHttpRequestException or IOException)
+                {
+                    return (null, RejectPromptTool(
+                        route,
+                        400,
+                        "malformed_form",
+                        actor,
+                        "",
+                        "The request form could not be read. Try again or reload the page."));
+                }
+            }
+
+            static (string Text, string Url) ComputeExchangeActionHint(UiClaudePromptExchangeRecord exchange)
+            {
+                if (exchange.Status != "failed" || string.IsNullOrWhiteSpace(exchange.Error))
+                {
+                    return ("", "");
+                }
+                var def = ManagerCatalog.FindByModel(exchange.Model);
+                if (def == null)
+                {
+                    return ("", "");
+                }
+                ProviderActionHints.Hint? hint = exchange.Purpose == PromptSplit.Purpose
+                    ? PromptSplit.ActionHintForStoredFailure(exchange.Error, def.Provider)
+                    : DirectedPromptRewrite.IsCancelledError(exchange.Error)
+                        ? null
+                        : ProviderActionHints.ForProvider(def.Provider, exchange.Error);
+                return (hint?.Text ?? "", hint?.Url ?? "");
+            }
+
             app.MapPost("/api/prompt/advice", async (HttpRequest request) =>
             {
-                var form = await request.ReadFormAsync();
-                var requestedModel = form["model"].ToString().Trim();
+                var authUser = request.HttpContext.Items["micUser"] as string ?? "";
+                var (form, formError) = await TryReadPromptFormAsync(request, "/api/prompt/advice", authUser);
+                if (formError != null) return formError;
+                var requestedModel = form!["model"].ToString().Trim();
                 var restore = requestedModel == "restore";
                 var rawInstruction = form["instruction"].ToString().Trim();
                 var directed = !restore && rawInstruction.Length == 0;
@@ -45,16 +100,24 @@ namespace MultiImageClient
                 {
                     if (directed && requestedModel.Length == 0)
                     {
-                        return Results.BadRequest(new { error = "Prompt edit instruction must be between 1 and 4,000 characters" });
+                        return RejectPromptTool(
+                            "/api/prompt/advice", 400, "invalid_instruction", authUser, requestedModel,
+                            "Prompt edit instruction must be between 1 and 4,000 characters");
                     }
                     var modelInput = requestedModel.Length > 0 ? requestedModel : DirectedPromptRewrite.AdviceModel;
                     definition = DirectedPromptRewrite.ResolveModel(modelInput);
                     if (definition == null)
                     {
-                        return Results.BadRequest(new { error = $"Unknown prompt rewrite model '{modelInput}'." });
+                        return RejectPromptTool(
+                            "/api/prompt/advice", 400, "unknown_model", authUser, modelInput,
+                            $"Unknown prompt rewrite model '{modelInput}'.");
                     }
                     var problem = ManagerCatalog.DescribeAvailabilityProblem(definition, settings);
-                    if (problem != null) return Results.BadRequest(new { error = problem });
+                    if (problem != null)
+                    {
+                        return RejectPromptTool(
+                            "/api/prompt/advice", 400, "model_unavailable", authUser, definition.Model, problem);
+                    }
                 }
                 var model = restore ? "restore" : definition!.Model;
                 var prompt = form["prompt"].ToString();
@@ -62,17 +125,21 @@ namespace MultiImageClient
                     : restore ? "Restore a saved prompt version." : rawInstruction;
                 if (!restore && string.IsNullOrWhiteSpace(prompt))
                 {
-                    return Results.BadRequest(new { error = "prompt is empty" });
+                    return RejectPromptTool(
+                        "/api/prompt/advice", 400, "empty_prompt", authUser, model, "prompt is empty");
                 }
                 if (prompt.Length > 100_000)
                 {
-                    return Results.BadRequest(new { error = "prompt must be 100,000 characters or fewer" });
+                    return RejectPromptTool(
+                        "/api/prompt/advice", 400, "prompt_too_long", authUser, model,
+                        "prompt must be 100,000 characters or fewer");
                 }
                 if (instruction.Length == 0 || instruction.Length > 4000)
                 {
-                    return Results.BadRequest(new { error = "Prompt edit instruction must be between 1 and 4,000 characters" });
+                    return RejectPromptTool(
+                        "/api/prompt/advice", 400, "invalid_instruction", authUser, model,
+                        "Prompt edit instruction must be between 1 and 4,000 characters");
                 }
-                var authUser = request.HttpContext.Items["micUser"] as string ?? "";
                 if (!TryResolveCreatorName(
                     form["user"].ToString(),
                     authUser,
@@ -80,91 +147,151 @@ namespace MultiImageClient
                     out var actorDisplay,
                     out var identityError))
                 {
-                    return Results.BadRequest(new { error = identityError });
+                    return RejectPromptTool(
+                        "/api/prompt/advice", 400, "invalid_user", authUser, model, identityError);
                 }
                 var identityKey = PromptExchangeIdentityKey(authUser, actorDisplay);
-                string? restoredPrompt = null;
                 if (restore)
                 {
                     var sourceId = form["exchangeId"].ToString();
                     var side = form["side"].ToString();
                     if (sourceId.Length == 0 || (side != "original" && side != "result"))
-                        return Results.BadRequest(new { error = "Select an exact saved prompt version." });
+                    {
+                        return RejectPromptTool(
+                            "/api/prompt/advice", 400, "invalid_restore", actorDisplay, model,
+                            "Select an exact saved prompt version.");
+                    }
                     var source = community.ReadClaudePromptExchanges(identityKey, 1, exchangeId: sourceId).SingleOrDefault();
                     if (source == null || (side == "result" && source.Status != "succeeded"))
-                        return Results.BadRequest(new { error = "This saved prompt version is unavailable." });
+                    {
+                        return RejectPromptTool(
+                            "/api/prompt/advice", 400, "restore_unavailable", actorDisplay, model,
+                            "This saved prompt version is unavailable.");
+                    }
                     if (side == "result" && source.Purpose == PromptSplit.Purpose)
-                        return Results.BadRequest(new { error = "A split holds one prompt per image. Restore its source prompt, or use set active on a part's job card." });
-                    restoredPrompt = side == "original" ? source.OriginalPrompt : source.ResultPrompt;
-                    instruction = $"Restore {sourceId} / {side}.";
+                    {
+                        return RejectPromptTool(
+                            "/api/prompt/advice", 400, "restore_split_result", actorDisplay, model,
+                            "A split holds one prompt per image. Restore its source prompt, or use set active on a part's job card.");
+                    }
+                    var restoredPrompt = side == "original" ? source.OriginalPrompt : source.ResultPrompt;
+                    var restoreInstruction = $"Restore {sourceId} / {side}.";
+                    var restoreExchange = community.StartClaudePromptExchange(
+                        identityKey,
+                        actorDisplay,
+                        model,
+                        restoreInstruction,
+                        prompt,
+                        "",
+                        "",
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    community.CompleteClaudePromptExchange(
+                        restoreExchange.Id,
+                        "",
+                        restoredPrompt,
+                        "",
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    Logger.Log($"UI prompt edit {restoreExchange.Id} completed for '{actorDisplay}' ({model}).");
+                    return Results.Json(new
+                    {
+                        status = "succeeded",
+                        replacement = restoredPrompt,
+                        model,
+                        modelLabel = "",
+                        originalPrompt = prompt,
+                        exchangeId = restoreExchange.Id,
+                    });
                 }
-                var wirePrompt = restore ? "" : ClaudeService.BuildPromptAdviceWirePrompt(instruction, prompt);
-                var exchange = community.StartClaudePromptExchange(
-                    identityKey,
-                    actorDisplay,
-                    model,
-                    instruction,
-                    prompt,
-                    restore ? "" : ClaudeService.PromptAdviceSystemPrompt,
-                    wirePrompt,
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                string rawResponse;
-                string replacement;
-                string failure;
+
+                var slotLease = DirectedPromptRewrite.TryBeginSlot(out var busy);
+                if (slotLease == null)
+                {
+                    return RejectPromptTool("/api/prompt/advice", 409, "busy", actorDisplay, model, busy);
+                }
+                UiClaudePromptExchangeRecord exchange;
                 try
                 {
-                    var result = restore
-                        ? new ClaudePromptAdviceResult { ResultPrompt = restoredPrompt! }
-                        : await DirectedPromptRewrite.RewriteAsync(model, instruction, prompt, settings, request.HttpContext.RequestAborted);
-                    rawResponse = result.RawResponse;
-                    replacement = result.ResultPrompt;
-                    failure = result.Error;
-                    if (!directed && !restore && failure.Length == 0 && ClaudeService.DidClaudeRefuse(replacement))
-                    {
-                        failure = $"{definition!.Label} refused to edit this prompt: {replacement}";
-                        replacement = "";
-                    }
-                }
-                catch (Exception ex)
-                {
-                    rawResponse = "";
-                    replacement = "";
-                    failure = ex.Message;
-                }
-                community.CompleteClaudePromptExchange(
-                    exchange.Id,
-                    rawResponse,
-                    replacement,
-                    failure,
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                if (failure.Length > 0)
-                {
-                    var actionHint = definition == null
-                        ? null
-                        : ProviderActionHints.ForProvider(definition.Provider, failure);
-                    Logger.Log($"UI prompt edit {exchange.Id} failed for '{actorDisplay}': {failure}"
-                        + (actionHint != null
-                            ? $"\nUI prompt edit next step: {actionHint.Text} -> {actionHint.Url}"
-                            : ""));
-                    return Results.Json(
-                        new
+                    var wirePrompt = ClaudeService.BuildPromptAdviceWirePrompt(instruction, prompt);
+                    exchange = community.StartClaudePromptExchange(
+                        identityKey,
+                        actorDisplay,
+                        model,
+                        instruction,
+                        prompt,
+                        ClaudeService.PromptAdviceSystemPrompt,
+                        wirePrompt,
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    var def = definition!;
+                    Logger.Log($"UI prompt edit {exchange.Id} accepted for '{actorDisplay}' ({model}).");
+                    promptExchangeRunner.Start(
+                        exchange.Id,
+                        identityKey,
+                        async ct =>
                         {
-                            error = failure,
-                            exchangeId = exchange.Id,
-                            errorHint = actionHint?.Text,
-                            errorHintUrl = actionHint?.Url,
+                            string rawResponse;
+                            string replacement;
+                            string failure;
+                            try
+                            {
+                                var result = await DirectedPromptRewrite.RewriteAsync(
+                                    model, instruction, prompt, settings, ct, slotAlreadyHeld: true);
+                                rawResponse = result.RawResponse;
+                                replacement = result.ResultPrompt;
+                                failure = result.Error;
+                                if (!directed && failure.Length == 0 && ClaudeService.DidClaudeRefuse(replacement))
+                                {
+                                    failure = $"{def.Label} refused to edit this prompt: {replacement}";
+                                    replacement = "";
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                rawResponse = "";
+                                replacement = "";
+                                failure = ct.IsCancellationRequested
+                                    ? $"The rewrite was cancelled before {def.Label} replied."
+                                    : ex.Message;
+                            }
+                            community.CompleteClaudePromptExchange(
+                                exchange.Id,
+                                rawResponse,
+                                replacement,
+                                failure,
+                                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                            if (failure.Length > 0)
+                            {
+                                var actionHint = DirectedPromptRewrite.IsCancelledError(failure)
+                                    ? null
+                                    : ProviderActionHints.ForProvider(def.Provider, failure);
+                                Logger.Log($"UI prompt edit {exchange.Id} failed for '{actorDisplay}': {failure}"
+                                    + (actionHint != null
+                                        ? $"\nUI prompt edit next step: {actionHint.Text} -> {actionHint.Url}"
+                                        : ""));
+                            }
+                            else
+                            {
+                                Logger.Log($"UI prompt edit {exchange.Id} completed for '{actorDisplay}' ({model}).");
+                            }
                         },
-                        statusCode: 502);
+                        lease: slotLease);
                 }
-                Logger.Log($"UI prompt edit {exchange.Id} completed for '{actorDisplay}' ({model}).");
-                return Results.Json(new
+                catch
                 {
-                    replacement,
-                    model,
-                    modelLabel = definition?.Label ?? "",
-                    originalPrompt = prompt,
-                    exchangeId = exchange.Id,
-                });
+                    slotLease.Dispose();
+                    throw;
+                }
+                return Results.Json(
+                    new
+                    {
+                        exchangeId = exchange.Id,
+                        status = "pending",
+                        modelKey = definition!.Key,
+                        model,
+                        modelLabel = definition.Label,
+                        originalPrompt = prompt,
+                        createdAtUnixMs = exchange.RequestedAtUnixMs,
+                    },
+                    statusCode: 202);
             });
 
             // Condenses the prompt for the named targets only. The reply never
@@ -175,28 +302,38 @@ namespace MultiImageClient
             var condenseInFlight = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
             app.MapPost("/api/prompt/condense", async (HttpRequest request) =>
             {
-                var form = await request.ReadFormAsync();
-                var requestedModel = form["model"].ToString().Trim();
+                var authUser = request.HttpContext.Items["micUser"] as string ?? "";
+                var (form, formError) = await TryReadPromptFormAsync(request, "/api/prompt/condense", authUser);
+                if (formError != null) return formError;
+                var requestedModel = form!["model"].ToString().Trim();
                 var modelInput = requestedModel.Length > 0 ? requestedModel : DirectedPromptRewrite.CondenseModel;
                 var definition = DirectedPromptRewrite.ResolveModel(modelInput);
                 if (definition == null)
                 {
-                    return Results.BadRequest(new { error = $"Unknown prompt condense model '{modelInput}'." });
+                    return RejectPromptTool(
+                        "/api/prompt/condense", 400, "unknown_model", authUser, modelInput,
+                        $"Unknown prompt condense model '{modelInput}'.");
                 }
                 var problem = ManagerCatalog.DescribeAvailabilityProblem(definition, settings);
-                if (problem != null) return Results.BadRequest(new { error = problem });
+                if (problem != null)
+                {
+                    return RejectPromptTool(
+                        "/api/prompt/condense", 400, "model_unavailable", authUser, definition.Model, problem);
+                }
                 var model = definition.Model;
                 var modelLabel = definition.Label;
                 var prompt = UiJobRunner.PromptFromFormField(form["prompt"].ToString());
                 if (prompt.Length == 0)
                 {
-                    return Results.BadRequest(new { error = "prompt is empty" });
+                    return RejectPromptTool(
+                        "/api/prompt/condense", 400, "empty_prompt", authUser, model, "prompt is empty");
                 }
                 if (prompt.Length > 100_000)
                 {
-                    return Results.BadRequest(new { error = "prompt must be 100,000 characters or fewer" });
+                    return RejectPromptTool(
+                        "/api/prompt/condense", 400, "prompt_too_long", authUser, model,
+                        "prompt must be 100,000 characters or fewer");
                 }
-                var authUser = request.HttpContext.Items["micUser"] as string ?? "";
                 if (!TryResolveCreatorName(
                     form["user"].ToString(),
                     authUser,
@@ -204,7 +341,8 @@ namespace MultiImageClient
                     out var actorDisplay,
                     out var identityError))
                 {
-                    return Results.BadRequest(new { error = identityError });
+                    return RejectPromptTool(
+                        "/api/prompt/condense", 400, "invalid_user", authUser, model, identityError);
                 }
                 var identityKey = PromptExchangeIdentityKey(authUser, actorDisplay);
                 UiPromptCondensePlan plan;
@@ -224,19 +362,10 @@ namespace MultiImageClient
                 }
                 catch (InvalidDataException ex)
                 {
-                    return Results.BadRequest(new { error = ex.Message });
+                    return RejectPromptTool(
+                        "/api/prompt/condense", 400, "invalid_condense_plan", actorDisplay, model, ex.Message);
                 }
                 var instruction = DirectedPromptRewrite.CondenseInstruction(plan.Budget, plan.SourceCharacters);
-                object Reply(UiClaudePromptExchangeRecord exchange, bool reused) => new
-                {
-                    exchangeId = exchange.Id,
-                    model,
-                    modelLabel,
-                    condensedPrompt = exchange.ResultPrompt,
-                    budget = plan.Budget,
-                    generators = plan.Keys,
-                    reused,
-                };
                 if (form["fresh"].ToString() != "true")
                 {
                     var stored = community.FindSucceededClaudePromptExchange(
@@ -247,21 +376,38 @@ namespace MultiImageClient
                         prompt);
                     if (stored != null)
                     {
-                        return Results.Json(Reply(stored, reused: true));
+                        return Results.Json(new
+                        {
+                            status = "succeeded",
+                            exchangeId = stored.Id,
+                            modelKey = definition.Key,
+                            model,
+                            modelLabel,
+                            condensedPrompt = stored.ResultPrompt,
+                            budget = plan.Budget,
+                            generators = plan.Keys,
+                            reused = true,
+                        });
                     }
                 }
                 var flightKey = $"{identityKey}\n{model}\n{instruction}\n{prompt}";
                 if (!condenseInFlight.TryAdd(flightKey, 0))
                 {
-                    return Results.Conflict(new
-                    {
-                        error = "This prompt is already being condensed for this limit, possibly in another tab. "
-                            + "Press condense again after it finishes.",
-                    });
+                    return RejectPromptTool(
+                        "/api/prompt/condense", 409, "busy", actorDisplay, model,
+                        "This prompt is already being condensed for this limit, possibly in another tab. "
+                        + "Press condense again after it finishes.");
                 }
+                var slotLease = DirectedPromptRewrite.TryBeginSlot(out var slotBusy);
+                if (slotLease == null)
+                {
+                    condenseInFlight.TryRemove(flightKey, out _);
+                    return RejectPromptTool("/api/prompt/condense", 409, "busy", actorDisplay, model, slotBusy);
+                }
+                UiClaudePromptExchangeRecord exchange;
                 try
                 {
-                    var exchange = community.StartClaudePromptExchange(
+                    exchange = community.StartClaudePromptExchange(
                         identityKey,
                         actorDisplay,
                         model,
@@ -271,117 +417,145 @@ namespace MultiImageClient
                         ClaudeService.BuildPromptAdviceWirePrompt(instruction, prompt),
                         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                         DirectedPromptRewrite.CondensePurpose);
-                    string rawResponse;
-                    string condensed;
-                    string failure;
-                    try
-                    {
-                        var result = await DirectedPromptRewrite.RewriteAsync(
-                            model, instruction, prompt, settings, request.HttpContext.RequestAborted);
-                        rawResponse = result.RawResponse;
-                        failure = result.Error;
-                        condensed = failure.Length == 0
-                            ? result.ResultPrompt.Replace("\r\n", "\n").Replace('\r', '\n').Trim()
-                            : "";
-                        // A refusal phrase the source already contains can be
-                        // ordinary prompt text.
-                        if (failure.Length == 0
-                            && ClaudeService.DidClaudeRefuse(condensed)
-                            && !ClaudeService.DidClaudeRefuse(prompt))
-                        {
-                            failure = $"{modelLabel} refused to condense this prompt: {condensed}";
-                        }
-                        if (failure.Length == 0)
-                        {
-                            failure = UiJobRunner.DescribeCondensedPromptProblem(condensed, plan, modelLabel) ?? "";
-                        }
-                        if (failure.Length > 0)
-                        {
-                            condensed = "";
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        rawResponse = "";
-                        condensed = "";
-                        failure = ex.Message;
-                    }
-                    community.CompleteClaudePromptExchange(
+                    Logger.Log($"UI prompt condense {exchange.Id} accepted for '{actorDisplay}' ({model}, budget={plan.Budget:N0}).");
+                    promptExchangeRunner.Start(
                         exchange.Id,
-                        rawResponse,
-                        condensed,
-                        failure,
-                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                    if (failure.Length > 0)
-                    {
-                        var actionHint = ProviderActionHints.ForProvider(definition.Provider, failure);
-                        Logger.Log($"UI prompt condense {exchange.Id} failed for '{actorDisplay}': {failure}"
-                            + (actionHint != null
-                                ? $"\nUI prompt condense next step: {actionHint.Text} -> {actionHint.Url}"
-                                : ""));
-                        return Results.Json(
-                            new
+                        identityKey,
+                        async ct =>
+                        {
+                            string rawResponse;
+                            string condensed;
+                            string failure;
+                            try
                             {
-                                error = failure,
-                                exchangeId = exchange.Id,
-                                errorHint = actionHint?.Text,
-                                errorHintUrl = actionHint?.Url,
-                            },
-                            statusCode: 502);
-                    }
-                    Logger.Log($"UI prompt condense {exchange.Id} completed for '{actorDisplay}': "
-                        + $"{condensed.EnumerateRunes().Count():N0} of {plan.Budget:N0} characters for {string.Join(", ", plan.Keys)}.");
-                    return Results.Json(Reply(
-                        new UiClaudePromptExchangeRecord { Id = exchange.Id, ResultPrompt = condensed },
-                        reused: false));
+                                var result = await DirectedPromptRewrite.RewriteAsync(
+                                    model, instruction, prompt, settings, ct, slotAlreadyHeld: true);
+                                rawResponse = result.RawResponse;
+                                failure = result.Error;
+                                condensed = failure.Length == 0
+                                    ? result.ResultPrompt.Replace("\r\n", "\n").Replace('\r', '\n').Trim()
+                                    : "";
+                                // A refusal phrase the source already contains can be
+                                // ordinary prompt text.
+                                if (failure.Length == 0
+                                    && ClaudeService.DidClaudeRefuse(condensed)
+                                    && !ClaudeService.DidClaudeRefuse(prompt))
+                                {
+                                    failure = $"{modelLabel} refused to condense this prompt: {condensed}";
+                                }
+                                if (failure.Length == 0)
+                                {
+                                    failure = UiJobRunner.DescribeCondensedPromptProblem(condensed, plan, modelLabel) ?? "";
+                                }
+                                if (failure.Length > 0)
+                                {
+                                    condensed = "";
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                rawResponse = "";
+                                condensed = "";
+                                failure = ct.IsCancellationRequested
+                                    ? $"The condense was cancelled before {modelLabel} replied."
+                                    : ex.Message;
+                            }
+                            community.CompleteClaudePromptExchange(
+                                exchange.Id,
+                                rawResponse,
+                                condensed,
+                                failure,
+                                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                            if (failure.Length > 0)
+                            {
+                                var actionHint = DirectedPromptRewrite.IsCancelledError(failure)
+                                    ? null
+                                    : ProviderActionHints.ForProvider(definition.Provider, failure);
+                                Logger.Log($"UI prompt condense {exchange.Id} failed for '{actorDisplay}': {failure}"
+                                    + (actionHint != null
+                                        ? $"\nUI prompt condense next step: {actionHint.Text} -> {actionHint.Url}"
+                                        : ""));
+                            }
+                            else
+                            {
+                                Logger.Log($"UI prompt condense {exchange.Id} completed for '{actorDisplay}': "
+                                    + $"{condensed.EnumerateRunes().Count():N0} of {plan.Budget:N0} characters for {string.Join(", ", plan.Keys)}.");
+                            }
+                        },
+                        lease: slotLease,
+                        onFinally: () => condenseInFlight.TryRemove(flightKey, out _));
                 }
-                finally
+                catch
                 {
+                    slotLease.Dispose();
                     condenseInFlight.TryRemove(flightKey, out _);
+                    throw;
                 }
+                return Results.Json(
+                    new
+                    {
+                        status = "pending",
+                        exchangeId = exchange.Id,
+                        modelKey = definition.Key,
+                        model,
+                        modelLabel,
+                        budget = plan.Budget,
+                        generators = plan.Keys,
+                        reused = false,
+                        createdAtUnixMs = exchange.RequestedAtUnixMs,
+                    },
+                    statusCode: 202);
             });
 
-            // Asks the configured writer model (default Opus 5.5) whether the
-            // prompt serves better as several images and stores its plan. The
-            // browser then submits the plan to /api/jobs, which makes one job
-            // per part. Every press asks again. See docs/prompt-split-prd.md.
+            // Asks the configured writer model whether the prompt serves better
+            // as several images and stores its plan asynchronously. Once accepted,
+            // execution is detached from the originating HTTP request; browsers
+            // poll GET /api/prompt/split/{exchangeId}. See docs/prompt-split-prd.md.
             app.MapPost("/api/prompt/split", async (HttpRequest request) =>
             {
-                var form = await request.ReadFormAsync();
-                var requestedModel = form["model"].ToString().Trim();
+                var authUser = request.HttpContext.Items["micUser"] as string ?? "";
+                var (form, formError) = await TryReadPromptFormAsync(request, "/api/prompt/split", authUser);
+                if (formError != null) return formError;
+                var requestedModel = form!["model"].ToString().Trim();
                 var definition = PromptSplit.ResolveModel(requestedModel.Length > 0 ? requestedModel : PromptSplit.ModelKey);
                 if (definition == null)
                 {
-                    return Results.BadRequest(new { error = $"Unknown prompt split model '{requestedModel}'." });
+                    return RejectPromptTool(
+                        "/api/prompt/split", 400, "unknown_model", authUser, requestedModel,
+                        $"Unknown prompt split model '{requestedModel}'.");
                 }
                 var problem = ManagerCatalog.DescribeAvailabilityProblem(definition, settings);
-                if (problem != null) return Results.BadRequest(new { error = problem });
+                if (problem != null)
+                {
+                    return RejectPromptTool(
+                        "/api/prompt/split", 400, "model_unavailable", authUser, definition.Model, problem);
+                }
                 var prompt = UiJobRunner.PromptFromFormField(form["prompt"].ToString());
                 if (prompt.Length == 0)
                 {
-                    return Results.BadRequest(new { error = "prompt is empty" });
+                    return RejectPromptTool(
+                        "/api/prompt/split", 400, "empty_prompt", authUser, definition.Model, "prompt is empty");
                 }
                 if (prompt.Length > PromptSplit.MaxSourceChars)
                 {
-                    return Results.BadRequest(new { error = $"prompt must be {PromptSplit.MaxSourceChars:N0} characters or fewer" });
+                    return RejectPromptTool(
+                        "/api/prompt/split", 400, "prompt_too_long", authUser, definition.Model,
+                        $"prompt must be {PromptSplit.MaxSourceChars:N0} characters or fewer");
                 }
                 var instruction = UiJobRunner.PromptFromFormField(form["instruction"].ToString());
                 if (instruction.Length == 0 || instruction.Length > PromptSplit.MaxInstructionChars)
                 {
-                    return Results.BadRequest(new
-                    {
-                        error = $"The split instruction must be between 1 and {PromptSplit.MaxInstructionChars:N0} characters.",
-                    });
+                    return RejectPromptTool(
+                        "/api/prompt/split", 400, "invalid_instruction", authUser, definition.Model,
+                        $"The split instruction must be between 1 and {PromptSplit.MaxInstructionChars:N0} characters.");
                 }
                 var styleNote = UiJobRunner.PromptFromFormField(form["styleNote"].ToString());
                 if (styleNote.Length > PromptSplit.MaxStyleNoteChars)
                 {
-                    return Results.BadRequest(new
-                    {
-                        error = $"The style note must be {PromptSplit.MaxStyleNoteChars:N0} characters or fewer.",
-                    });
+                    return RejectPromptTool(
+                        "/api/prompt/split", 400, "invalid_style_note", authUser, definition.Model,
+                        $"The style note must be {PromptSplit.MaxStyleNoteChars:N0} characters or fewer.");
                 }
-                var authUser = request.HttpContext.Items["micUser"] as string ?? "";
                 if (!TryResolveCreatorName(
                     form["user"].ToString(),
                     authUser,
@@ -389,7 +563,8 @@ namespace MultiImageClient
                     out var actorDisplay,
                     out var identityError))
                 {
-                    return Results.BadRequest(new { error = identityError });
+                    return RejectPromptTool(
+                        "/api/prompt/split", 400, "invalid_user", authUser, definition.Model, identityError);
                 }
                 var identityKey = PromptExchangeIdentityKey(authUser, actorDisplay);
                 var imageAttached = form["imageAttached"].ToString() == "true";
@@ -397,7 +572,9 @@ namespace MultiImageClient
                 if (requestedShape.Length == 0) requestedShape = "auto";
                 if (!UiShapeMapping.IsKnownShape(requestedShape))
                 {
-                    return Results.BadRequest(new { error = $"Unknown output shape '{requestedShape}'." });
+                    return RejectPromptTool(
+                        "/api/prompt/split", 400, "unknown_shape", actorDisplay, definition.Model,
+                        $"Unknown output shape '{requestedShape}'.");
                 }
                 int partBudget;
                 try
@@ -422,86 +599,98 @@ namespace MultiImageClient
                 }
                 catch (InvalidDataException ex)
                 {
-                    return Results.BadRequest(new { error = ex.Message });
+                    return RejectPromptTool(
+                        "/api/prompt/split", 400, "invalid_targets", actorDisplay, definition.Model, ex.Message);
                 }
-                using var lease = PromptSplit.TryBegin(identityKey, out var busy);
+                var lease = PromptSplit.TryBegin(identityKey, out var busy);
                 if (lease == null)
                 {
-                    return Results.Conflict(new { error = busy });
+                    return RejectPromptTool("/api/prompt/split", 409, "busy", actorDisplay, definition.Model, busy);
                 }
-                var userMessage = PromptSplit.BuildUserMessage(
-                    instruction,
-                    styleNote,
-                    partBudget,
-                    prompt,
-                    requestedShape,
-                    imageAttached);
-                var exchange = community.StartClaudePromptExchange(
-                    identityKey,
-                    actorDisplay,
-                    definition.Model,
-                    PromptSplit.RecordedInstruction(instruction, styleNote),
-                    prompt,
-                    PromptSplit.SystemPrompt,
-                    userMessage,
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    PromptSplit.Purpose);
-                var outcome = await PromptSplit.RequestAsync(
-                    ManagerCatalog.Build(definition, settings),
-                    userMessage,
-                    partBudget,
-                    definition.Label,
-                    request.HttpContext.RequestAborted);
-                community.CompleteClaudePromptExchange(
-                    exchange.Id,
-                    outcome.RawResponse,
-                    outcome.Plan == null ? "" : PromptSplit.Serialize(outcome.Plan),
-                    outcome.Error,
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                var tokens = $"{outcome.InputTokens?.ToString("N0") ?? "unknown"} input and "
-                    + $"{outcome.OutputTokens?.ToString("N0") ?? "unknown"} output tokens";
-                if (outcome.Plan == null)
+                UiClaudePromptExchangeRecord exchange;
+                try
                 {
-                    var actionHint = PromptSplit.ActionHint(outcome, definition.Provider);
-                    Logger.Log($"UI prompt split {exchange.Id} failed for '{actorDisplay}' ({tokens}): {outcome.Error}"
-                        + (actionHint != null
-                            ? $"\nUI prompt split next step: {actionHint.Text} -> {actionHint.Url}"
-                            : ""));
-                    return Results.Json(
-                        new
+                    var userMessage = PromptSplit.BuildUserMessage(
+                        instruction,
+                        styleNote,
+                        partBudget,
+                        prompt,
+                        requestedShape,
+                        imageAttached);
+                    exchange = community.StartClaudePromptExchange(
+                        identityKey,
+                        actorDisplay,
+                        definition.Model,
+                        PromptSplit.RecordedInstruction(instruction, styleNote),
+                        prompt,
+                        PromptSplit.SystemPrompt,
+                        userMessage,
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        PromptSplit.Purpose);
+                    Logger.Log($"UI prompt split {exchange.Id} accepted for '{actorDisplay}' ({definition.Model}, budget={partBudget:N0}).");
+                    promptExchangeRunner.Start(
+                        exchange.Id,
+                        identityKey,
+                        async ct =>
                         {
-                            error = outcome.Error,
-                            exchangeId = exchange.Id,
-                            errorHint = actionHint?.Text,
-                            errorHintUrl = actionHint?.Url,
+                            var outcome = await PromptSplit.RequestAsync(
+                                ManagerCatalog.Build(definition, settings),
+                                userMessage,
+                                partBudget,
+                                definition.Label,
+                                ct);
+                            community.CompleteClaudePromptExchange(
+                                exchange.Id,
+                                outcome.RawResponse,
+                                outcome.Plan == null ? "" : PromptSplit.Serialize(outcome.Plan),
+                                outcome.Error,
+                                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                            var tokens = $"{outcome.InputTokens?.ToString("N0") ?? "unknown"} input and "
+                                + $"{outcome.OutputTokens?.ToString("N0") ?? "unknown"} output tokens";
+                            if (outcome.Plan == null)
+                            {
+                                var actionHint = PromptSplit.ActionHint(outcome, definition.Provider);
+                                Logger.Log($"UI prompt split {exchange.Id} failed for '{actorDisplay}' ({tokens}): {outcome.Error}"
+                                    + (actionHint != null
+                                        ? $"\nUI prompt split next step: {actionHint.Text} -> {actionHint.Url}"
+                                        : ""));
+                            }
+                            else
+                            {
+                                Logger.Log($"UI prompt split {exchange.Id} completed for '{actorDisplay}': "
+                                    + $"{outcome.Plan.ImageCount} image(s), {tokens}.");
+                            }
                         },
-                        statusCode: 502);
+                        lease: lease);
                 }
-                Logger.Log($"UI prompt split {exchange.Id} completed for '{actorDisplay}': "
-                    + $"{outcome.Plan.ImageCount} image(s), {tokens}.");
-                return Results.Json(new
+                catch
                 {
-                    exchangeId = exchange.Id,
-                    modelKey = definition.Key,
-                    model = definition.Model,
-                    modelLabel = definition.Label,
-                    partBudget,
-                    imageCount = outcome.Plan.ImageCount,
-                    reason = outcome.Plan.Reason,
-                    suggestedShape = outcome.Plan.SuggestedShape,
-                    images = outcome.Plan.Parts.Select(part => new { title = part.Title, prompt = part.Prompt }),
-                });
+                    lease.Dispose();
+                    throw;
+                }
+                return Results.Json(
+                    new
+                    {
+                        exchangeId = exchange.Id,
+                        status = "pending",
+                        modelKey = definition.Key,
+                        model = definition.Model,
+                        modelLabel = definition.Label,
+                        partBudget,
+                        createdAtUnixMs = exchange.RequestedAtUnixMs,
+                    },
+                    statusCode: 202);
             });
 
-            // Returns the stored source prompt, instruction, style note, and plan
-            // for one split exchange so split groups in the feed can inspect,
-            // re-split, or re-render without hunting in prompt history.
+            // Returns the stored source prompt, instruction, style note, status,
+            // and plan for one split exchange so running cards can poll safely
+            // across disconnects and split groups can inspect, re-split, or re-render.
             app.MapGet("/api/prompt/split/{exchangeId}", (string exchangeId, string? jobId, HttpContext ctx) =>
             {
                 var exchange = community.GetClaudePromptExchangeById(exchangeId);
                 if (exchange == null || exchange.Purpose != PromptSplit.Purpose)
                 {
-                    return Results.NotFound(new { error = $"Split {exchangeId} was not found." });
+                    return Results.NotFound(new { error = $"Split {exchangeId} was not found.", code = "not_found" });
                 }
                 var authUser = ctx.Items["micUser"] as string ?? "";
                 var permitted = auth == null;
@@ -531,7 +720,7 @@ namespace MultiImageClient
                 }
                 if (!permitted)
                 {
-                    return Results.NotFound(new { error = $"Split {exchangeId} was not found." });
+                    return Results.NotFound(new { error = $"Split {exchangeId} was not found.", code = "not_found" });
                 }
                 var (instruction, styleNote) = PromptSplit.ParseRecordedInstruction(exchange.Instruction);
                 PromptSplitPlan? plan = null;
@@ -540,6 +729,7 @@ namespace MultiImageClient
                     try { plan = PromptSplit.ParseStored(exchange.ResultPrompt); }
                     catch (InvalidDataException) { plan = null; }
                 }
+                var (errorHint, errorHintUrl) = ComputeExchangeActionHint(exchange);
                 ctx.Response.Headers.CacheControl = "no-store";
                 return Results.Json(new
                 {
@@ -552,7 +742,11 @@ namespace MultiImageClient
                     instruction,
                     styleNote,
                     createdAtUnixMs = exchange.RequestedAtUnixMs,
+                    completedAtUnixMs = exchange.CompletedAtUnixMs,
                     error = exchange.Error,
+                    cancelled = exchange.Status == "failed" && PromptSplit.IsCancelledError(exchange.Error),
+                    errorHint,
+                    errorHintUrl,
                     imageCount = plan?.ImageCount ?? 0,
                     reason = plan?.Reason ?? "",
                     suggestedShape = plan?.SuggestedShape,
@@ -561,37 +755,94 @@ namespace MultiImageClient
                 });
             });
 
-            // Reads one saved prompt-rewrite exchange owned by the caller so
-            // Stage-1 rewrite review cards can hydrate across page reloads.
+            // Reads one saved prompt-rewrite or condense exchange owned by the caller
+            // so running tasks can poll safely across disconnects and reloads.
             app.MapGet("/api/prompt/exchange/{exchangeId}", (string exchangeId, string? user, HttpContext ctx) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
                 var cleanId = (exchangeId ?? "").Trim();
                 if (cleanId.Length == 0 || cleanId.Length > 80)
-                    return Results.BadRequest(new { error = "Exchange id is invalid." });
-                var authUser = ctx.Items["micUser"] as string ?? "";
-                if (!TryResolveCreatorName(user, authUser, community, out var actorDisplay, out var identityError))
                 {
-                    return Results.BadRequest(new { error = identityError });
+                    return Results.BadRequest(new { error = "Exchange id is invalid.", code = "invalid_id" });
                 }
-                var identityKey = PromptExchangeIdentityKey(authUser, actorDisplay);
-                var exchange = community.ReadClaudePromptExchanges(identityKey, 1, exchangeId: cleanId).SingleOrDefault();
-                if (exchange == null || exchange.Purpose.Length > 0)
+                var exchange = community.GetClaudePromptExchangeById(cleanId);
+                if (exchange == null || exchange.Purpose == PromptSplit.Purpose)
                 {
-                    return Results.NotFound(new { error = $"Prompt exchange {cleanId} was not found." });
+                    return Results.NotFound(new { error = $"Prompt exchange {cleanId} was not found.", code = "not_found" });
                 }
+                if (auth != null)
+                {
+                    var authUser = ctx.Items["micUser"] as string ?? "";
+                    var callerIdentity = authUser.Length > 0 ? PromptExchangeIdentityKey(authUser, authUser) : "";
+                    if (callerIdentity.Length == 0
+                        || !string.Equals(exchange.IdentityKey, callerIdentity, StringComparison.Ordinal))
+                    {
+                        return Results.NotFound(new { error = $"Prompt exchange {cleanId} was not found.", code = "not_found" });
+                    }
+                }
+                var (errorHint, errorHintUrl) = ComputeExchangeActionHint(exchange);
                 return Results.Json(new
                 {
                     exchangeId = exchange.Id,
                     status = exchange.Status,
+                    purpose = exchange.Purpose,
                     model = exchange.Model,
                     modelKey = ManagerCatalog.FindByModel(exchange.Model)?.Key ?? "",
                     modelLabel = PromptSplit.ModelLabel(exchange.Model),
                     sourcePrompt = exchange.OriginalPrompt,
                     instruction = exchange.Instruction,
                     resultPrompt = exchange.ResultPrompt,
+                    replacement = exchange.ResultPrompt,
                     error = exchange.Error,
+                    cancelled = exchange.Status == "failed" && DirectedPromptRewrite.IsCancelledError(exchange.Error),
+                    errorHint,
+                    errorHintUrl,
                     createdAtUnixMs = exchange.RequestedAtUnixMs,
+                    completedAtUnixMs = exchange.CompletedAtUnixMs,
+                });
+            });
+
+            // Explicit user-triggered cancellation for a background prompt exchange
+            // (split, rewrite/advice, or condense). Disconnects never cancel work;
+            // only this endpoint cancels an active run.
+            app.MapPost("/api/prompt/exchange/{exchangeId}/cancel", (string exchangeId, HttpContext ctx) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                var cleanId = (exchangeId ?? "").Trim();
+                var authUser = ctx.Items["micUser"] as string ?? "";
+                if (cleanId.Length == 0 || cleanId.Length > 80)
+                {
+                    return RejectPromptTool(
+                        "/api/prompt/exchange/cancel", 400, "invalid_id", authUser, "", "Exchange id is invalid.");
+                }
+                var exchange = community.GetClaudePromptExchangeById(cleanId);
+                if (exchange == null)
+                {
+                    return RejectPromptTool(
+                        "/api/prompt/exchange/cancel", 404, "not_found", authUser, "",
+                        $"Prompt exchange {cleanId} was not found.");
+                }
+                string? requiredIdentity = null;
+                if (auth != null)
+                {
+                    requiredIdentity = authUser.Length > 0 ? PromptExchangeIdentityKey(authUser, authUser) : "";
+                    if (requiredIdentity.Length == 0
+                        || !string.Equals(exchange.IdentityKey, requiredIdentity, StringComparison.Ordinal))
+                    {
+                        return RejectPromptTool(
+                            "/api/prompt/exchange/cancel", 404, "not_found", authUser, "",
+                            $"Prompt exchange {cleanId} was not found.");
+                    }
+                }
+                var cancelled = promptExchangeRunner.TryCancel(exchange.Id, requiredIdentity);
+                Logger.Log(
+                    $"UI prompt exchange {exchange.Id} cancel requested by '{(authUser.Length > 0 ? authUser : exchange.ActorDisplay)}' "
+                    + $"(cancelled={cancelled}, status={exchange.Status}).");
+                return Results.Json(new
+                {
+                    exchangeId = exchange.Id,
+                    cancelled,
+                    status = exchange.Status,
                 });
             });
 

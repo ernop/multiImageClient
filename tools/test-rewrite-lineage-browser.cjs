@@ -225,19 +225,42 @@ function parseMultipart(buffer, contentType) {
         const replacement = `[${found.label} rewrite] Bright sunlit daylight scene based on: ${originalPrompt}. Rich detail written by ${found.label}.`;
         exchanges.set(id, {
           id,
+          modelKey: found.key,
           model: found.model,
           modelLabel: found.label,
           originalPrompt: originalPrompt.trim(),
           instruction: instruction.trim(),
           resultPrompt: replacement,
+          status: "succeeded",
         });
         return route.fulfill({
+          status: 202,
           json: {
+            status: "pending",
             exchangeId: id,
+            modelKey: found.key,
             model: found.model,
             modelLabel: found.label,
             originalPrompt,
-            replacement,
+          },
+        });
+      }
+      const exMatch = /^\/api\/prompt\/exchange\/([^/]+)$/.exec(pathname);
+      if (exMatch && request.method() === "GET") {
+        const ex = exchanges.get(decodeURIComponent(exMatch[1]));
+        if (!ex) return route.fulfill({ status: 404, json: { error: "not found" } });
+        return route.fulfill({
+          json: {
+            exchangeId: ex.id,
+            status: ex.status,
+            modelKey: ex.modelKey,
+            model: ex.model,
+            modelLabel: ex.modelLabel,
+            sourcePrompt: ex.originalPrompt,
+            instruction: ex.instruction,
+            resultPrompt: ex.resultPrompt,
+            replacement: ex.resultPrompt,
+            error: "",
           },
         });
       }

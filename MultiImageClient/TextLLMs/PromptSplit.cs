@@ -378,7 +378,22 @@ namespace MultiImageClient
         // A decline quotes the model's own words, which can contain the
         // billing or key phrases that select a provider hint.
         public static ProviderActionHints.Hint? ActionHint(PromptSplitOutcome outcome, string provider = "anthropic")
-            => outcome.Declined ? null : ProviderActionHints.ForProvider(provider, outcome.Error);
+            => outcome.Declined || IsCancelledError(outcome.Error)
+                ? null
+                : ProviderActionHints.ForProvider(provider, outcome.Error);
+
+        public static bool IsCancelledError(string? error)
+            => !string.IsNullOrWhiteSpace(error)
+                && error.Contains("was cancelled before", StringComparison.Ordinal);
+
+        public static bool IsDeclineError(string? error)
+            => !string.IsNullOrWhiteSpace(error)
+                && error.Contains("declined to split this prompt", StringComparison.Ordinal);
+
+        public static ProviderActionHints.Hint? ActionHintForStoredFailure(string? error, string provider)
+            => string.IsNullOrWhiteSpace(error) || IsDeclineError(error) || IsCancelledError(error)
+                ? null
+                : ProviderActionHints.ForProvider(provider, error);
 
         public static PromptSplitPlan ParseReply(string? text, int partBudget, string modelLabel)
         {

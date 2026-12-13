@@ -36,6 +36,10 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
     adviceRequests: [],
     jobRequests: [],
     splitGetRequests: [],
+    cancelRequests: [],
+    splitExchanges: new Map(),
+    adviceExchanges: new Map(),
+    dropNextSplitPolls: 0,
     held: [],
     jobSeq: 0,
   };
@@ -67,65 +71,122 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
             { id: 'story-page', name: 'Multi-panel story page (show, don\'t tell)', text: 'Turn this short premise into a rich single-page multi-panel visual story.' },
           ],
         };
+        json.promptAssistantDefaults = {
+          ...(json.promptAssistantDefaults || {}),
+          advice: 'manager-claude-opus-5-5',
+          fleshOutPrimary: 'manager-claude-opus-5-5',
+          fleshOutSecondary: 'manager-claude-sonnet-5-5',
+          condense: 'manager-claude-sonnet-5-5',
+          split: 'manager-claude-opus-5-5',
+          characterWriter: 'manager-claude-opus-5-5',
+        };
         if (!Array.isArray(json.promptAssistantModels) || json.promptAssistantModels.filter(m => m.available).length < 2) {
           json.promptAssistantModels = [
             { key: 'manager-claude-opus-5-5', model: 'claude-opus-5-5', label: 'Opus 5.5', provider: 'anthropic', available: true, availabilityProblem: null },
             { key: 'manager-claude-sonnet-5-5', model: 'claude-sonnet-5-5', label: 'Sonnet 5.5', provider: 'anthropic', available: true, availabilityProblem: null },
             { key: 'manager-gemini-4-neon', model: 'gemini-4-neon', label: 'Gemini 4 Neon', provider: 'google', available: true, availabilityProblem: null },
           ];
-          json.promptAssistantDefaults = {
-            advice: 'manager-claude-opus-5-5',
-            fleshOutPrimary: 'manager-claude-opus-5-5',
-            fleshOutSecondary: 'manager-claude-sonnet-5-5',
-            condense: 'manager-claude-sonnet-5-5',
-            split: 'manager-claude-opus-5-5',
-            characterWriter: 'manager-claude-opus-5-5',
-          };
         }
         return route.fulfill({ response, json });
       }
       if (url.pathname === '/api/prompt/split' && request.method() === 'POST') {
         const params = new URLSearchParams(request.postData() || '');
         state.splitRequests.push(params);
-        if (state.split === 'hold') { state.held.push(route); return; }
+        const now = Date.now();
+        const modelParam = params.get('model') || 'manager-claude-opus-5-5';
+        const isSecond = modelParam !== 'manager-claude-opus-5-5' && modelParam !== 'claude-opus-5-5';
+        if (state.split === 'hold') {
+          const id = 'fixture-held';
+          state.splitExchanges.set(id, {
+            exchangeId: id,
+            status: 'pending',
+            model: 'claude-opus-5-5',
+            modelKey: 'manager-claude-opus-5-5',
+            modelLabel: 'Opus 5.5',
+            sourcePrompt: params.get('prompt') || '',
+            instruction: params.get('instruction') || defaultInstruction,
+            styleNote: params.get('styleNote') || '',
+            createdAtUnixMs: now,
+            error: '',
+            cancelled: false,
+            imageCount: 0,
+            reason: '',
+            suggestedShape: null,
+            images: [],
+          });
+          return route.fulfill({ status: 202, json: {
+            exchangeId: id,
+            status: 'pending',
+            modelKey: 'manager-claude-opus-5-5',
+            model: 'claude-opus-5-5',
+            modelLabel: 'Opus 5.5',
+            partBudget: 31000,
+            createdAtUnixMs: now,
+          } });
+        }
         if (state.split === 'fail') {
-          return route.fulfill({ status: 502, json: {
-            error: 'Opus 5.5 request failed: overloaded', exchangeId: 'fixture-failed',
-            errorHint: 'Check the provider status page.', errorHintUrl: 'https://status.anthropic.com/',
+          const id = 'fixture-failed';
+          state.splitExchanges.set(id, {
+            exchangeId: id,
+            status: 'failed',
+            model: 'claude-opus-5-5',
+            modelKey: 'manager-claude-opus-5-5',
+            modelLabel: 'Opus 5.5',
+            sourcePrompt: params.get('prompt') || '',
+            instruction: params.get('instruction') || defaultInstruction,
+            styleNote: params.get('styleNote') || '',
+            createdAtUnixMs: now,
+            error: 'Opus 5.5 request failed: overloaded',
+            cancelled: false,
+            errorHint: 'Check the provider status page.',
+            errorHintUrl: 'https://status.anthropic.com/',
+            imageCount: 0,
+            reason: '',
+            suggestedShape: null,
+            images: [],
+          });
+          return route.fulfill({ status: 202, json: {
+            exchangeId: id,
+            status: 'pending',
+            modelKey: 'manager-claude-opus-5-5',
+            model: 'claude-opus-5-5',
+            modelLabel: 'Opus 5.5',
+            partBudget: 31000,
+            createdAtUnixMs: now,
           } });
         }
         const one = state.split === 'one';
-        const modelParam = params.get('model') || 'manager-claude-opus-5-5';
-        const isSecond = modelParam !== 'manager-claude-opus-5-5' && modelParam !== 'claude-opus-5-5';
         if (isSecond && !one) {
-          return route.fulfill({ json: {
-            exchangeId: 'fixture-exchange-b',
+          const id = 'fixture-exchange-b';
+          state.splitExchanges.set(id, {
+            exchangeId: id,
+            status: 'succeeded',
             modelKey: modelParam,
             model: modelParam,
             modelLabel: 'Alt Writer',
-            partBudget: 10000,
+            sourcePrompt: params.get('prompt') || '',
+            instruction: params.get('instruction') || defaultInstruction,
+            styleNote: params.get('styleNote') || '',
+            createdAtUnixMs: now,
+            error: '',
             imageCount: 2,
             reason: 'Two clear acts fit two scenes.',
             suggestedShape: 'wide',
             images: altParts,
+          });
+          return route.fulfill({ status: 202, json: {
+            exchangeId: id,
+            status: 'pending',
+            modelKey: modelParam,
+            model: modelParam,
+            modelLabel: 'Alt Writer',
+            partBudget: 10000,
+            createdAtUnixMs: now,
           } });
         }
-        return route.fulfill({ json: {
-          exchangeId: 'fixture-exchange',
-          modelKey: 'manager-claude-opus-5-5',
-          model: 'claude-opus-5-5',
-          modelLabel: 'Opus 5.5',
-          partBudget: 31000,
-          imageCount: one ? 1 : 3,
-          reason: one ? 'One clear scene fits one image.' : reason,
-          suggestedShape: one ? 'auto' : 'portrait',
-          images: one ? [] : parts,
-        } });
-      }
-      if (url.pathname === '/api/prompt/split/fixture-exchange' && request.method() === 'GET') {
-        state.splitGetRequests.push(url.search);
-        return route.fulfill({ json: {
-          exchangeId: 'fixture-exchange',
+        const id = 'fixture-exchange';
+        state.splitExchanges.set(id, {
+          exchangeId: id,
           status: 'succeeded',
           model: 'claude-opus-5-5',
           modelKey: 'manager-claude-opus-5-5',
@@ -133,24 +194,98 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
           sourcePrompt: 'A twelve-panel comic about a dog learning to surf.',
           instruction: defaultInstruction,
           styleNote: 'Ink and watercolor.',
-          createdAtUnixMs: Date.now() - 5000,
+          createdAtUnixMs: now,
           error: '',
-          imageCount: 3,
-          reason,
-          suggestedShape: 'portrait',
-          images: parts,
+          imageCount: one ? 1 : 3,
+          reason: one ? 'One clear scene fits one image.' : reason,
+          suggestedShape: one ? 'auto' : 'portrait',
+          images: one ? [] : parts,
+        });
+        return route.fulfill({ status: 202, json: {
+          exchangeId: id,
+          status: 'pending',
+          modelKey: 'manager-claude-opus-5-5',
+          model: 'claude-opus-5-5',
+          modelLabel: 'Opus 5.5',
+          partBudget: 31000,
+          createdAtUnixMs: now,
         } });
+      }
+      const splitGetMatch = /^\/api\/prompt\/split\/([^/]+)$/.exec(url.pathname);
+      if (splitGetMatch && request.method() === 'GET') {
+        const id = decodeURIComponent(splitGetMatch[1]);
+        if (url.search) state.splitGetRequests.push(url.search);
+        if (!url.search && state.dropNextSplitPolls > 0) {
+          state.dropNextSplitPolls -= 1;
+          return route.abort('internetdisconnected');
+        }
+        const stored = state.splitExchanges.get(id);
+        if (stored) return route.fulfill({ json: stored });
+        if (id === 'fixture-exchange') {
+          return route.fulfill({ json: {
+            exchangeId: 'fixture-exchange',
+            status: 'succeeded',
+            model: 'claude-opus-5-5',
+            modelKey: 'manager-claude-opus-5-5',
+            modelLabel: 'Opus 5.5',
+            sourcePrompt: 'A twelve-panel comic about a dog learning to surf.',
+            instruction: defaultInstruction,
+            styleNote: 'Ink and watercolor.',
+            createdAtUnixMs: Date.now() - 5000,
+            error: '',
+            imageCount: 3,
+            reason,
+            suggestedShape: 'portrait',
+            images: parts,
+          } });
+        }
+        return route.fulfill({ status: 404, json: { error: `Split ${id} was not found.` } });
       }
       if (url.pathname === '/api/prompt/advice' && request.method() === 'POST') {
         const params = new URLSearchParams(request.postData() || '');
         state.adviceRequests.push(params);
-        return route.fulfill({ json: {
-          replacement: 'A crisp sunlit coastal comic about a Shiba Inu learning to surf.',
+        const id = 'fixture-rewrite-1';
+        state.adviceExchanges.set(id, {
+          exchangeId: id,
+          status: 'succeeded',
           model: params.get('model') || 'claude-opus-5-5',
+          modelKey: 'manager-claude-opus-5-5',
+          modelLabel: 'Opus 5.5',
+          sourcePrompt: params.get('prompt') || '',
+          instruction: params.get('instruction') || '',
+          resultPrompt: 'A crisp sunlit coastal comic about a Shiba Inu learning to surf.',
+          replacement: 'A crisp sunlit coastal comic about a Shiba Inu learning to surf.',
+          error: '',
+          createdAtUnixMs: Date.now(),
+        });
+        return route.fulfill({ status: 202, json: {
+          status: 'pending',
+          model: params.get('model') || 'claude-opus-5-5',
+          modelKey: 'manager-claude-opus-5-5',
           modelLabel: 'Opus 5.5',
           originalPrompt: params.get('prompt') || '',
-          exchangeId: 'fixture-rewrite-1',
+          exchangeId: id,
+          createdAtUnixMs: Date.now(),
         } });
+      }
+      const exCancelMatch = /^\/api\/prompt\/exchange\/([^/]+)\/cancel$/.exec(url.pathname);
+      if (exCancelMatch && request.method() === 'POST') {
+        const id = decodeURIComponent(exCancelMatch[1]);
+        state.cancelRequests.push(id);
+        const rec = state.splitExchanges.get(id) || state.adviceExchanges.get(id);
+        if (rec && rec.status === 'pending') {
+          rec.status = 'failed';
+          rec.cancelled = true;
+          rec.error = 'The split was cancelled before Opus 5.5 replied.';
+        }
+        return route.fulfill({ json: { exchangeId: id, cancelled: true, status: rec?.status || 'failed' } });
+      }
+      const exGetMatch = /^\/api\/prompt\/exchange\/([^/]+)$/.exec(url.pathname);
+      if (exGetMatch && request.method() === 'GET') {
+        const id = decodeURIComponent(exGetMatch[1]);
+        const rec = state.adviceExchanges.get(id);
+        if (!rec) return route.fulfill({ status: 404, json: { error: `Exchange ${id} was not found.` } });
+        return route.fulfill({ json: rec });
       }
       if (url.pathname === '/api/jobs' && request.method() === 'POST') {
         const raw = request.postDataBuffer().toString('utf8');
@@ -250,8 +385,17 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
       const config = buildPersonalConfiguration();
       const normalized = normalizeImportedPersonalConfiguration(config);
       if (JSON.stringify(normalized.promptTools) !== JSON.stringify(config.promptTools)) throw Error('round trip');
+      const stripPostV8 = (doc) => {
+        delete doc.uiSettings.darkMode;
+        delete doc.promptTools.describeInstruction;
+        delete doc.promptTools.describePresets;
+        delete doc.promptTools.describeModels;
+        delete doc.promptTools.describeVisualizers;
+        delete doc.promptTools.describeUseLayoutMap;
+      };
       const old = structuredClone(config);
       old.version = 4;
+      stripPostV8(old);
       delete old.promptTools.splitInstruction;
       delete old.promptTools.splitStyleNote;
       delete old.promptTools.models;
@@ -262,6 +406,7 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
       if (migrated.splitInstruction !== '' || migrated.splitStyleNote !== '' || migrated.models.split !== '' || migrated.stage1AutoRender !== false || migrated.splitPresets.length !== 0 || migrated.rewritePresets.length !== 0) throw Error('migration');
       const v6 = structuredClone(config);
       v6.version = 6;
+      stripPostV8(v6);
       delete v6.promptTools.stage1AutoRender;
       delete v6.promptTools.splitPresets;
       delete v6.promptTools.rewritePresets;
@@ -269,6 +414,7 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
       if (fromV6.stage1AutoRender !== false || fromV6.splitPresets.length !== 0 || fromV6.rewritePresets.length !== 0) throw Error('v6 migration');
       const v7 = structuredClone(config);
       v7.version = 7;
+      stripPostV8(v7);
       delete v7.promptTools.splitPresets;
       delete v7.promptTools.rewritePresets;
       const fromV7 = normalizeImportedPersonalConfiguration(v7).promptTools;
@@ -318,6 +464,11 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
         stage1AutoRender: true,
         splitPresets: [{ name: 'Imported Epic', text: 'Write an epic 8-page story.' }],
         rewritePresets: [{ name: 'Imported Rewrite', text: 'Make a dramatic comic sheet.' }],
+        describeInstruction: '',
+        describePresets: [],
+        describeModels: [],
+        describeVisualizers: ['gpt26-flare'],
+        describeUseLayoutMap: false,
       });
     await openSplitStage();
     assert.equal(await page.locator('#stage1-split-instruction').inputValue(), 'Imported instruction.');
@@ -462,7 +613,7 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
     await card1.locator(`.stage1-gen-pill input[value="${firstKey}"]`).check();
     assert.equal(await card1.locator('.stage1-card-render').textContent(), 'Render 3 parts × 1 model');
     await card1.locator('.stage1-card-render').click();
-    await page.waitForFunction(() => document.querySelectorAll('#jobs > .split-group').length === 2);
+    await page.waitForFunction(() => !!document.querySelector('#jobs > .split-group[data-split-group="fixturegrp2"]'));
     assert.equal(state.splitRequests.length, splitsBeforeRerender); // Zero extra LLM split calls!
     const rerenderField = name => (new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)\\r\\n`).exec(state.jobRequests.at(-1)) || [])[1];
     assert.equal(rerenderField('shape'), 'auto');
@@ -789,10 +940,11 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
     });
     assert.match(await page.locator('#stage1-run').textContent(), /& render \(1\)/);
 
-    // Hold split to verify duplicate in-flight guard and tray "cancel running".
+    // Hold split to verify duplicate in-flight guard and tray "cancel running" -> explicit server cancel.
     state.split = 'hold';
     await page.locator('#prompt').fill('Story for auto-render and duplicate guard.');
     const splitsBeforeHold = state.splitRequests.length;
+    const cancelsBeforeHold = state.cancelRequests.length;
     await page.locator('#stage1-run').click();
     await page.waitForFunction(() => document.querySelectorAll('#stage1-results-list .stage1-card[data-status="running"]').length === 1);
     assert.equal(await page.locator('#stage1-results-cancel-running').isVisible(), true);
@@ -803,8 +955,41 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
     await page.locator('#stage1-results-cancel-running').click();
     await page.waitForFunction(() => document.querySelectorAll('#stage1-results-list .stage1-card[data-status="running"]').length === 0);
     assert.equal(await page.locator('#stage1-results-cancel-running').isHidden(), true);
+    assert.equal(state.cancelRequests.length, cancelsBeforeHold + 1);
+    assert.equal(state.cancelRequests.at(-1), 'fixture-held');
     await page.locator('#stage1-results-clear').click();
     state.held.length = 0;
+
+    // Mobile disconnect resilience: two dropped GET polls show Reconnecting… then finish cleanly when network returns.
+    state.split = 'plan';
+    state.dropNextSplitPolls = 2;
+    await page.locator('#stage1-auto-render').uncheck();
+    await page.locator('#stage1-run').click();
+    await page.waitForFunction(() => {
+      const badge = document.querySelector('#stage1-results-list .stage1-card[data-status="running"] .stage1-card-badge');
+      return badge && /Reconnecting…/.test(badge.textContent || '');
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#stage1-results-list .stage1-card[data-status="ready"]').length === 1, { timeout: 10000 });
+    await page.locator('#stage1-results-clear').click();
+
+    // Reload resilience: a running split persisted in sessionStorage resumes polling after reload and finishes.
+    state.split = 'hold';
+    await page.locator('#stage1-run').click();
+    await page.waitForFunction(() => document.querySelectorAll('#stage1-results-list .stage1-card[data-status="running"]').length === 1);
+    await page.reload();
+    await ready();
+    await page.waitForFunction(() => document.querySelectorAll('#stage1-results-list .stage1-card[data-status="running"]').length === 1);
+    const heldRecord = state.splitExchanges.get('fixture-held');
+    heldRecord.status = 'succeeded';
+    heldRecord.imageCount = 3;
+    heldRecord.reason = reason;
+    heldRecord.suggestedShape = 'portrait';
+    heldRecord.images = parts;
+    await page.waitForFunction(() => document.querySelectorAll('#stage1-results-list .stage1-card[data-status="ready"]').length === 1, { timeout: 10000 });
+    await page.locator('#stage1-results-clear').click();
+    await page.locator('#stage1-modes button[data-stage1-mode="split"]').click();
+    await page.locator('#stage1-auto-render').check();
+    await page.locator('#prompt').fill('Story for auto-render and duplicate guard.');
 
     // Auto-render Split multi-page: submits pages to /api/jobs automatically with splitter's suggested shape (portrait).
     state.split = 'plan';

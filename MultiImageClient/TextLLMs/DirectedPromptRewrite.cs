@@ -89,6 +89,33 @@ namespace MultiImageClient
 
         private static readonly SemaphoreSlim Slots = new(8, 8);
 
+        public static IDisposable? TryBeginSlot(out string problem)
+        {
+            if (!Slots.Wait(0))
+            {
+                problem = "Eight prompt rewrites are already running. Try again after one finishes.";
+                return null;
+            }
+            problem = "";
+            return new SlotLease();
+        }
+
+        private sealed class SlotLease : IDisposable
+        {
+            private int _released;
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _released, 1) == 0)
+                {
+                    Slots.Release();
+                }
+            }
+        }
+
+        public static bool IsCancelledError(string? error)
+            => !string.IsNullOrWhiteSpace(error)
+                && error.Contains("was cancelled before", StringComparison.Ordinal);
+
         // Resolves either a ManagerCatalog key (e.g. "manager-gemini-4-neon")
         // or an exact provider model ID (e.g. "gemini-4-neon"). Returns null
         // for any unknown identifier.
@@ -103,13 +130,24 @@ namespace MultiImageClient
                 : ManagerCatalog.DescribeAvailabilityProblem(definition, settings);
         }
 
-        public static async Task<ClaudePromptAdviceResult> RewriteAsync(string modelOrKey, string instruction, string prompt, Settings settings, CancellationToken ct)
+        public static async Task<ClaudePromptAdviceResult> RewriteAsync(
+            string modelOrKey,
+            string instruction,
+            string prompt,
+            Settings settings,
+            CancellationToken ct,
+            bool slotAlreadyHeld = false)
         {
             var definition = ResolveModel(modelOrKey)
                 ?? throw new InvalidOperationException("Unknown rewrite model.");
             var problem = ManagerCatalog.DescribeAvailabilityProblem(definition, settings);
             if (problem != null) throw new InvalidOperationException(problem);
-            if (!await Slots.WaitAsync(0, ct)) throw new InvalidOperationException("Eight prompt rewrites are already running. Try again after one finishes.");
+            IDisposable? slotLease = null;
+            if (!slotAlreadyHeld)
+            {
+                slotLease = TryBeginSlot(out var busy);
+                if (slotLease == null) throw new InvalidOperationException(busy);
+            }
             var wire = ClaudeService.BuildPromptAdviceWirePrompt(instruction, prompt);
             var raw = "";
             try
@@ -136,10 +174,12 @@ namespace MultiImageClient
                     Model = definition.Model,
                     WirePrompt = wire,
                     RawResponse = raw,
-                    Error = ex.Message,
+                    Error = ct.IsCancellationRequested
+                        ? $"The rewrite was cancelled before {definition.Label} replied."
+                        : ex.Message,
                 };
             }
-            finally { Slots.Release(); }
+            finally { slotLease?.Dispose(); }
         }
 
         public static string ValidateReply(ManagerChatReply reply)

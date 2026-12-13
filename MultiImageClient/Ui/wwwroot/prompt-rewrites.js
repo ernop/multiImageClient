@@ -60,8 +60,21 @@ window.createPromptRewrites = function ({ apiUrl, promptBox, username, applyProm
 
   async function readResponse(response) {
     if (response.status === 401) { location.reload(); throw new Error("Sign in again."); }
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+    const poller = window.MultiImagePromptExchangePoller;
+    if (poller && typeof poller.parseJsonResponse === "function") {
+      const parsed = await poller.parseJsonResponse(response);
+      if (!parsed.ok) throw new Error(parsed.error || `HTTP ${parsed.status}`);
+      return parsed.data;
+    }
+    const raw = await response.text().catch(() => "");
+    let body = null;
+    try { body = raw.trim() ? JSON.parse(raw) : null; } catch { body = null; }
+    if (!response.ok) {
+      throw new Error((body && typeof body.error === "string" && body.error) || `HTTP ${response.status}`);
+    }
+    if (!body || typeof body !== "object") {
+      throw new Error(`Server returned an unexpected non-JSON response (HTTP ${response.status}).`);
+    }
     return body;
   }
 
@@ -221,16 +234,40 @@ window.createPromptRewrites = function ({ apiUrl, promptBox, username, applyProm
     busy = true;
     configure(catalog);
     const entry = catalog.find(item => item.model === model || item.key === model);
-    status.textContent = model === "restore"
+    const label = entry?.label || model;
+    const runningText = model === "restore"
       ? "Restoring saved text…"
-      : `${entry?.label || model} is expanding the prompt…`;
+      : `${label} is expanding the prompt…`;
+    status.textContent = runningText;
     try {
       const sentPrompt = model === "restore"
         ? original
         : (typeof resolvePrompt === "function" ? resolvePrompt(original) : original);
       const form = new URLSearchParams();
       Object.entries({ model, prompt: sentPrompt, user: actor, ...extra }).forEach(([key, value]) => form.append(key, value));
-      const body = await readResponse(await fetch(apiUrl("api/prompt/advice"), { method: "POST", body: form }));
+      let body = await readResponse(await fetch(apiUrl("api/prompt/advice"), { method: "POST", body: form }));
+      if (model !== "restore") {
+        if (!body.exchangeId) {
+          throw new Error("Server did not return an exchange id.");
+        }
+        const poller = window.MultiImagePromptExchangePoller;
+        if (!poller || typeof poller.poll !== "function") {
+          throw new Error("Prompt exchange poller is unavailable. Reload the page.");
+        }
+        const record = await poller.poll({
+          url: apiUrl(`api/prompt/exchange/${encodeURIComponent(body.exchangeId)}`),
+          onReconnectState(reconnecting) {
+            if (actor !== username()) return;
+            status.textContent = reconnecting
+              ? `Reconnecting… ${label} is still expanding on the server.`
+              : runningText;
+          },
+        });
+        body = {
+          exchangeId: record.exchangeId || body.exchangeId,
+          replacement: record.resultPrompt || record.replacement || "",
+        };
+      }
       if (actor !== username()) return;
       if (promptBox.value === original && sourceRevision === revision) {
         applyPrompt(body.replacement, model === "restore" ? null : body.exchangeId);

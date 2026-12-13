@@ -153,6 +153,7 @@ function parseMultipart(buffer, contentType) {
   const consoleErrors = [];
   const jobRequests = [];
   const storedJobs = new Map();
+  const storedAdviceExchanges = new Map();
   const envelopes = [];
   let jobSeq = 0;
   let deferredDescribeRelease = null;
@@ -294,16 +295,36 @@ function parseMultipart(buffer, contentType) {
         const instruction = body.get("instruction") || "";
         const modelKey = body.get("model") || "manager-gemini-4-neon";
         const w = writerModels.find((x) => x.key === modelKey || x.model === modelKey) || writerModels[0];
+        const exchangeId = `ex-rw-${jobSeq + 1}`;
+        storedAdviceExchanges.set(exchangeId, {
+          exchangeId,
+          status: "succeeded",
+          modelKey: w.key,
+          model: w.model,
+          modelLabel: w.label,
+          sourcePrompt: prompt,
+          instruction,
+          resultPrompt: `Fleshed out (${w.label}): ${prompt}`,
+          replacement: `Fleshed out (${w.label}): ${prompt}`,
+          error: "",
+        });
         return route.fulfill({
+          status: 202,
           json: {
-            exchangeId: `ex-rw-${jobSeq + 1}`,
+            status: "pending",
+            exchangeId,
+            modelKey: w.key,
             model: w.model,
             modelLabel: w.label,
             originalPrompt: prompt,
-            instruction,
-            replacement: `Fleshed out (${w.label}): ${prompt}`,
           },
         });
+      }
+      const adviceExMatch = /^\/api\/prompt\/exchange\/([^/]+)$/.exec(pathname);
+      if (adviceExMatch && request.method() === "GET") {
+        const rec = storedAdviceExchanges.get(decodeURIComponent(adviceExMatch[1]));
+        if (!rec) return route.fulfill({ status: 404, json: { error: "Not found" } });
+        return route.fulfill({ json: rec });
       }
 
       const describeResultsMatch = /^\/api\/jobs\/([^/]+)\/describe-results$/.exec(pathname);

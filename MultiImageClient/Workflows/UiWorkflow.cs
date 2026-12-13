@@ -106,6 +106,13 @@ namespace MultiImageClient
                 favorites = new UiFavoriteStore(settings);
                 visibility = new UiVisibilityStore(settings);
                 community = new UiCommunityStore(settings);
+                var abandonedExchanges = community.FailAbandonedPendingExchanges(
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    "The server restarted before the text model finished.");
+                if (abandonedExchanges > 0)
+                {
+                    Logger.Log($"UI prompt exchanges: closed {abandonedExchanges} pending exchange(s) left by a previous server process.");
+                }
                 var accountLists = AddIdeogram45ToAccountDefaultsOnce(community);
                 if (accountLists > 0)
                 {
@@ -139,6 +146,7 @@ namespace MultiImageClient
                 return;
             }
             var activeJobs = new ConcurrentDictionary<string, Task>();
+            var promptExchangeRunner = new UiPromptExchangeRunner();
             await using var runner = new UiJobRunner(settings, stats, options);
             if (auth?.LoginLinks?.Defaults()?.Any(key => !UiJobRunner.IsConfigurableEndpointKey(key)) == true)
                 throw new InvalidDataException("The environment has an unknown default provider key.");
@@ -1990,7 +1998,7 @@ namespace MultiImageClient
                 }
             });
 
-            MapPromptToolRoutes(app, settings, auth, jobs, visibility, community, promptArchive);
+            MapPromptToolRoutes(app, settings, auth, jobs, visibility, community, promptArchive, promptExchangeRunner);
 
             // Cursor-based poll for ALL job events. Deliberately NOT a
             // persistent stream: browsers cap plain-HTTP/1.1 at ~6 connections
@@ -2878,7 +2886,10 @@ namespace MultiImageClient
                 () => UiHostedRawCleanup.RunLoopAsync(settings, thumbExpiryCts.Token));
             using var idleMonitorCts = new CancellationTokenSource();
             var idleMonitor = idleLifetime?.MonitorAsync(
-                () => activeJobs.Values.Any(job => !job.IsCompleted) || runner.PendingJobCount > 0 || goalLoopRunner.RunningCount > 0,
+                () => activeJobs.Values.Any(job => !job.IsCompleted)
+                    || runner.PendingJobCount > 0
+                    || goalLoopRunner.RunningCount > 0
+                    || promptExchangeRunner.RunningCount > 0,
                 app.Lifetime.StopApplication, idleMonitorCts.Token);
             await app.RunAsync();
             idleMonitorCts.Cancel();
@@ -2887,14 +2898,26 @@ namespace MultiImageClient
             await Task.WhenAll(thumbExpiryLoop, hostedCleanupLoop);
 
             var remaining = activeJobs.Values.ToArray();
+            var drainTasks = new List<Task>();
             if (remaining.Length > 0)
             {
-                Logger.Log($"UI shutdown: waiting up to 30 seconds for {remaining.Length} active job(s).");
-                var allJobs = Task.WhenAll(remaining);
-                if (await Task.WhenAny(allJobs, Task.Delay(TimeSpan.FromSeconds(30))) != allJobs)
+                drainTasks.Add(Task.Run(async () =>
                 {
-                    Logger.Log("UI shutdown: active jobs did not finish within the 30-second grace period.");
-                }
+                    Logger.Log($"UI shutdown: waiting up to 30 seconds for {remaining.Length} active job(s).");
+                    var allJobs = Task.WhenAll(remaining);
+                    if (await Task.WhenAny(allJobs, Task.Delay(TimeSpan.FromSeconds(30))) != allJobs)
+                    {
+                        Logger.Log("UI shutdown: active jobs did not finish within the 30-second grace period.");
+                    }
+                }));
+            }
+            if (promptExchangeRunner.RunningCount > 0)
+            {
+                drainTasks.Add(promptExchangeRunner.WaitForDrainAsync(TimeSpan.FromSeconds(30)));
+            }
+            if (drainTasks.Count > 0)
+            {
+                await Task.WhenAll(drainTasks);
             }
         }
 
@@ -3756,6 +3779,25 @@ document.getElementById("f").addEventListener("submit", async (e) => {
             await File.WriteAllBytesAsync(path, bytes);
             Logger.Log($"UI {namePart} image saved: {path} ({contentType}, {width}x{height})");
             return (path, bytes, contentType, width, height);
+        }
+
+        public static string FormatPromptToolRejectionLog(
+            string route,
+            int statusCode,
+            string code,
+            string actor,
+            string model,
+            string errorMessage)
+        {
+            var safeRoute = SanitizeSingleLineLogField(route, 48);
+            var safeCode = SanitizeSingleLineLogField(code, 48);
+            var safeActor = SanitizeSingleLineLogField(actor, 64);
+            var safeModel = SanitizeSingleLineLogField(model, 64);
+            var safeError = SanitizeSingleLineLogField(errorMessage, 240);
+            return $"UI prompt tool rejected [HTTP {statusCode} {(safeCode.Length > 0 ? safeCode : "unknown")}] "
+                + $"route='{(safeRoute.Length > 0 ? safeRoute : "-")}' "
+                + $"user='{(safeActor.Length > 0 ? safeActor : "-")}' "
+                + $"model='{(safeModel.Length > 0 ? safeModel : "-")}' : {safeError}";
         }
 
         public static string FormatJobSubmitRejectionLog(

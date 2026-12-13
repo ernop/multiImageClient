@@ -126,11 +126,13 @@ async function replacementFits(page, prompt) {
   await frames();
   const before = await layout();
   assert.ok(before.top < 0, 'The prompt starts above the view: ' + JSON.stringify(before));
-  await page.route('**/api/prompt/advice', route => route.fulfill({ json: { replacement: medium, exchangeId: 'text-entry-test' } }));
+  await page.route('**/api/prompt/advice', route => route.fulfill({ status: 202, json: { status: 'pending', exchangeId: 'text-entry-test', model: 'claude-opus-5-5', modelLabel: 'Opus 5.5' } }));
+  await page.route('**/api/prompt/exchange/text-entry-test', route => route.fulfill({ json: { exchangeId: 'text-entry-test', status: 'succeeded', resultPrompt: medium, replacement: medium, error: '' } }));
   const button = await page.locator('[data-rewrite-model="claude-opus-5-5"]').boundingBox();
   await page.mouse.click(button.x + button.width / 2, button.y + button.height / 2);
   await page.waitForFunction(() => document.getElementById('prompt-rewrite-status').textContent === 'Expanded prompt applied.');
   await page.unroute('**/api/prompt/advice');
+  await page.unroute('**/api/prompt/exchange/text-entry-test');
   await frames();
   await page.waitForTimeout(900);
   const rewritten = await layout();

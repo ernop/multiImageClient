@@ -131,12 +131,30 @@ const generators = [
       }
       if (pathname === "/api/prompt/advice" && request.method() === "POST") {
         return route.fulfill({
+          status: 202,
           json: {
+            status: "pending",
             exchangeId: "ex-ar-1",
+            modelKey: "manager-gemini-4-neon",
             model: "gemini-4-neon",
             modelLabel: "Gemini 4 Neon",
             originalPrompt: "Red bicycle by the canal",
+          },
+        });
+      }
+      if (pathname === "/api/prompt/exchange/ex-ar-1" && request.method() === "GET") {
+        return route.fulfill({
+          json: {
+            exchangeId: "ex-ar-1",
+            status: "succeeded",
+            modelKey: "manager-gemini-4-neon",
+            model: "gemini-4-neon",
+            modelLabel: "Gemini 4 Neon",
+            sourcePrompt: "Red bicycle by the canal",
+            instruction: "",
+            resultPrompt: "A crimson Dutch bicycle leaning beside a misty morning canal.",
             replacement: "A crimson Dutch bicycle leaning beside a misty morning canal.",
+            error: "",
           },
         });
       }

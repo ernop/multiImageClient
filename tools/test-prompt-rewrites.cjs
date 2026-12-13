@@ -5,9 +5,9 @@ const root = require('path').resolve(__dirname, '../MultiImageClient/Ui/wwwroot'
 (async () => {
  const browser = await chromium.launch({headless:true});
  const page = await browser.newPage({viewport:{width:1280,height:1000}});
- let records = [], calls = [], hold = null, fail = false, historyLoads = 0;
+ let records = [], calls = [], hold = null, fail = false, historyLoads = 0, dropNextPoll = false;
  const fixture = fs.readFileSync(root+'/index.html','utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '') + `
- <script src="prompt-rewrites.js"></script><script>
+ <script src="prompt-exchange-poller.js"></script><script src="prompt-rewrites.js"></script><script>
  const prompt = document.getElementById('prompt');
  document.getElementById('username-input').value = 'Alice';
  prompt.value = '  A botanical library inside a greenhouse.\\nKeep the books dry.  ';
@@ -29,14 +29,33 @@ const root = require('path').resolve(__dirname, '../MultiImageClient/Ui/wwwroot'
    const body=route.request().postData();
    const field=name=>new URLSearchParams(body).get(name);
    const model=field('model'), original=field('prompt'); calls.push(model);
-   if (hold) await hold;
-   if(fail) return route.fulfill({status:502,json:{error:'Provider refused the rewrite.'}});
-   const source=records.find(x=>x.id===field('exchangeId'));
-   const result=model==='restore' ? (field('side')==='original' ? source.originalPrompt:source.resultPrompt)
-       : 'A sunlit botanical library fills a tall glass greenhouse.\n\nWarm oak shelves stand beneath a sealed glass canopy. Keep every book dry. '+model;
    const id=String(records.length+1);
-   records.unshift({id, model, originalPrompt:original, resultPrompt:result, status:'succeeded',requestedAtUnixMs:Date.now(), instruction:'Expand the intent.',rawResponse:'wire'});
-   return route.fulfill({json:{replacement:result,model,originalPrompt:original,exchangeId:id}});
+   if (model==='restore') {
+    const source=records.find(x=>x.id===field('exchangeId'));
+    const result=field('side')==='original' ? source.originalPrompt : source.resultPrompt;
+    records.unshift({id, model, originalPrompt:original, resultPrompt:result, status:'succeeded',requestedAtUnixMs:Date.now(), instruction:'Restore.',rawResponse:'wire'});
+    return route.fulfill({json:{status:'succeeded',replacement:result,model,originalPrompt:original,exchangeId:id}});
+   }
+   const record = {id, model, originalPrompt:original, resultPrompt:'', status:'pending', error:'', requestedAtUnixMs:Date.now(), instruction:'Expand the intent.', rawResponse:'wire'};
+   records.unshift(record);
+   const finish = () => {
+    if (fail) {
+     record.status = 'failed';
+     record.error = 'Provider refused the rewrite.';
+    } else {
+     record.status = 'succeeded';
+     record.resultPrompt = 'A sunlit botanical library fills a tall glass greenhouse.\n\nWarm oak shelves stand beneath a sealed glass canopy. Keep every book dry. '+model;
+    }
+   };
+   if (hold) hold.then(finish); else finish();
+   return route.fulfill({status:202,json:{status:'pending',model,originalPrompt:original,exchangeId:id}});
+  }
+  const exMatch = /^\/api\/prompt\/exchange\/([^/]+)$/.exec(path);
+  if (exMatch) {
+   if (dropNextPoll) { dropNextPoll = false; return route.abort('internetdisconnected'); }
+   const rec = records.find(x=>x.id===exMatch[1]);
+   if (!rec) return route.fulfill({status:404,json:{error:'not found'}});
+   return route.fulfill({json:{exchangeId:rec.id,status:rec.status,model:rec.model,sourcePrompt:rec.originalPrompt,instruction:rec.instruction,resultPrompt:rec.resultPrompt,replacement:rec.resultPrompt,error:rec.error}});
   }
   const file=root+path;
   if(fs.existsSync(file) && fs.statSync(file).isFile()) return route.fulfill({path:file});
@@ -88,11 +107,15 @@ const root = require('path').resolve(__dirname, '../MultiImageClient/Ui/wwwroot'
  assert.equal(historyLoads,loadsWhileClosed);
  assert(await page.locator('#prompt-rewrite-history').isHidden());
  fail=false;
+ dropNextPoll=true;
+ await page.getByRole('button',{name:'flesh out · Gemini 4 Neon',exact:true}).click();
+ await page.waitForFunction(()=>document.getElementById('prompt-rewrite-status').textContent==='Expanded prompt applied.');
+ assert((await page.locator('#prompt').inputValue()).includes('gemini-4-neon'));
  for(let i=0;i<25;i++) records.push({...records[0],id:'old'+i});
  await page.locator('#prompt-history-toggle').click();
  await page.waitForFunction(()=>document.querySelectorAll('.prompt-rewrite-exchange').length===20);
  await page.getByRole('button',{name:'older changes',exact:true}).click();
- await page.waitForFunction(()=>document.querySelectorAll('.prompt-rewrite-exchange').length===9);
+ await page.waitForFunction(()=>document.querySelectorAll('.prompt-rewrite-exchange').length===11);
  await page.getByRole('button',{name:'newer changes',exact:true}).click();
  await page.waitForFunction(()=>document.querySelectorAll('.prompt-rewrite-exchange').length===20);
  await page.setViewportSize({width:390,height:844});

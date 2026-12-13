@@ -1503,17 +1503,42 @@ async function condensePromptFor(keys, fresh) {
   updatePromptLimitNotice();
   try {
     const response = await fetch(apiUrl("api/prompt/condense"), { method: "POST", body: form });
-    const body = await response.json();
-    if (!response.ok) {
-      throw new Error([body.error || `HTTP ${response.status}`, body.errorHint].filter(Boolean).join(" "));
+    if (response.status === 401) { location.reload(); return; }
+    const parsed = await readApiResponse(response);
+    if (!parsed.ok) {
+      throw new Error([parsed.error || `HTTP ${response.status}`, parsed.data?.errorHint].filter(Boolean).join(" "));
+    }
+    const body = parsed.data;
+    let exchangeId = body.exchangeId || "";
+    let condensedText = body.condensedPrompt || "";
+    const model = body.model || "";
+    const modelLabel = body.modelLabel || model || "Condense";
+    const reused = !!body.reused;
+    if (body.status === "pending") {
+      if (!exchangeId) {
+        throw new Error("Server did not return an exchange id.");
+      }
+      const record = await window.MultiImagePromptExchangePoller.poll({
+        url: apiUrl(`api/prompt/exchange/${encodeURIComponent(exchangeId)}`),
+        onReconnectState(reconnecting) {
+          if (user !== currentUsername()) return;
+          promptCondenseNote = reconnecting
+            ? { keys: new Set(keys), text: `Reconnecting… ${modelLabel} is still condensing on the server.` }
+            : null;
+          updatePromptLimitNotice();
+        },
+      });
+      exchangeId = record.exchangeId || exchangeId;
+      condensedText = record.resultPrompt || record.replacement || "";
+      promptCondenseNote = null;
     }
     if (user !== currentUsername()) return;
     const condensation = {
-      exchangeId: body.exchangeId,
+      exchangeId,
       sourcePrompt,
-      text: body.condensedPrompt,
-      model: body.model,
-      modelLabel: body.modelLabel,
+      text: condensedText,
+      model,
+      modelLabel,
     };
     for (const key of keys) promptCondensations.set(key, condensation);
     const latestEffective = typeof effectiveComposerPromptText === "function"
@@ -1522,10 +1547,10 @@ async function condensePromptFor(keys, fresh) {
     if (MultiImagePromptLimits.sentPrompt(latestEffective) !== sourcePrompt) {
       promptCondenseNote = {
         keys: new Set(keys),
-        text: `The prompt changed while ${body.modelLabel} condensed it, so the condensed prompt ` +
+        text: `The prompt changed while ${modelLabel} condensed it, so the condensed prompt ` +
           "applies only to the earlier text. Prompt history keeps it.",
       };
-    } else if (body.reused) {
+    } else if (reused) {
       promptCondenseNote = {
         keys: new Set(keys),
         text: "This is the condensed prompt saved earlier for this exact prompt and limit. " +
@@ -5368,9 +5393,24 @@ function openClaudeAdvice() {
   claudeAdviceInstruction.focus();
 }
 
+let activeClaudeAdviceRun = null;
+
+function cancelActiveClaudeAdviceRun() {
+  if (!activeClaudeAdviceRun) return;
+  const run = activeClaudeAdviceRun;
+  activeClaudeAdviceRun = null;
+  try { run.controller.abort(); } catch {}
+  if (run.exchangeId) {
+    fetch(apiUrl(`api/prompt/exchange/${encodeURIComponent(run.exchangeId)}/cancel`), { method: "POST" }).catch(() => {});
+  }
+}
+
 promptAdviceBtn.addEventListener("click", openClaudeAdvice);
 el("claude-advice-close").addEventListener("click", () => claudeAdviceDialog.close());
-el("claude-advice-cancel").addEventListener("click", () => claudeAdviceDialog.close());
+el("claude-advice-cancel").addEventListener("click", () => {
+  cancelActiveClaudeAdviceRun();
+  claudeAdviceDialog.close();
+});
 claudeAdviceInstruction.addEventListener("input", () => {
   persistPersonalConfigurationSnapshot();
   buildClaudeAdviceWirePreview();
@@ -5393,27 +5433,56 @@ claudeAdviceForm.addEventListener("submit", async (event) => {
   const rawOriginal = claudeAdviceRawPrompt;
   const actor = currentUsername();
   const sourceRevision = promptRewrites.revision;
+  const controller = new AbortController();
+  const run = { controller, exchangeId: "" };
+  activeClaudeAdviceRun = run;
   claudeAdviceSubmit.disabled = true;
   claudeAdviceStatus.className = "";
-  claudeAdviceStatus.textContent = `${claudeAdvice.label} is editing…`;
+  const editingText = `${claudeAdvice.label} is editing…`;
+  claudeAdviceStatus.textContent = editingText;
   try {
     const form = new URLSearchParams();
     form.append("model", claudeAdvice.key || claudeAdvice.model || "");
     form.append("instruction", instruction);
     form.append("prompt", original);
     form.append("user", actor);
-    const response = await fetch(apiUrl("api/prompt/advice"), { method: "POST", body: form });
+    const response = await fetch(apiUrl("api/prompt/advice"), {
+      method: "POST",
+      body: form,
+      signal: controller.signal,
+    });
     if (response.status === 401) { location.reload(); return; }
-    const body = await response.json();
-    if (!response.ok) {
-      const failure = new Error(body.error || `HTTP ${response.status}`);
-      failure.providerHint = body.errorHint || "";
-      failure.providerHintUrl = body.errorHintUrl || "";
+    const parsed = await readApiResponse(response);
+    if (!parsed.ok) {
+      const failure = new Error(parsed.error || `HTTP ${response.status}`);
+      failure.providerHint = parsed.data?.errorHint || "";
+      failure.providerHintUrl = parsed.data?.errorHintUrl || "";
       throw failure;
     }
+    const accepted = parsed.data;
+    if (!accepted.exchangeId) {
+      throw new Error("Server did not return an exchange id.");
+    }
+    run.exchangeId = accepted.exchangeId;
+    if (controller.signal.aborted) {
+      fetch(apiUrl(`api/prompt/exchange/${encodeURIComponent(run.exchangeId)}/cancel`), { method: "POST" }).catch(() => {});
+      return;
+    }
+    const record = await window.MultiImagePromptExchangePoller.poll({
+      url: apiUrl(`api/prompt/exchange/${encodeURIComponent(run.exchangeId)}`),
+      signal: controller.signal,
+      onReconnectState(reconnecting) {
+        if (activeClaudeAdviceRun !== run) return;
+        claudeAdviceStatus.textContent = reconnecting
+          ? `Reconnecting… ${claudeAdvice.label} is still editing on the server.`
+          : editingText;
+      },
+    });
+    const replacement = record.resultPrompt || record.replacement || "";
+    const exchangeId = record.exchangeId || run.exchangeId;
     if (actor !== currentUsername()) { claudeAdviceDialog.close(); return; }
     if (promptBox.value === rawOriginal && sourceRevision === promptRewrites.revision) {
-      applyClaudeEdit(body.replacement, body.exchangeId);
+      applyClaudeEdit(replacement, exchangeId);
       el("prompt-rewrite-status").textContent = "";
     } else {
       el("prompt-rewrite-status").textContent =
@@ -5423,21 +5492,27 @@ claudeAdviceForm.addEventListener("submit", async (event) => {
     promptBox.focus();
     await promptRewrites.refreshHistory();
   } catch (error) {
-    claudeAdviceStatus.textContent = error instanceof Error ? error.message : String(error);
-    if (error && error.providerHint) {
-      claudeAdviceStatus.appendChild(document.createTextNode(` ${error.providerHint} `));
-      if (error.providerHintUrl) {
-        const a = document.createElement("a");
-        a.href = error.providerHintUrl;
-        a.target = "_blank";
-        a.rel = "noopener";
-        a.textContent = new URL(error.providerHintUrl).hostname.replace(/^www\./, "");
-        claudeAdviceStatus.appendChild(a);
+    if (error?.name === "AbortError") {
+      claudeAdviceStatus.textContent = "Cancelled.";
+      claudeAdviceStatus.className = "";
+    } else {
+      claudeAdviceStatus.textContent = error instanceof Error ? error.message : String(error);
+      if (error && error.providerHint) {
+        claudeAdviceStatus.appendChild(document.createTextNode(` ${error.providerHint} `));
+        if (error.providerHintUrl) {
+          const a = document.createElement("a");
+          a.href = error.providerHintUrl;
+          a.target = "_blank";
+          a.rel = "noopener";
+          a.textContent = new URL(error.providerHintUrl).hostname.replace(/^www\./, "");
+          claudeAdviceStatus.appendChild(a);
+        }
       }
+      claudeAdviceStatus.className = "error";
     }
-    claudeAdviceStatus.className = "error";
     claudeAdviceHistoryLoaded = false;
   } finally {
+    if (activeClaudeAdviceRun === run) activeClaudeAdviceRun = null;
     claudeAdviceSubmit.disabled = false;
   }
 });
@@ -8404,6 +8479,7 @@ function hasOwnUnfinishedJob() {
     const card = el(`job-${id}`);
     if (card && card.dataset.state !== "done") return true;
   }
+  if (window.MultiImagePromptExchangePoller?.hasActivePolls()) return true;
   return false;
 }
 
@@ -8412,6 +8488,7 @@ tabActivity.onResume(() => {
   pollJobEvents();
   pollActivity();
   pollLogs();
+  window.MultiImagePromptExchangePoller?.wakeAll();
 });
 
 // The job poll answers 401 when this window's server-process token is stale or

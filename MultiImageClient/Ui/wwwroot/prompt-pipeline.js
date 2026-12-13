@@ -1097,11 +1097,27 @@ function updateStage1TrayHeader() {
   stage1ResultsClearBtn.disabled = !hasDismissible;
 }
 
-function removeStage1Card(cardState) {
+function cancelPromptExchangeOnServer(exchangeId) {
+  if (!exchangeId) return;
+  fetch(apiUrl(`api/prompt/exchange/${encodeURIComponent(exchangeId)}/cancel`), {
+    method: "POST",
+  }).catch(() => {});
+}
+
+function cancelStage1Card(cardState) {
+  if (!cardState) return;
+  const exchangeId = cardState.status === "running" ? cardState.exchangeId : "";
   if (cardState.controller) {
     try { cardState.controller.abort(); } catch {}
     cardState.controller = null;
   }
+  if (exchangeId) {
+    cancelPromptExchangeOnServer(exchangeId);
+  }
+}
+
+function removeStage1Card(cardState) {
+  cancelStage1Card(cardState);
   if (cardState.timer) {
     clearInterval(cardState.timer);
     cardState.timer = 0;
@@ -1162,13 +1178,14 @@ function saveStage1TraySnapshot() {
         if (items.length >= Stage1TrayMaxSaved) break;
         continue;
       }
-      if (card.status !== "ready" || !card.exchangeId) continue;
-      if (card.images.length > 0 && !card.sourceJobId) continue;
-      const editedPartPrompts = splitCardHasPartEdits(card)
+      if ((card.status !== "ready" && card.status !== "running") || !card.exchangeId) continue;
+      if (card.status === "ready" && card.images.length > 0 && !card.sourceJobId) continue;
+      const editedPartPrompts = card.status === "ready" && splitCardHasPartEdits(card)
         ? card.plan.images.map((part) => part.prompt)
         : null;
       items.push({
         kind: card.kind,
+        status: card.status,
         exchangeId: card.exchangeId,
         sourceJobId: card.sourceJobId || "",
         modelKey: card.modelKey || "",
@@ -1178,10 +1195,11 @@ function saveStage1TraySnapshot() {
         selectedShape: card.selectedShape || null,
         shapeCustomized: !!card.shapeCustomized,
         editedPartPrompts,
-        rewriteText: card.kind === "rewrite" ? card.rewriteText : null,
+        rewriteText: card.kind === "rewrite" && card.status === "ready" ? card.rewriteText : null,
         batchId: card.kind === "rewrite" ? (card.batchId || "") : "",
         batchIndex: card.kind === "rewrite" ? (card.batchIndex || 0) : 0,
         batchCount: card.kind === "rewrite" ? (card.batchCount || 0) : 0,
+        startedAt: card.startedAt || Date.now(),
       });
       if (items.length >= Stage1TrayMaxSaved) break;
     }
@@ -1322,27 +1340,118 @@ async function hydrateSavedStage1Tray() {
     const chosenGens = restoredGens.length ? restoredGens : fallbackGens;
     try {
       if (entry.kind === "split") {
+        const wasRunning = entry.status === "running";
         const [record, blobs] = await Promise.all([
-          fetchSplitExchangeRecord(entry.exchangeId, entry.sourceJobId || ""),
+          fetchSplitExchangeRecord(entry.exchangeId, entry.sourceJobId || "", { bypassCache: wasRunning }),
           entry.sourceJobId ? fetchPrimaryJobInputBlobs(entry.sourceJobId).catch(() => []) : Promise.resolve([]),
         ]);
-        if (record.status !== "succeeded" || !Array.isArray(record.images) || !record.images.length) continue;
-        const cardState = createReadySplitCardState(record, {
-          blobs,
-          initialGens: chosenGens,
-          sourceJobId: entry.sourceJobId || "",
-          requestedShape: entry.requestedShape || "auto",
-          selectedShape: entry.selectedShape || null,
-          shapeCustomized: !!entry.shapeCustomized,
-          editedPartPrompts: entry.editedPartPrompts,
-          fallbackModelLabel: entry.modelLabel || "",
-        });
-        addStage1Card(cardState);
+        if (record.status === "succeeded"
+            && ((Array.isArray(record.images) && record.images.length > 0) || (wasRunning && record.imageCount === 1))) {
+          const cardState = createReadySplitCardState(record, {
+            blobs,
+            initialGens: chosenGens,
+            sourceJobId: entry.sourceJobId || "",
+            requestedShape: entry.requestedShape || "auto",
+            selectedShape: entry.selectedShape || null,
+            shapeCustomized: !!entry.shapeCustomized,
+            editedPartPrompts: entry.editedPartPrompts,
+            fallbackModelLabel: entry.modelLabel || "",
+          });
+          addStage1Card(cardState);
+        } else if (record.status === "pending") {
+          const cardState = {
+            id: `s1-${++stage1CardSeq}`,
+            kind: "split",
+            modelKey: record.modelKey || record.model || entry.modelKey || "",
+            modelLabel: record.modelLabel || entry.modelLabel || record.model || "Split",
+            user: currentUsername(),
+            sourcePrompt: record.sourcePrompt || "",
+            revision: null,
+            instruction: record.instruction || "",
+            styleNote: record.styleNote || "",
+            images: blobs.map((blob, idx) => ({ file: blob, name: `input${idx}.png` })),
+            selectedGens: new Set(chosenGens),
+            autoRender: false,
+            capturedOptions: currentOutputOptions(true),
+            requestedShape: entry.requestedShape || "auto",
+            selectedShape: entry.selectedShape || null,
+            shapeCustomized: !!entry.shapeCustomized,
+            status: "running",
+            reconnecting: false,
+            plan: null,
+            originalPartPrompts: null,
+            rewriteText: "",
+            originalRewriteText: "",
+            exchangeId: record.exchangeId,
+            sourceJobId: entry.sourceJobId || "",
+            error: null,
+            rendering: false,
+            renderHistory: [],
+            canRetry: true,
+            startedAt: record.createdAtUnixMs || entry.startedAt || Date.now(),
+            controller: null,
+            timer: 0,
+            el: null,
+            pickerHost: null,
+          };
+          addStage1Card(cardState);
+          resumeStage1CardPoll(cardState);
+        } else if (record.status === "failed" && wasRunning) {
+          const failure = new Error(record.error || "Split failed.");
+          failure.providerHint = record.errorHint || "";
+          failure.providerHintUrl = record.errorHintUrl || "";
+          const cardState = {
+            id: `s1-${++stage1CardSeq}`,
+            kind: "split",
+            modelKey: record.modelKey || record.model || entry.modelKey || "",
+            modelLabel: record.modelLabel || entry.modelLabel || record.model || "Split",
+            user: currentUsername(),
+            sourcePrompt: record.sourcePrompt || "",
+            revision: null,
+            instruction: record.instruction || "",
+            styleNote: record.styleNote || "",
+            images: blobs.map((blob, idx) => ({ file: blob, name: `input${idx}.png` })),
+            selectedGens: new Set(chosenGens),
+            autoRender: false,
+            capturedOptions: currentOutputOptions(true),
+            requestedShape: entry.requestedShape || "auto",
+            selectedShape: entry.selectedShape || null,
+            shapeCustomized: !!entry.shapeCustomized,
+            status: record.cancelled ? "cancelled" : "error",
+            reconnecting: false,
+            plan: null,
+            originalPartPrompts: null,
+            rewriteText: "",
+            originalRewriteText: "",
+            exchangeId: record.exchangeId,
+            sourceJobId: entry.sourceJobId || "",
+            error: record.cancelled ? null : failure,
+            rendering: false,
+            renderHistory: [],
+            canRetry: true,
+            startedAt: record.createdAtUnixMs || entry.startedAt || Date.now(),
+            controller: null,
+            timer: 0,
+            el: null,
+            pickerHost: null,
+          };
+          addStage1Card(cardState);
+        }
       } else if (entry.kind === "rewrite") {
+        const wasRunning = entry.status === "running";
         const resp = await fetch(apiUrl(`api/prompt/exchange/${encodeURIComponent(entry.exchangeId)}`));
-        if (!resp.ok) continue;
-        const record = await resp.json();
-        if (record.status !== "succeeded") continue;
+        const parsed = await readApiResponse(resp);
+        if (!parsed.ok) continue;
+        const record = parsed.data;
+        if (record.status !== "succeeded" && record.status !== "pending" && !(record.status === "failed" && wasRunning)) {
+          continue;
+        }
+        const failure = record.status === "failed" && !record.cancelled
+          ? Object.assign(new Error(record.error || "Rewrite failed."), {
+            providerHint: record.errorHint || "",
+            providerHintUrl: record.errorHintUrl || "",
+          })
+          : null;
         const cardState = {
           id: `s1-${++stage1CardSeq}`,
           kind: "rewrite",
@@ -1355,32 +1464,42 @@ async function hydrateSavedStage1Tray() {
           styleNote: "",
           images: [],
           selectedGens: new Set(chosenGens),
+          autoRender: false,
+          capturedOptions: currentOutputOptions(true),
           requestedShape: "auto",
           selectedShape: null,
           shapeCustomized: false,
-          status: "ready",
+          status: record.status === "succeeded"
+            ? "ready"
+            : record.status === "pending"
+              ? "running"
+              : (record.cancelled ? "cancelled" : "error"),
+          reconnecting: false,
           plan: null,
           originalPartPrompts: null,
-          rewriteText: typeof entry.rewriteText === "string"
-            ? entry.rewriteText
-            : (record.resultPrompt || ""),
-          originalRewriteText: record.resultPrompt || "",
+          rewriteText: record.status === "succeeded"
+            ? (typeof entry.rewriteText === "string" ? entry.rewriteText : (record.resultPrompt || ""))
+            : "",
+          originalRewriteText: record.status === "succeeded" ? (record.resultPrompt || "") : "",
           batchId: typeof entry.batchId === "string" ? entry.batchId : "",
           batchIndex: Number.isInteger(entry.batchIndex) ? entry.batchIndex : 0,
           batchCount: Number.isInteger(entry.batchCount) ? entry.batchCount : 0,
           exchangeId: record.exchangeId,
           sourceJobId: "",
-          error: null,
+          error: failure,
           rendering: false,
           renderHistory: [],
-          canRetry: false,
-          startedAt: Date.now(),
+          canRetry: record.status !== "succeeded",
+          startedAt: record.createdAtUnixMs || entry.startedAt || Date.now(),
           controller: null,
           timer: 0,
           el: null,
           pickerHost: null,
         };
         addStage1Card(cardState);
+        if (cardState.status === "running") {
+          resumeStage1CardPoll(cardState);
+        }
       }
     } catch {
       // Drop entries whose server exchange is no longer reachable.
@@ -3692,8 +3811,10 @@ function paintStage1Card(cardState) {
   const badge = document.createElement("span");
   badge.className = "stage1-card-badge";
   if (cardState.status === "running") {
-    const secs = Math.floor((Date.now() - cardState.startedAt) / 1000);
-    badge.textContent = cardState.kind === "split" ? `Planning… ${secs} s` : `Writing… ${secs} s`;
+    const secs = Math.max(0, Math.floor((Date.now() - cardState.startedAt) / 1000));
+    badge.textContent = cardState.reconnecting
+      ? `Reconnecting… ${secs} s`
+      : (cardState.kind === "split" ? `Planning… ${secs} s` : `Writing… ${secs} s`);
   } else if (cardState.status === "ready") {
     if (cardState.kind === "split") {
       badge.textContent = cardState.plan.imageCount === 1
@@ -3715,7 +3836,7 @@ function paintStage1Card(cardState) {
     cancelBtn.type = "button";
     cancelBtn.className = "stage1-card-cancel";
     cancelBtn.textContent = "cancel";
-    cancelBtn.addEventListener("click", () => cardState.controller?.abort());
+    cancelBtn.addEventListener("click", () => cancelStage1Card(cardState));
     headRight.appendChild(cancelBtn);
   } else if (cardState.canRetry) {
     const retryBtn = document.createElement("button");
@@ -3770,16 +3891,7 @@ function paintStage1Card(cardState) {
   if (cardState.status === "running") {
     const waiting = document.createElement("p");
     waiting.className = "stage1-card-waiting";
-    if (cardState.autoRender && cardState.selectedGens.size > 0) {
-      const targetNames = [...cardState.selectedGens].map(genLabel).join(", ");
-      waiting.textContent = cardState.kind === "split"
-        ? `${cardState.modelLabel} is splitting this prompt. Pages will auto-render to ${targetNames} as soon as ready.`
-        : `${cardState.modelLabel} is rewriting this prompt. Output will auto-render to ${targetNames} as soon as ready.`;
-    } else {
-      waiting.textContent = cardState.kind === "split"
-        ? `${cardState.modelLabel} is deciding how to split this prompt.`
-        : `${cardState.modelLabel} is rewriting this prompt.`;
-    }
+    waiting.textContent = stage1RunningWaitingMessage(cardState);
     body.appendChild(waiting);
     card.appendChild(body);
     return;
@@ -3979,129 +4091,119 @@ function paintStage1Card(cardState) {
   refreshStage1CardPicker(cardState);
 }
 
-async function runStage1Card(cardState) {
-  if (cardState.controller) {
-    try { cardState.controller.abort(); } catch {}
+function stage1RunningWaitingMessage(cardState) {
+  if (cardState.reconnecting) {
+    return `Connection paused — ${cardState.modelLabel} is still running on the server. Waiting to reconnect…`;
   }
+  if (cardState.autoRender && cardState.selectedGens.size > 0) {
+    const targetNames = [...cardState.selectedGens].map(genLabel).join(", ");
+    return cardState.kind === "split"
+      ? `${cardState.modelLabel} is splitting this prompt. Pages will auto-render to ${targetNames} as soon as ready.`
+      : `${cardState.modelLabel} is rewriting this prompt. Output will auto-render to ${targetNames} as soon as ready.`;
+  }
+  return cardState.kind === "split"
+    ? `${cardState.modelLabel} is deciding how to split this prompt.`
+    : `${cardState.modelLabel} is rewriting this prompt.`;
+}
+
+function updateStage1RunningCardStatusDom(cardState) {
+  if (cardState.status !== "running") return;
+  const badge = cardState.el?.querySelector(".stage1-card-badge");
+  if (badge) {
+    const secs = Math.max(0, Math.floor((Date.now() - cardState.startedAt) / 1000));
+    badge.textContent = cardState.reconnecting
+      ? `Reconnecting… ${secs} s`
+      : (cardState.kind === "split" ? `Planning… ${secs} s` : `Writing… ${secs} s`);
+  }
+  const waiting = cardState.el?.querySelector(".stage1-card-waiting");
+  if (waiting) {
+    waiting.textContent = stage1RunningWaitingMessage(cardState);
+  }
+}
+
+function startStage1RunningTimer(cardState) {
   if (cardState.timer) {
     clearInterval(cardState.timer);
     cardState.timer = 0;
   }
-  const controller = new AbortController();
-  cardState.controller = controller;
-  cardState.status = "running";
-  cardState.error = null;
-  cardState.plan = null;
-  cardState.startedAt = Date.now();
-  paintStage1Card(cardState);
-  updateStage1TrayHeader();
-
   cardState.timer = setInterval(() => {
-    if (cardState.status !== "running") return;
-    const badge = cardState.el?.querySelector(".stage1-card-badge");
-    if (badge) {
-      const secs = Math.floor((Date.now() - cardState.startedAt) / 1000);
-      badge.textContent = cardState.kind === "split" ? `Planning… ${secs} s` : `Writing… ${secs} s`;
-    }
+    updateStage1RunningCardStatusDom(cardState);
   }, 1000);
+}
 
-  try {
-    if (cardState.kind === "split") {
-      const initialGens = [...cardState.selectedGens];
-      const form = new URLSearchParams({
-        model: cardState.modelKey,
-        prompt: cardState.sourcePrompt,
-        instruction: cardState.instruction,
-        styleNote: cardState.styleNote,
-        user: cardState.user,
-        generators: initialGens.join(","),
-        generatorExtraTexts: JSON.stringify(generatorExtraTextsFor(initialGens)),
-        imageAttached: String(cardState.images.length > 0),
-        shape: cardState.requestedShape || "auto",
-      });
-      const response = await fetch(apiUrl("api/prompt/split"), {
-        method: "POST",
-        body: form,
-        signal: controller.signal,
-      });
-      if (response.status === 401) { location.reload(); return; }
-      const body = await response.json();
-      if (!response.ok) {
-        const failure = new Error(body.error || `HTTP ${response.status}`);
-        failure.providerHint = body.errorHint || "";
-        failure.providerHintUrl = body.errorHintUrl || "";
-        throw failure;
-      }
-      cardState.plan = body;
-      cardState.originalPartPrompts = Array.isArray(body.images)
-        ? body.images.map((part) => part.prompt)
-        : null;
-      cardState.exchangeId = body.exchangeId;
-      cardState.modelLabel = body.modelLabel || cardState.modelLabel;
-      if (body.imageCount >= 2) {
-        cardState.selectedShape = resolveInitialSeriesShape(
-          cardState.requestedShape || "auto",
-          cardState.images.length > 0,
-          body.suggestedShape);
-        cardState.shapeCustomized = false;
-      } else {
-        cardState.selectedShape = null;
-        cardState.shapeCustomized = false;
-      }
-      cardState.status = "ready";
+function applyStage1SucceededRecord(cardState, record) {
+  if (cardState.kind === "split") {
+    cardState.plan = {
+      exchangeId: record.exchangeId || cardState.exchangeId,
+      modelKey: record.modelKey || cardState.modelKey,
+      model: record.model || "",
+      modelLabel: record.modelLabel || cardState.modelLabel,
+      imageCount: record.imageCount,
+      reason: record.reason || "",
+      suggestedShape: record.suggestedShape || null,
+      images: Array.isArray(record.images) ? record.images : [],
+    };
+    cardState.originalPartPrompts = Array.isArray(record.images)
+      ? record.images.map((part) => part.prompt)
+      : null;
+    cardState.exchangeId = record.exchangeId || cardState.exchangeId;
+    cardState.modelLabel = record.modelLabel || cardState.modelLabel;
+    if (record.imageCount >= 2) {
+      cardState.selectedShape = resolveInitialSeriesShape(
+        cardState.requestedShape || "auto",
+        cardState.images.length > 0,
+        record.suggestedShape);
+      cardState.shapeCustomized = false;
     } else {
-      const form = new URLSearchParams({
-        model: cardState.modelKey,
-        instruction: cardState.instruction,
-        prompt: cardState.sourcePrompt,
-        user: cardState.user,
-      });
-      const response = await fetch(apiUrl("api/prompt/advice"), {
-        method: "POST",
-        body: form,
-        signal: controller.signal,
-      });
-      if (response.status === 401) { location.reload(); return; }
-      const body = await response.json();
-      if (!response.ok) {
-        const failure = new Error(body.error || `HTTP ${response.status}`);
-        failure.providerHint = body.errorHint || "";
-        failure.providerHintUrl = body.errorHintUrl || "";
-        throw failure;
-      }
-      cardState.rewriteText = body.replacement || "";
-      cardState.originalRewriteText = body.replacement || "";
-      cardState.exchangeId = body.exchangeId || "";
-      cardState.modelLabel = body.modelLabel || cardState.modelLabel;
-      cardState.status = "ready";
+      cardState.selectedShape = null;
+      cardState.shapeCustomized = false;
     }
-  } catch (error) {
-    if (error?.name === "AbortError") {
-      cardState.status = "cancelled";
-    } else {
-      cardState.status = "error";
-      cardState.error = error;
-    }
-  } finally {
-    if (cardState.timer) {
-      clearInterval(cardState.timer);
-      cardState.timer = 0;
-    }
-    cardState.controller = null;
-    if (cardState.el?.isConnected) {
-      paintStage1Card(cardState);
-      updateStage1TrayHeader();
-      if (cardState.status === "ready") saveStage1TraySnapshot();
-    }
-    trackTelemetry("stage1.card_done", {
-      mode: cardState.kind,
-      model: cardState.modelKey || "",
-      status: cardState.status,
-      durMs: Math.max(0, Date.now() - cardState.startedAt),
-      parts: cardState.plan?.imageCount ?? (cardState.status === "ready" ? 1 : 0),
-    });
-    promptRewrites.refreshHistory();
+  } else {
+    const text = record.resultPrompt || record.replacement || "";
+    cardState.rewriteText = text;
+    cardState.originalRewriteText = text;
+    cardState.exchangeId = record.exchangeId || cardState.exchangeId;
+    cardState.modelLabel = record.modelLabel || cardState.modelLabel;
   }
+  cardState.reconnecting = false;
+  cardState.status = "ready";
+}
+
+async function pollStage1ExchangeUntilDone(cardState, controller) {
+  const pollUrl = cardState.kind === "split"
+    ? apiUrl(`api/prompt/split/${encodeURIComponent(cardState.exchangeId)}`)
+    : apiUrl(`api/prompt/exchange/${encodeURIComponent(cardState.exchangeId)}`);
+  const record = await window.MultiImagePromptExchangePoller.poll({
+    url: pollUrl,
+    signal: controller.signal,
+    onReconnectState(reconnecting) {
+      cardState.reconnecting = reconnecting;
+      updateStage1RunningCardStatusDom(cardState);
+    },
+  });
+  applyStage1SucceededRecord(cardState, record);
+}
+
+function finishStage1CardRun(cardState) {
+  if (cardState.timer) {
+    clearInterval(cardState.timer);
+    cardState.timer = 0;
+  }
+  cardState.reconnecting = false;
+  cardState.controller = null;
+  if (cardState.el?.isConnected) {
+    paintStage1Card(cardState);
+    updateStage1TrayHeader();
+    saveStage1TraySnapshot();
+  }
+  trackTelemetry("stage1.card_done", {
+    mode: cardState.kind,
+    model: cardState.modelKey || "",
+    status: cardState.status,
+    durMs: Math.max(0, Date.now() - cardState.startedAt),
+    parts: cardState.plan?.imageCount ?? (cardState.status === "ready" ? 1 : 0),
+  });
+  promptRewrites.refreshHistory();
   if (cardState.status === "ready"
       && cardState.autoRender
       && cardState.renderHistory.length === 0
@@ -4119,6 +4221,116 @@ async function runStage1Card(cardState) {
     } else {
       void renderStage1Card(cardState, { auto: true });
     }
+  }
+}
+
+async function resumeStage1CardPoll(cardState) {
+  if (!cardState.exchangeId) return;
+  const controller = new AbortController();
+  cardState.controller = controller;
+  cardState.status = "running";
+  cardState.reconnecting = false;
+  startStage1RunningTimer(cardState);
+  paintStage1Card(cardState);
+  updateStage1TrayHeader();
+  try {
+    await pollStage1ExchangeUntilDone(cardState, controller);
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      cardState.status = "cancelled";
+    } else {
+      cardState.status = "error";
+      cardState.error = error;
+    }
+  } finally {
+    finishStage1CardRun(cardState);
+  }
+}
+
+async function runStage1Card(cardState) {
+  cancelStage1Card(cardState);
+  if (cardState.timer) {
+    clearInterval(cardState.timer);
+    cardState.timer = 0;
+  }
+  const controller = new AbortController();
+  cardState.controller = controller;
+  cardState.status = "running";
+  cardState.reconnecting = false;
+  cardState.error = null;
+  cardState.plan = null;
+  cardState.exchangeId = "";
+  cardState.startedAt = Date.now();
+  paintStage1Card(cardState);
+  updateStage1TrayHeader();
+  startStage1RunningTimer(cardState);
+
+  try {
+    let response;
+    if (cardState.kind === "split") {
+      const initialGens = [...cardState.selectedGens];
+      const form = new URLSearchParams({
+        model: cardState.modelKey,
+        prompt: cardState.sourcePrompt,
+        instruction: cardState.instruction,
+        styleNote: cardState.styleNote,
+        user: cardState.user,
+        generators: initialGens.join(","),
+        generatorExtraTexts: JSON.stringify(generatorExtraTextsFor(initialGens)),
+        imageAttached: String(cardState.images.length > 0),
+        shape: cardState.requestedShape || "auto",
+      });
+      response = await fetch(apiUrl("api/prompt/split"), {
+        method: "POST",
+        body: form,
+        signal: controller.signal,
+      });
+    } else {
+      const form = new URLSearchParams({
+        model: cardState.modelKey,
+        instruction: cardState.instruction,
+        prompt: cardState.sourcePrompt,
+        user: cardState.user,
+      });
+      response = await fetch(apiUrl("api/prompt/advice"), {
+        method: "POST",
+        body: form,
+        signal: controller.signal,
+      });
+    }
+    if (response.status === 401) { location.reload(); return; }
+    const parsed = await readApiResponse(response);
+    if (!parsed.ok) {
+      const failure = new Error(parsed.error || `HTTP ${response.status}`);
+      failure.providerHint = parsed.data?.errorHint || "";
+      failure.providerHintUrl = parsed.data?.errorHintUrl || "";
+      throw failure;
+    }
+    const accepted = parsed.data;
+    if (!accepted.exchangeId) {
+      throw new Error("Server did not return an exchange id.");
+    }
+    cardState.exchangeId = accepted.exchangeId;
+    cardState.modelLabel = accepted.modelLabel || cardState.modelLabel;
+    if (Number.isFinite(accepted.createdAtUnixMs)) {
+      cardState.startedAt = accepted.createdAtUnixMs;
+    }
+    if (controller.signal.aborted) {
+      cancelPromptExchangeOnServer(cardState.exchangeId);
+      cardState.status = "cancelled";
+      return;
+    }
+    saveStage1TraySnapshot();
+    await pollStage1ExchangeUntilDone(cardState, controller);
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      cardState.status = "cancelled";
+    } else {
+      cardState.status = "error";
+      cardState.error = error;
+    }
+  } finally {
+    finishStage1CardRun(cardState);
   }
 }
 
@@ -4302,17 +4514,21 @@ async function startStage1Run(via = "click") {
 
 // ---------- Feed Split-Group Round-Trip Controls ----------
 
-async function fetchSplitExchangeRecord(exchangeId, primaryJobId) {
+async function fetchSplitExchangeRecord(exchangeId, primaryJobId, { bypassCache = false } = {}) {
   if (!exchangeId) throw new Error("This split group has no recorded exchange id.");
-  const cached = splitGroupExchangeCache.get(exchangeId);
-  if (cached) return cached;
+  if (!bypassCache) {
+    const cached = splitGroupExchangeCache.get(exchangeId);
+    if (cached && cached.status === "succeeded") return cached;
+  }
   const query = primaryJobId ? `?jobId=${encodeURIComponent(primaryJobId)}` : "";
   const response = await fetch(apiUrl(`api/prompt/split/${encodeURIComponent(exchangeId)}${query}`));
   if (response.status === 401) { location.reload(); throw new Error("Reloading session…"); }
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
-  splitGroupExchangeCache.set(exchangeId, body);
-  return body;
+  const parsed = await readApiResponse(response);
+  if (!parsed.ok) throw new Error(parsed.error || `HTTP ${response.status}`);
+  if (parsed.data.status === "succeeded") {
+    splitGroupExchangeCache.set(exchangeId, parsed.data);
+  }
+  return parsed.data;
 }
 
 async function fetchPrimaryJobInputBlobs(primaryJobId) {
@@ -5392,7 +5608,7 @@ if (stage1DescribeSketchBtn) {
 if (stage1ResultsCancelRunningBtn) {
   stage1ResultsCancelRunningBtn.addEventListener("click", () => {
     for (const card of [...stage1Cards]) {
-      if (card.status === "running") card.controller?.abort();
+      if (card.status === "running") cancelStage1Card(card);
     }
   });
 }

@@ -739,6 +739,30 @@ namespace MultiImageClient
             }
         }
 
+        public int FailAbandonedPendingExchanges(long completedAtUnixMs, string error)
+        {
+            if (string.IsNullOrWhiteSpace(error))
+            {
+                throw new ArgumentException("Abandoned exchange error text is required.", nameof(error));
+            }
+            lock (_sync)
+            {
+                using var connection = OpenConnection();
+                using var command = connection.CreateCommand();
+                command.CommandText =
+                    """
+                    UPDATE ui_claude_prompt_exchanges
+                    SET completed_at_unix_ms = $completed,
+                        status = 'failed',
+                        error = $error
+                    WHERE status = 'pending';
+                    """;
+                command.Parameters.AddWithValue("$completed", completedAtUnixMs);
+                command.Parameters.AddWithValue("$error", error);
+                return command.ExecuteNonQuery();
+            }
+        }
+
         public List<UiClaudePromptExchangeRecord> ReadClaudePromptExchanges(
             string identityKey,
             int limit = 50,
