@@ -230,12 +230,23 @@ function makeSampleDrops() {
           height: 400,
           generator: 'ideogram-v46',
         },
+        {
+          pageNum: 4,
+          title: 'Explainer',
+          imageUrl: '/api/jobs/studio-test-comic/images/gpt26-flare/0',
+          prompt: 'Add concise callout labels explaining the projected afternoon mural.',
+          width: 420,
+          height: 600,
+          generator: 'google3',
+        },
       ],
       planningTrace: {
+        explainerPrompt: 'Add concise callout labels explaining the projected afternoon mural.',
         renderJobs: [
           { jobId: 'job-multi', pageNum: 1, generator: 'gpt26-sunburst', ok: true, costUsd: 0.25 },
           { jobId: 'job-multi', pageNum: 2, generator: 'google3', ok: true, costUsd: 0.058 },
           { jobId: 'job-multi', pageNum: 3, generator: 'ideogram-v46', ok: true, costUsd: 0.125 },
+          { jobId: 'job-multi-exp', pageNum: 4, generator: 'google3', role: 'explainer', ok: true, costUsd: 0.058 },
           { jobId: 'job-multi', pageNum: 0, generator: 'gpt26-flare', ok: false, error: 'safety filter' },
         ],
       },
@@ -471,17 +482,17 @@ async function dispatchStageSwipe(page, direction) {
       assert.equal(pagePromptState.planOpen, false, `${run.name}: Page prompt keeps Planning reasoning closed.`);
       await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
 
-      // Multi-model single drop renders model-take switcher tabs + Compare all grid + partial failure trace.
+      // Multi-model single drop renders model-take switcher tabs + Explainer tab + Compare all grid + partial failure trace.
       const multiHeader = await page.locator('#drop-drop-multi-04 .studio-drop-meta').textContent();
-      assert.ok(multiHeader.includes('single · 3 takes'), `${run.name}: multi-model single drop shows take count.`);
-      await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'google3' }).click();
+      assert.ok(multiHeader.includes('single · 3 takes + explainer'), `${run.name}: multi-model single drop shows take count plus explainer.`);
+      await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Explainer (google3)' }).click();
       assert.equal(
-        await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'google3' }).getAttribute('aria-pressed'),
+        await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Explainer (google3)' }).getAttribute('aria-pressed'),
         'true',
-        `${run.name}: clicking model tab switches active take.`
+        `${run.name}: clicking Explainer tab switches active take.`
       );
       await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Compare all' }).click();
-      assert.equal(await page.locator('#drop-drop-multi-04 .studio-variants-grid .studio-page-frame').count(), 3, `${run.name}: Compare all renders all 3 model takes.`);
+      assert.equal(await page.locator('#drop-drop-multi-04 .studio-variants-grid .studio-page-frame').count(), 4, `${run.name}: Compare all renders all 3 model takes plus explainer.`);
       if (run.phone) {
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${run.name}: Compare all grid causes no sideways overflow.`);
       }
@@ -491,6 +502,7 @@ async function dispatchStageSwipe(page, direction) {
       await page.locator('#drop-drop-multi-04-final-prompts > summary').click();
       const multiFinalText = await page.locator('#drop-drop-multi-04-final-prompts').textContent();
       assert.ok(multiFinalText.includes('gpt26-flare failed: safety filter'), `${run.name}: partial generator failure is visible in Final image prompt.`);
+      assert.ok(multiFinalText.includes('Explainer edit prompt'), `${run.name}: Explainer edit prompt is shown in Final image prompt.`);
       await page.locator('#drop-drop-multi-04 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
 
       if (run.phone) {
@@ -524,26 +536,32 @@ async function dispatchStageSwipe(page, direction) {
         assert.notEqual(desktop.statusDisplay, 'none');
         assert.equal(desktop.controlsDisplay, 'none');
         assert.equal(desktop.stageBg, 'rgb(0, 0, 0)');
-        assert.equal(desktop.place, '1 / 6');
+        assert.equal(desktop.place, '1 / 7');
 
         // ArrowRight crosses from single drop into comic drop page 1, then page 2.
         await page.keyboard.press('ArrowRight');
-        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 6');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 7');
         assert.ok((await page.locator('.miv-title').textContent()).includes('Night Ferry to Alameda'));
 
         await page.keyboard.press('ArrowRight');
-        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '3 / 6');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '3 / 7');
         assert.ok((await page.locator('.miv-title').textContent()).includes('Mid-Channel'));
 
-        // Next crosses into the multi-model single drop's Take 1/3 (showing model label, not Page 1).
+        // Next crosses into the multi-model single drop's Take 1/4, then jumps to Explainer (7 / 7).
         await page.keyboard.press('ArrowRight');
-        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '4 / 6');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '4 / 7');
         assert.equal(await page.locator('.miv-title').textContent(), 'The Afternoon Enters the Treasury — gpt26-sunburst');
+        await page.keyboard.press('ArrowRight');
+        await page.keyboard.press('ArrowRight');
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '7 / 7');
+        assert.equal(await page.locator('.miv-title').textContent(), 'The Afternoon Enters the Treasury — Explainer (google3)');
 
         // Ctrl+ArrowLeft jumps cleanly back to the first drop's start.
         await page.keyboard.press('Control+ArrowLeft');
         await page.keyboard.press('Control+ArrowLeft');
-        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 6');
+        await page.keyboard.press('Control+ArrowLeft');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 7');
         assert.equal(await page.locator('.miv-title').textContent(), 'Prior Use of the Sky');
 
         // Love action inside viewer updates button state live.
@@ -654,7 +672,7 @@ async function dispatchStageSwipe(page, direction) {
 
       // Swipe left crosses from single-image drop 1 into multi-page comic drop 2 page 1!
       await dispatchStageSwipe(page, 'left');
-      await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 6');
+      await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 7');
       assert.equal(
         await page.evaluate(() => document.querySelector('.miv-overlay').classList.contains('mobile-fullscreen')),
         true,

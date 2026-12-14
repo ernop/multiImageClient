@@ -233,8 +233,15 @@
     return Boolean(drop && drop.kind !== "comic" && Array.isArray(drop.pages) && drop.pages.length > 1);
   }
 
+  function isExplainerTake(page) {
+    return /^explainer\b/i.test(String(page?.title || "").trim());
+  }
+
   function formatTakeLabel(page, idx) {
     const gen = String(page?.generator || "").trim();
+    if (isExplainerTake(page)) {
+      return gen ? `Explainer (${gen})` : "Explainer";
+    }
     if (gen) return gen;
     const title = String(page?.title || "").trim();
     if (title) return title;
@@ -271,9 +278,12 @@
 
       pages.forEach((page, pageIdx) => {
         if (!page || !page.imageUrl) return;
+        const takeKindLabel = total > 1
+          ? (multiTake ? (isExplainerTake(page) ? "Explainer" : `Take ${pageIdx + 1} of ${total}`) : `Page ${pageIdx + 1} of ${total}`)
+          : drop.kind;
         const subtitle = [
           drop.styleLabel,
-          total > 1 ? (multiTake ? `Take ${pageIdx + 1} of ${total}` : `Page ${pageIdx + 1} of ${total}`) : drop.kind,
+          takeKindLabel,
           drop.mode,
           formatRelTime(drop.createdAtUtc),
         ].filter(Boolean).join(" · ");
@@ -422,10 +432,16 @@
     const pages = Array.isArray(drop.pages) ? drop.pages : [];
     const pagesCount = pages.length;
     const multiTake = isSingleMultiTake(drop);
+    const explainerCount = multiTake ? pages.filter(isExplainerTake).length : 0;
+    const baseTakeCount = pagesCount - explainerCount;
     const meta = el("div", "studio-drop-meta");
     const kindLabel = drop.kind === "comic"
       ? `comic · ${pagesCount}p`
-      : (multiTake ? `single · ${pagesCount} takes` : "single");
+      : (multiTake
+        ? (explainerCount > 0
+          ? `single · ${baseTakeCount} take${baseTakeCount === 1 ? "" : "s"} + explainer`
+          : `single · ${pagesCount} takes`)
+        : "single");
     meta.append(el("span", "studio-pill", kindLabel));
     meta.append(el("span", "studio-pill", drop.mode));
     meta.append(el("span", "studio-pill", drop.styleLabel));
@@ -467,7 +483,8 @@
       const tabs = el("div", "studio-variant-tabs");
       pages.forEach((take, idx) => {
         const label = formatTakeLabel(take, idx);
-        const tabBtn = el("button", `studio-btn studio-variant-tab${viewMode !== "all" && idx === currentIdx ? " active" : ""}`, label);
+        const expClass = isExplainerTake(take) ? " is-explainer" : "";
+        const tabBtn = el("button", `studio-btn studio-variant-tab${expClass}${viewMode !== "all" && idx === currentIdx ? " active" : ""}`, label);
         tabBtn.type = "button";
         tabBtn.setAttribute("aria-pressed", String(viewMode !== "all" && idx === currentIdx));
         tabBtn.addEventListener("click", () => {
@@ -877,7 +894,12 @@
     if (drop.pages?.length) {
       if (isSingleMultiTake(drop)) {
         const models = drop.pages.map((p, i) => formatTakeLabel(p, i)).join(", ");
-        parts.push(`Final image prompt (${drop.pages.length} takes: ${models}):\n${drop.pages[0].prompt || ""}`);
+        const mainTake = drop.pages.find((t) => !isExplainerTake(t)) || drop.pages[0];
+        const explainerTake = drop.pages.find(isExplainerTake);
+        parts.push(`Final image prompt (${drop.pages.length} takes: ${models}):\n${mainTake?.prompt || ""}`);
+        if (explainerTake?.prompt || trace.explainerPrompt) {
+          parts.push(`Explainer edit prompt:\n${explainerTake?.prompt || trace.explainerPrompt}`);
+        }
       } else {
         const pageTexts = drop.pages.map((p, i) => `Page ${p.pageNum ?? i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt || ""}`);
         parts.push(`Final image prompts:\n${pageTexts.join("\n\n")}`);
@@ -1037,8 +1059,15 @@
         }
         renderSec.body.append(el("strong", null, "Partial generator errors"), failList);
       }
-      if (p?.prompt || promptText) {
-        renderSec.body.append(el("pre", "studio-prompt-pre", p?.prompt || promptText));
+      const mainTake = drop.pages?.find((t) => !isExplainerTake(t)) || drop.pages?.[0];
+      const explainerTake = drop.pages?.find(isExplainerTake) || null;
+      if (mainTake?.prompt || promptText) {
+        renderSec.body.append(el("pre", "studio-prompt-pre", mainTake?.prompt || promptText));
+      }
+      const explainerText = explainerTake?.prompt || trace.explainerPrompt || "";
+      if (explainerText) {
+        renderSec.body.append(el("strong", null, "Explainer edit prompt"));
+        renderSec.body.append(el("pre", "studio-prompt-pre", explainerText));
       }
     } else {
       drop.pages.forEach((p, idx) => {
