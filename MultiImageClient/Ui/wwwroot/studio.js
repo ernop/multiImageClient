@@ -56,23 +56,29 @@
     if (trimmed.length > 0) {
       try {
         const parsed = JSON.parse(trimmed);
-        return {
-          ok: resp.ok,
-          status: resp.status,
-          json: parsed,
-          error: typeof parsed?.error === "string" ? parsed.error : "",
-          code: typeof parsed?.code === "string" ? parsed.code : "",
-        };
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return {
+            ok: resp.ok,
+            status: resp.status,
+            json: true,
+            data: parsed,
+            error: typeof parsed.error === "string" ? parsed.error : "",
+            code: typeof parsed.code === "string" ? parsed.code : "",
+          };
+        }
       } catch {
         // Non-JSON proxy or HTML error page
       }
     }
     return {
-      ok: resp.ok,
+      ok: false,
       status: resp.status,
-      json: null,
-      error: resp.ok ? "" : (trimmed.slice(0, 180) || `HTTP ${resp.status}`),
-      code: "",
+      json: false,
+      data: null,
+      error: resp.ok
+        ? `Unexpected non-JSON response (HTTP ${resp.status}).`
+        : (trimmed.slice(0, 180) || `HTTP ${resp.status}`),
+      code: "non_json_response",
     };
   }
 
@@ -83,7 +89,7 @@
     if (!parsed.ok) {
       throw new Error(parsed.error || `Request failed (${parsed.status}).`);
     }
-    return parsed.json;
+    return parsed.data;
   }
 
   async function apiPost(path, payload) {
@@ -101,7 +107,7 @@
     if (!parsed.ok) {
       throw new Error(parsed.error || `Request failed (${parsed.status}).`);
     }
-    return parsed.json;
+    return parsed.data;
   }
 
   function showError(msg) {

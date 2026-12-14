@@ -9345,7 +9345,7 @@ async function openSharedJobFromUrl() {
     if (!parsed.ok) {
       throw new Error(parsed.error || `Studio drop could not load (${parsed.status}).`);
     }
-    const promptText = parsed.json?.drop?.sourcePrompt || parsed.json?.drop?.pages?.[0]?.prompt;
+    const promptText = parsed.data?.drop?.sourcePrompt || parsed.data?.drop?.pages?.[0]?.prompt;
     if (typeof promptText !== "string" || !promptText.trim()) {
       throw new Error("Studio drop had no source prompt.");
     }

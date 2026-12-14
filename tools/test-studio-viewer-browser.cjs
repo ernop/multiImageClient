@@ -250,6 +250,14 @@ async function dispatchStageSwipe(page, direction) {
             }),
           });
         }
+        const dropGetMatch = /^\/api\/admin\/studio\/drops\/([^/]+)$/.exec(url.pathname);
+        if (dropGetMatch && req.method() === 'GET') {
+          const drop = drops.find((d) => d.id === decodeURIComponent(dropGetMatch[1]));
+          if (!drop) {
+            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Drop not found.', code: 'drop_not_found' }) });
+          }
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ drop }) });
+        }
         const seenMatch = /^\/api\/admin\/studio\/drops\/([^/]+)\/seen$/.exec(url.pathname);
         if (seenMatch && req.method() === 'POST') {
           const drop = drops.find((d) => d.id === decodeURIComponent(seenMatch[1]));
@@ -419,8 +427,22 @@ async function dispatchStageSwipe(page, direction) {
 
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
+
+        // Clicking "Open in composer" from a Studio drop loads its sourcePrompt into #prompt without error.
+        await page.locator('#drop-drop-sky-01 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+        await Promise.all([
+          page.waitForURL((u) => !u.pathname.endsWith('studio.html')),
+          page.locator('#drop-drop-sky-01 a', { hasText: 'Open in composer' }).click(),
+        ]);
+        await page.waitForFunction((expected) => {
+          const box = document.getElementById('prompt');
+          return Boolean(box && box.value === expected);
+        }, drops[0].sourcePrompt, { timeout: 10000 });
+        assert.equal((await page.locator('#send-error').textContent()).trim(), '', `${run.name}: Open in composer must not show an error.`);
+        assert.equal(new URL(page.url()).searchParams.has('studioDrop'), false, `${run.name}: studioDrop query param is cleared after loading.`);
+
         assert.deepEqual(errors, []);
-        console.log(`PASS ${run.name}: Studio uses shared MultiImageViewer with cross-drop keyboard nav and live actions.`);
+        console.log(`PASS ${run.name}: Studio uses shared MultiImageViewer, cross-drop keyboard nav, live actions, and Open in composer.`);
         await context.close();
         continue;
       }
