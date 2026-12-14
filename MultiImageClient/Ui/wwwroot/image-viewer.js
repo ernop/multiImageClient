@@ -578,6 +578,7 @@ function clearImageViewerWindowGeometry() {
   imageViewerWindow.style.height = "";
   imageViewerWindow.style.left = "";
   imageViewerWindow.style.top = "";
+  imageViewerWindow.style.removeProperty("--image-viewer-side-width");
 }
 
 function setImageViewerMobileChromeHidden(hidden) {
@@ -1607,7 +1608,7 @@ function scheduleImageViewerPreloadHud() {
 // is not item chrome: the place-in-list counter still swaps atomically
 // with the visible media.
 function renderImageViewerPreloadHud() {
-  if (imageViewer.hidden || imageViewerMobileFullscreen) {
+  if (imageViewer.hidden || imageViewerMobileFullscreen || PhoneLayoutQuery.matches) {
     hideImageViewerPreloadHud();
     return;
   }
@@ -1943,6 +1944,25 @@ async function toggleImageViewerFullscreen() {
   await imageViewer.requestFullscreen();
 }
 
+function getImageViewerViewportSize() {
+  const vv = window.visualViewport;
+  if (vv && vv.scale <= 1.01 && vv.width > 0 && vv.height > 0) {
+    return { width: Math.round(vv.width), height: Math.round(vv.height) };
+  }
+  return {
+    width: window.innerWidth,
+    height: window.innerHeight,
+  };
+}
+
+function isImageViewerCompactLandscape(vw, vh) {
+  return PhoneLayoutQuery.matches && vh <= 560 && vw > vh;
+}
+
+function imageViewerMargin(vw, vh) {
+  return isImageViewerCompactLandscape(vw, vh) ? 8 : 16;
+}
+
 // Pre-content size: fill the viewport (any monitor aspect) minus a thin
 // margin that keeps the click-outside-to-close backdrop reachable. Once the
 // image decodes, fitImageViewerWindow shrink-wraps the window to the content.
@@ -1956,13 +1976,15 @@ function sizeImageViewerWindow() {
     applyCompareOrientationFromStageBox();
     return;
   }
-  const margin = 16;
-  const width = Math.max(300, window.innerWidth - margin * 2);
-  const height = Math.max(260, window.innerHeight - margin * 2);
+  const { width: vw, height: vh } = getImageViewerViewportSize();
+  const margin = imageViewerMargin(vw, vh);
+  const minimum = imageViewerMinimumSize(vw, vh);
+  const width = Math.max(Math.min(minimum.width, vw - margin * 2), vw - margin * 2);
+  const height = Math.max(Math.min(minimum.height, vh - margin * 2), vh - margin * 2);
   imageViewerWindow.style.width = `${width}px`;
   imageViewerWindow.style.height = `${height}px`;
-  imageViewerWindow.style.left = `${Math.max(margin, (window.innerWidth - width) / 2)}px`;
-  imageViewerWindow.style.top = `${Math.max(margin, (window.innerHeight - height) / 2)}px`;
+  imageViewerWindow.style.left = `${Math.max(margin, (vw - width) / 2)}px`;
+  imageViewerWindow.style.top = `${Math.max(margin, (vh - height) / 2)}px`;
 }
 
 // Shrink-wrap the window to the displayed content: the image (or the two
@@ -1975,11 +1997,14 @@ function sizeImageViewerWindow() {
 // compare mode, where the doubled stage makes height the binding constraint.
 const ImageViewerSideStatusWidth = 280; // matches the .side-status grid column in style.css
 // Must match the phone media query in style.css.
-const PhoneLayoutQuery = window.matchMedia("(max-width: 700px), (pointer: coarse) and (max-height: 500px)");
+const PhoneLayoutQuery = window.matchMedia(
+  "(max-width: 700px), (pointer: coarse) and (max-height: 560px), (hover: none) and (any-pointer: coarse) and (max-height: 560px)"
+);
 
 // Phone screens are smaller than the desktop minimum window. Matches the
 // #image-viewer-window minimums in style.css.
-function imageViewerMinimumSize() {
+function imageViewerMinimumSize(vw = window.innerWidth, vh = window.innerHeight) {
+  if (isImageViewerCompactLandscape(vw, vh)) return { width: 280, height: 180 };
   return PhoneLayoutQuery.matches ? { width: 300, height: 260 } : { width: 440, height: 320 };
 }
 
@@ -1996,14 +2021,19 @@ function fitImageViewerWindow() {
     return;
   }
   if (imageViewerWindow.dataset.userSized || !imageViewerContentAr) return;
-  const margin = 16;
+  const { width: vw, height: vh } = getImageViewerViewportSize();
+  const margin = imageViewerMargin(vw, vh);
   const gap = 4; // matches #image-viewer-stage.compare gap
   // The window never extends past the screen.
-  const minimum = imageViewerMinimumSize();
-  const minWidth = Math.min(minimum.width, window.innerWidth - margin * 2);
-  const minHeight = Math.min(minimum.height, window.innerHeight - margin * 2);
-  const availWidth = Math.max(minWidth, window.innerWidth - margin * 2);
-  const availHeight = Math.max(minHeight, window.innerHeight - margin * 2);
+  const minimum = imageViewerMinimumSize(vw, vh);
+  const minWidth = Math.min(minimum.width, Math.max(160, vw - margin * 2));
+  const minHeight = Math.min(minimum.height, Math.max(140, vh - margin * 2));
+  const availWidth = Math.max(minWidth, vw - margin * 2);
+  const availHeight = Math.max(minHeight, vh - margin * 2);
+  const sideWidth = isImageViewerCompactLandscape(vw, vh)
+    ? Math.min(ImageViewerSideStatusWidth, Math.max(210, Math.round(availWidth * 0.42)))
+    : ImageViewerSideStatusWidth;
+  imageViewerWindow.style.setProperty("--image-viewer-side-width", `${sideWidth}px`);
   const stageSizeWithin = (maxWidth, maxHeight) => {
     if (imageViewerStage.classList.contains("compare")) {
       // Both orientations are computed and the larger drawn image wins —
@@ -2017,8 +2047,8 @@ function fitImageViewerWindow() {
   const placeWindow = (width, height) => {
     imageViewerWindow.style.width = `${width}px`;
     imageViewerWindow.style.height = `${height}px`;
-    imageViewerWindow.style.left = `${Math.max(margin, (window.innerWidth - width) / 2)}px`;
-    imageViewerWindow.style.top = `${Math.max(margin, (window.innerHeight - height) / 2)}px`;
+    imageViewerWindow.style.left = `${Math.max(margin, (vw - width) / 2)}px`;
+    imageViewerWindow.style.top = `${Math.max(margin, (vh - height) / 2)}px`;
   };
 
   // Bottom-bar candidate: the bar's height depends on the window width (the
@@ -2028,7 +2058,7 @@ function fitImageViewerWindow() {
   let bottomStage = null;
   for (let pass = 0; pass < 2; pass++) {
     const statusHeight = imageViewerStatus.offsetHeight;
-    bottomStage = stageSizeWithin(availWidth, Math.max(120, availHeight - statusHeight));
+    bottomStage = stageSizeWithin(availWidth, Math.max(90, availHeight - statusHeight));
     placeWindow(
       Math.max(minWidth, Math.min(availWidth, Math.round(bottomStage.width))),
       Math.max(minHeight, Math.min(availHeight, Math.round(bottomStage.height + statusHeight))));
@@ -2038,13 +2068,16 @@ function fitImageViewerWindow() {
   // imageHeight is the drawn per-image height in every layout (equal to the
   // stage height except in stacked compare, where it is half), so comparing
   // it compares image scale directly. Ties keep the bottom bar.
-  const sideStage = stageSizeWithin(availWidth - ImageViewerSideStatusWidth, availHeight);
+  const sideAvailWidth = availWidth - sideWidth;
+  const sideStage = sideAvailWidth >= 140
+    ? stageSizeWithin(sideAvailWidth, availHeight)
+    : { imageHeight: 0, width: 0, height: 0, stacked: false };
   let chosen = bottomStage;
   if (sideStage.imageHeight > bottomStage.imageHeight + 1) {
     chosen = sideStage;
     imageViewerWindow.classList.add("side-status");
     placeWindow(
-      Math.max(minWidth, Math.min(availWidth, Math.round(sideStage.width + ImageViewerSideStatusWidth))),
+      Math.max(minWidth, Math.min(availWidth, Math.round(sideStage.width + sideWidth))),
       Math.max(minHeight, Math.min(availHeight, Math.round(sideStage.height))));
   }
   imageViewerStage.classList.toggle("stacked", !!chosen.stacked);
@@ -2061,12 +2094,13 @@ function clampImageViewerWindow() {
     applyCompareOrientationFromStageBox();
     return;
   }
+  const { width: vw, height: vh } = getImageViewerViewportSize();
   const margin = 8;
   const rect = imageViewerWindow.getBoundingClientRect();
-  const width = Math.min(rect.width, window.innerWidth - margin * 2);
-  const height = Math.min(rect.height, window.innerHeight - margin * 2);
-  const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
-  const top = Math.max(margin, Math.min(rect.top, window.innerHeight - height - margin));
+  const width = Math.min(rect.width, vw - margin * 2);
+  const height = Math.min(rect.height, vh - margin * 2);
+  const left = Math.max(margin, Math.min(rect.left, vw - width - margin));
+  const top = Math.max(margin, Math.min(rect.top, vh - height - margin));
   imageViewerWindow.style.width = `${width}px`;
   imageViewerWindow.style.height = `${height}px`;
   imageViewerWindow.style.left = `${left}px`;
@@ -2495,7 +2529,7 @@ imageViewerStage.addEventListener("touchend", (event) => {
   const dx = touch.clientX - start.x;
   const dy = touch.clientY - start.y;
   if (Math.abs(dx) < ImageViewerSwipeMinDistance || Math.abs(dx) < Math.abs(dy) * 1.5) return;
-  imageViewerSuppressStageClickUntil = performance.now() + 120;
+  imageViewerSuppressStageClickUntil = performance.now() + 350;
   if (imageViewerHelpOpen) hideImageViewerHelp();
   navigateImageViewerImage(dx < 0 ? 1 : -1);
 }, { passive: true });
@@ -2587,13 +2621,7 @@ imageViewerResize.addEventListener("pointerup", (event) => {
 imageViewerResize.addEventListener("pointercancel", () => {
   imageViewerResizeStart = null;
 });
-PhoneLayoutQuery.addEventListener("change", () => {
-  if (imageViewer.hidden) return;
-  if (!PhoneLayoutQuery.matches && imageViewerMobileFullscreen) {
-    setImageViewerMobileFullscreen(false);
-  }
-});
-window.addEventListener("resize", () => {
+function handleImageViewerViewportChange() {
   if (imageViewer.hidden) return;
   if (imageViewerMobileFullscreen) {
     if (!PhoneLayoutQuery.matches) {
@@ -2609,7 +2637,12 @@ window.addEventListener("resize", () => {
   } else {
     fitImageViewerWindow();
   }
-});
+  scheduleImageViewerPreloadHud();
+}
+PhoneLayoutQuery.addEventListener("change", handleImageViewerViewportChange);
+window.addEventListener("resize", handleImageViewerViewportChange);
+window.addEventListener("orientationchange", handleImageViewerViewportChange);
+window.visualViewport?.addEventListener("resize", handleImageViewerViewportChange);
 // The compare pane's input image loads independently of the output; its
 // aspect ratio can widen the shrink-wrapped window once known — and can
 // change which compare orientation draws larger.

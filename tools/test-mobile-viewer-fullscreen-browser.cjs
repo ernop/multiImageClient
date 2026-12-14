@@ -78,6 +78,8 @@ const runs = [
   { name: 'Pixel 7', engine: chromium, options: device('Pixel 7'), phone: true, portrait: true, touch: true },
   { name: 'Galaxy S8', engine: chromium, options: device('Galaxy S8'), phone: true, portrait: true, touch: true },
   { name: 'Pixel 7 landscape', engine: chromium, options: device('Pixel 7 landscape'), phone: true, portrait: false, touch: true },
+  { name: 'Compact phone landscape 770x277', engine: chromium, options: { viewport: { width: 770, height: 277 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, phone: true, portrait: false, touch: true },
+  { name: 'Large phone landscape 1080x520', engine: chromium, options: { viewport: { width: 1080, height: 520 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, phone: true, portrait: false, touch: true },
   { name: 'Firefox 390 px', engine: firefox, options: { viewport: { width: 390, height: 740 } }, phone: true, portrait: true, touch: false },
   { name: 'desktop', engine: chromium, options: { viewport: { width: 1400, height: 900 } }, phone: false, portrait: false, touch: false },
 ];
@@ -297,8 +299,8 @@ async function dispatchHorizontalSwipe(page, direction) {
       assert.equal(fsState.docScrollWidth, fsState.docClientWidth, `${run.name}: no page horizontal overflow widens fullscreen.`);
       assert.ok(fsState.closeRight <= fsState.docClientWidth - 6 && fsState.closeTop >= 0, `${run.name}: controls inset cleanly inside viewport.`);
 
-      if (shotsDir && (run.name === 'Pixel 7' || run.name === 'Pixel 7 landscape')) {
-        const tag = run.name.toLowerCase().replace(/\s+/g, '-');
+      if (shotsDir && (run.name === 'Pixel 7' || run.name === 'Pixel 7 landscape' || run.name === 'Compact phone landscape 770x277')) {
+        const tag = run.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
         await page.screenshot({ path: path.join(shotsDir, `${tag}-fullscreen.png`) });
       }
 
@@ -376,21 +378,40 @@ async function dispatchHorizontalSwipe(page, direction) {
 
       // 4. Tap details -> full status panel with fullscreen & close buttons; tap fullscreen -> back to uncluttered.
       await page.locator('#image-viewer-mobile-details').click();
-      const detailsState = await page.evaluate(() => ({
-        mobileFs: document.getElementById('image-viewer').classList.contains('mobile-fullscreen'),
-        statusDisplay: getComputedStyle(document.getElementById('image-viewer-status')).display,
-        barDisplay: getComputedStyle(document.getElementById('image-viewer-mobile-status-bar')).display,
-        overflow: document.documentElement.scrollWidth <= innerWidth,
-        promptText: document.getElementById('image-viewer-prompt').textContent,
-      }));
+      const detailsState = await page.evaluate(() => {
+        const winRect = document.getElementById('image-viewer-window').getBoundingClientRect();
+        const preload = document.getElementById('image-viewer-preload');
+        const barStyle = getComputedStyle(document.getElementById('image-viewer-mobile-status-bar'));
+        return {
+          mobileFs: document.getElementById('image-viewer').classList.contains('mobile-fullscreen'),
+          statusDisplay: getComputedStyle(document.getElementById('image-viewer-status')).display,
+          barDisplay: barStyle.display,
+          barPosition: barStyle.position,
+          preloadHidden: preload.hidden || getComputedStyle(preload).display === 'none',
+          winTop: Math.round(winRect.top),
+          winLeft: Math.round(winRect.left),
+          winBottom: Math.round(winRect.bottom),
+          winRight: Math.round(winRect.right),
+          innerWidth,
+          innerHeight,
+          overflow: document.documentElement.scrollWidth <= innerWidth,
+          promptText: document.getElementById('image-viewer-prompt').textContent,
+        };
+      });
       assert.equal(detailsState.mobileFs, false, `${run.name}: details button exits mobile-fullscreen.`);
       assert.notEqual(detailsState.statusDisplay, 'none', `${run.name}: details button reveals status bar.`);
       assert.equal(detailsState.barDisplay, 'flex', `${run.name}: details mode shows phone header bar.`);
+      assert.equal(detailsState.barPosition, 'sticky', `${run.name}: phone details bar stays sticky while scrolling.`);
+      assert.equal(detailsState.preloadHidden, true, `${run.name}: preload HUD stays hidden on phones to avoid covering details buttons.`);
+      assert.ok(detailsState.winTop >= 0 && detailsState.winBottom <= detailsState.innerHeight + 1,
+        `${run.name}: details window stays within vertical viewport (${detailsState.winTop}..${detailsState.winBottom} vs ${detailsState.innerHeight}).`);
+      assert.ok(detailsState.winLeft >= 0 && detailsState.winRight <= detailsState.innerWidth + 1,
+        `${run.name}: details window stays within horizontal viewport (${detailsState.winLeft}..${detailsState.winRight} vs ${detailsState.innerWidth}).`);
       assert.equal(detailsState.overflow, true, `${run.name}: no horizontal overflow in details mode.`);
       assert.ok(detailsState.promptText.includes('terracotta courtyard'));
 
-      if (shotsDir && (run.name === 'Pixel 7' || run.name === 'Pixel 7 landscape')) {
-        const tag = run.name.toLowerCase().replace(/\s+/g, '-');
+      if (shotsDir && (run.name === 'Pixel 7' || run.name === 'Pixel 7 landscape' || run.name === 'Compact phone landscape 770x277')) {
+        const tag = run.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
         await page.screenshot({ path: path.join(shotsDir, `${tag}-details.png`) });
       }
 
@@ -507,7 +528,25 @@ async function dispatchHorizontalSwipe(page, direction) {
         await page.waitForFunction(() => document.getElementById('image-viewer').hidden);
       }
 
-      // 10. Resizing from phone to desktop exits mobile fullscreen automatically.
+      // 10. Rotating from portrait to compact landscape keeps mobile fullscreen; resizing to desktop exits it.
+      if (run.name === 'Pixel 7') {
+        await firstLink.click();
+        await page.waitForFunction(() =>
+          document.getElementById('image-viewer').classList.contains('mobile-fullscreen'));
+        await page.setViewportSize({ width: 770, height: 277 });
+        await page.waitForFunction(() => {
+          const rect = document.getElementById('image-viewer-window').getBoundingClientRect();
+          return Math.round(rect.width) === 770 && Math.round(rect.height) === 277;
+        });
+        assert.equal(
+          await page.evaluate(() => document.getElementById('image-viewer').classList.contains('mobile-fullscreen')),
+          true,
+          'Rotating a phone from portrait to landscape keeps uncluttered mobile fullscreen.'
+        );
+        await page.locator('#image-viewer-mobile-close').click();
+        await page.waitForFunction(() => document.getElementById('image-viewer').hidden);
+      }
+
       if (run.name === 'Firefox 390 px') {
         await firstLink.click();
         await page.waitForFunction(() =>

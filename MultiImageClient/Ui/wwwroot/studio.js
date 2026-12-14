@@ -2,6 +2,23 @@
 
 (() => {
   const $ = (id) => document.getElementById(id);
+  const appBase = location.pathname.replace(/[^/]*$/, "");
+  const apiUrl = (path) => {
+    const value = String(path || "");
+    if (/^https?:\/\//i.test(value)) return value;
+    return appBase + value.replace(/^\//, "");
+  };
+
+  function studioThumbUrl(imageUrl) {
+    if (!imageUrl) return "";
+    const resolved = apiUrl(imageUrl);
+    try {
+      if (new URL(resolved, location.href).origin !== location.origin) return "";
+    } catch {
+      return "";
+    }
+    return resolved.includes("?") ? `${resolved}&thumb=1` : `${resolved}?thumb=1`;
+  }
 
   const state = {
     filter: "unread",
@@ -16,13 +33,10 @@
     closedNoteDrops: new Set(),
     openReplyDrops: new Set(),
     showAllIdeas: false,
-    lightbox: {
-      open: false,
-      dropId: null,
-      pageIndex: 0,
-      generation: 0,
-    },
+    viewerNeedsFeedSync: false,
   };
+  const markingSeenDrops = new Set();
+  let studioViewer = null;
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -173,98 +187,170 @@
     }
   }
 
-  async function markDropSeen(drop) {
-    if (drop.seenAtUtc) return;
-    const res = await apiPost(`api/admin/studio/drops/${encodeURIComponent(drop.id)}/seen`);
-    if (!res) return;
-    drop.seenAtUtc = res.seenAtUtc || new Date().toISOString();
-    state.unreadCount = typeof res.unreadCount === "number" ? res.unreadCount : Math.max(0, state.unreadCount - 1);
-    updateFilterLabels();
-    renderDrops();
+  async function markDropSeen(drop, { rerenderFeed = true } = {}) {
+    if (!drop || drop.seenAtUtc || markingSeenDrops.has(drop.id)) return;
+    markingSeenDrops.add(drop.id);
+    try {
+      const res = await apiPost(`api/admin/studio/drops/${encodeURIComponent(drop.id)}/seen`);
+      if (!res) return;
+      drop.seenAtUtc = res.seenAtUtc || new Date().toISOString();
+      state.unreadCount = typeof res.unreadCount === "number" ? res.unreadCount : Math.max(0, state.unreadCount - 1);
+      updateFilterLabels();
+      if (rerenderFeed && !studioViewer?.isOpen()) {
+        renderDrops();
+      } else {
+        state.viewerNeedsFeedSync = true;
+      }
+      if (studioViewer?.isOpen()) {
+        studioViewer.refresh();
+      }
+    } finally {
+      markingSeenDrops.delete(drop.id);
+    }
   }
 
-  function openLightbox(dropId, pageIndex) {
+  function studioItemId(dropId, pageIndex) {
+    return `${dropId}::${pageIndex}`;
+  }
+
+  function formatViewerTitle(drop, page, pageIdx, totalPages) {
+    const dropTitle = String(drop.title || "").trim();
+    const pageTitle = String(page.title || "").trim();
+    const distinctPageTitle = pageTitle && pageTitle.toLowerCase() !== dropTitle.toLowerCase()
+      ? pageTitle
+      : "";
+    if (totalPages > 1) {
+      return distinctPageTitle
+        ? `${dropTitle} — Page ${pageIdx + 1}/${totalPages}: ${distinctPageTitle}`
+        : `${dropTitle} — Page ${pageIdx + 1} of ${totalPages}`;
+    }
+    return distinctPageTitle ? `${dropTitle} — ${distinctPageTitle}` : dropTitle;
+  }
+
+  function buildStudioViewerItems() {
+    const items = [];
+    for (const drop of state.drops || []) {
+      const pages = Array.isArray(drop.pages) ? drop.pages : [];
+      if (pages.length === 0) continue;
+      const total = pages.length;
+      const statusBits = [drop.seenAtUtc ? "seen" : "unread"];
+      if (drop.rating === "love") statusBits.push("loved");
+      else if (drop.rating === "meh") statusBits.push("mehed");
+
+      pages.forEach((page, pageIdx) => {
+        if (!page || !page.imageUrl) return;
+        const subtitle = [
+          drop.styleLabel,
+          total > 1 ? `Page ${pageIdx + 1} of ${total}` : drop.kind,
+          drop.mode,
+          formatRelTime(drop.createdAtUtc),
+        ].filter(Boolean).join(" · ");
+        const meta = [
+          { label: "Author", value: drop.authorModel || "" },
+          { label: "Generator", value: page.generator || (drop.imageModels?.length ? drop.imageModels.join(", ") : "") },
+          { label: "Status", value: statusBits.join(" · ") },
+          { label: "Artist note", value: drop.studioNote || "" },
+          { label: "Sparks", value: drop.sparks?.length ? drop.sparks.join(" · ") : "" },
+        ];
+        const actions = [
+          {
+            label: drop.rating === "love" ? "Loved" : "Love",
+            title: drop.rating === "love" ? "Remove love rating" : "Love this drop",
+            pressed: drop.rating === "love",
+            variant: drop.rating === "love" ? "loved" : "",
+            run: () => { setRating(drop, drop.rating === "love" ? "" : "love"); },
+          },
+          {
+            label: drop.rating === "meh" ? "Mehed" : "Meh",
+            title: drop.rating === "meh" ? "Remove meh rating" : "Mark this drop meh",
+            pressed: drop.rating === "meh",
+            variant: drop.rating === "meh" ? "mehed" : "",
+            run: () => { setRating(drop, drop.rating === "meh" ? "" : "meh"); },
+          },
+        ];
+        if (!drop.seenAtUtc) {
+          actions.push({
+            label: "Mark seen",
+            title: "Mark this drop as seen",
+            run: () => { markDropSeen(drop, { rerenderFeed: false }).catch((err) => showError(err.message)); },
+          });
+        }
+        actions.push(
+          {
+            label: "Open in composer",
+            title: "Load this drop's prompt in the composer",
+            run: () => { location.href = `./?studioDrop=${encodeURIComponent(drop.id)}`; },
+          },
+          {
+            label: "Open original",
+            title: "Open the exact full-resolution file in a new tab",
+            run: () => { window.open(apiUrl(page.imageUrl), "_blank", "noopener"); },
+          },
+          {
+            label: "Jump to card",
+            title: "Close the viewer and scroll to this drop in the feed",
+            run: () => {
+              studioViewer?.close();
+              scrollToDrop(drop.id);
+            },
+          },
+        );
+        items.push({
+          id: studioItemId(drop.id, pageIdx),
+          groupId: drop.id,
+          dropId: drop.id,
+          pageIndex: pageIdx,
+          url: page.imageUrl,
+          thumbUrl: studioThumbUrl(page.imageUrl),
+          width: Number(page.width) || 0,
+          height: Number(page.height) || 0,
+          title: formatViewerTitle(drop, page, pageIdx, total),
+          subtitle,
+          prompt: page.prompt || drop.sourcePrompt || "",
+          meta,
+          actions,
+        });
+      });
+    }
+    return items;
+  }
+
+  function handleViewerChange(item, isOpen) {
+    if (!isOpen) {
+      if (state.viewerNeedsFeedSync) {
+        state.viewerNeedsFeedSync = false;
+        renderDrops();
+      }
+      return;
+    }
+    if (!item) return;
+    if (state.pageIndexByDrop.get(item.dropId) !== item.pageIndex) {
+      state.pageIndexByDrop.set(item.dropId, item.pageIndex);
+      state.viewerNeedsFeedSync = true;
+    }
+    const drop = (state.drops || []).find((d) => d.id === item.dropId);
+    if (drop && !drop.seenAtUtc && drop.pages?.length && item.pageIndex === drop.pages.length - 1) {
+      markDropSeen(drop, { rerenderFeed: false }).catch((err) => showError(err.message));
+    }
+  }
+
+  function openStudioViewer(dropId, pageIndex) {
+    if (!studioViewer) return;
     const drop = state.drops.find((d) => d.id === dropId);
     if (!drop || !drop.pages?.length) return;
     const clamped = Math.max(0, Math.min(pageIndex, drop.pages.length - 1));
-    state.lightbox.open = true;
-    state.lightbox.dropId = dropId;
-    state.lightbox.pageIndex = clamped;
-    $("studio-lightbox").hidden = false;
-    renderLightboxFrame();
-    if (clamped === drop.pages.length - 1 && !drop.seenAtUtc) {
-      markDropSeen(drop).catch((err) => showError(err.message));
-    }
+    studioViewer.open(studioItemId(drop.id, clamped));
   }
 
-  function closeLightbox() {
-    state.lightbox.generation += 1;
-    state.lightbox.open = false;
-    state.lightbox.dropId = null;
-    const img = $("studio-lightbox-img");
-    img.onload = null;
-    img.onerror = null;
-    img.removeAttribute("src");
-    img.alt = "";
-    $("studio-lightbox-meta").textContent = "";
-    $("studio-lightbox-counter").textContent = "";
-    $("studio-lightbox").hidden = true;
-  }
-
-  function renderLightboxFrame() {
-    const lb = state.lightbox;
-    if (!lb.open) return;
-    const drop = state.drops.find((d) => d.id === lb.dropId);
-    if (!drop || !drop.pages?.length) { closeLightbox(); return; }
-    const total = drop.pages.length;
-    const idx = Math.max(0, Math.min(lb.pageIndex, total - 1));
-    lb.pageIndex = idx;
-    const page = drop.pages[idx];
-
-    // Atomic clear before loading new target (atomic-preloading-viewers rule)
-    const gen = ++lb.generation;
-    const img = $("studio-lightbox-img");
-    img.onload = null;
-    img.onerror = null;
-    img.removeAttribute("src");
-    img.alt = "";
-    $("studio-lightbox-meta").textContent = page.title ? `${drop.title} — ${page.title}` : drop.title;
-    $("studio-lightbox-counter").textContent = total > 1 ? `Page ${idx + 1} / ${total}` : drop.styleLabel;
-    $("studio-lightbox-prev").disabled = idx <= 0;
-    $("studio-lightbox-next").disabled = idx >= total - 1;
-
-    const loader = new Image();
-    loader.onload = () => {
-      if (lb.generation !== gen || !lb.open) return;
-      img.src = loader.src;
-      img.alt = page.title || drop.title;
-    };
-    loader.onerror = () => {
-      if (lb.generation !== gen || !lb.open) return;
-      img.alt = "Failed to load image.";
-      showError(`Could not load image for ${drop.title}.`);
-    };
-    loader.src = page.imageUrl;
-
-    // Preload adjacent pages quietly
-    for (const adj of [idx + 1, idx - 1]) {
-      if (adj >= 0 && adj < total) {
-        const pre = new Image();
-        pre.src = drop.pages[adj].imageUrl;
-      }
-    }
-  }
-
-  function stepLightbox(delta) {
-    const drop = state.drops.find((d) => d.id === state.lightbox.dropId);
-    if (!drop) return;
-    const nextIdx = state.lightbox.pageIndex + delta;
-    if (nextIdx < 0 || nextIdx >= drop.pages.length) return;
-    state.lightbox.pageIndex = nextIdx;
-    renderLightboxFrame();
-    if (nextIdx === drop.pages.length - 1 && !drop.seenAtUtc) {
-      markDropSeen(drop).catch((err) => showError(err.message));
-    }
+  function attachViewerHoverPrefetch(imgEl, imageUrl) {
+    if (!studioViewer || !imageUrl) return;
+    let timer = null;
+    imgEl.addEventListener("pointerenter", () => {
+      timer = setTimeout(() => { studioViewer?.prefetch(imageUrl); }, 150);
+    });
+    imgEl.addEventListener("pointerleave", () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+    });
   }
 
   function bindSwipe(element, onLeft, onRight) {
@@ -330,10 +416,11 @@
     } else if (!isMultiPage) {
       const p = pages[0];
       const img = el("img", "studio-media-img");
-      img.src = p.imageUrl;
+      img.src = apiUrl(p.imageUrl);
       img.alt = drop.title;
       img.loading = "lazy";
-      img.addEventListener("click", () => openLightbox(drop.id, 0));
+      img.addEventListener("click", () => openStudioViewer(drop.id, 0));
+      attachViewerHoverPrefetch(img, p.imageUrl);
       card.append(img);
     } else {
       const currentIdx = Math.max(0, Math.min(state.pageIndexByDrop.get(drop.id) || 0, pagesCount - 1));
@@ -391,10 +478,11 @@
           const frame = el("div", "studio-page-frame");
           frame.append(el("div", "studio-page-caption", `Page ${idx + 1}${p.title ? ` · ${p.title}` : ""}`));
           const img = el("img", "studio-media-img");
-          img.src = p.imageUrl;
+          img.src = apiUrl(p.imageUrl);
           img.alt = p.title || `${drop.title} page ${idx + 1}`;
           img.loading = "lazy";
-          img.addEventListener("click", () => openLightbox(drop.id, idx));
+          img.addEventListener("click", () => openStudioViewer(drop.id, idx));
+          attachViewerHoverPrefetch(img, p.imageUrl);
           frame.append(img);
           allWrap.append(frame);
         });
@@ -402,9 +490,10 @@
       } else {
         const stage = el("div", "studio-comic-stage");
         const img = el("img", "studio-media-img");
-        img.src = currentPage.imageUrl;
+        img.src = apiUrl(currentPage.imageUrl);
         img.alt = currentPage.title || `${drop.title} page ${currentIdx + 1}`;
-        img.addEventListener("click", () => openLightbox(drop.id, currentIdx));
+        img.addEventListener("click", () => openStudioViewer(drop.id, currentIdx));
+        attachViewerHoverPrefetch(img, currentPage.imageUrl);
         const stepPage = (delta) => {
           const next = currentIdx + delta;
           if (next < 0 || next >= pagesCount) return;
@@ -434,7 +523,7 @@
 
         if (currentIdx + 1 < pagesCount) {
           const pre = new Image();
-          pre.src = drop.pages[currentIdx + 1].imageUrl;
+          pre.src = apiUrl(drop.pages[currentIdx + 1].imageUrl);
         }
       }
     }
@@ -807,7 +896,12 @@
       }
       if (typeof res.unreadCount === "number") state.unreadCount = res.unreadCount;
       updateFilterLabels();
-      renderDrops();
+      if (studioViewer?.isOpen()) {
+        state.viewerNeedsFeedSync = true;
+        studioViewer.refresh();
+      } else {
+        renderDrops();
+      }
     } catch (err) {
       showError(err.message);
     }
@@ -880,6 +974,11 @@
   }
 
   function init() {
+    studioViewer = window.MultiImageViewer.create({
+      items: buildStudioViewerItems,
+      resolveUrl: apiUrl,
+      onChange: handleViewerChange,
+    });
     for (const btn of document.querySelectorAll(".studio-filter-bar [data-filter]")) {
       btn.addEventListener("click", () => {
         state.filter = btn.dataset.filter;
@@ -893,19 +992,6 @@
     $("studio-ideas-toggle").addEventListener("click", () => {
       state.showAllIdeas = !state.showAllIdeas;
       renderIdeas();
-    });
-    $("studio-lightbox-close").addEventListener("click", closeLightbox);
-    $("studio-lightbox-prev").addEventListener("click", () => stepLightbox(-1));
-    $("studio-lightbox-next").addEventListener("click", () => stepLightbox(1));
-    $("studio-lightbox").addEventListener("click", (e) => {
-      if (e.target === $("studio-lightbox") || e.target === $("studio-lightbox-stage")) closeLightbox();
-    });
-    bindSwipe($("studio-lightbox-stage"), () => stepLightbox(1), () => stepLightbox(-1));
-    document.addEventListener("keydown", (e) => {
-      if (!state.lightbox.open) return;
-      if (e.key === "Escape") closeLightbox();
-      else if (e.key === "ArrowLeft") stepLightbox(-1);
-      else if (e.key === "ArrowRight") stepLightbox(1);
     });
     loadDrops();
   }

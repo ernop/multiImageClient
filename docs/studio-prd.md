@@ -27,10 +27,18 @@ Provide an owner-only (`ernie`) mobile-friendly subpage (`studio.html`) inside M
 - `GET /api/admin/studio/ideas` / `POST /api/admin/studio/ideas` — lists or queues a new owner idea/feedback entry (`status = 'queued' | 'consumed'`).
 - `GET /api/admin/studio/feedback?unconsumed=1&limit=25` / `POST /api/admin/studio/feedback/ack` — Overseer polling and atomic acknowledgment after publishing a drop.
 
+## Image Viewer and Mobile Layout — 2026-12-14
+
+- Studio uses the shared `MultiImageViewer` (`viewer.js`, `viewer.css`) instead of a separate lightbox, matching the main composer viewer's fullscreen and navigation behavior.
+- Walking order spans every rendered page of every visible drop in feed order (`groupId = drop.id`), supporting swipe stepping, keyboard arrows, `Ctrl+Left/Right` and `Ctrl+Wheel` drop jumps, `PageUp`/`PageDown`, `Ctrl+PageUp`/`Ctrl+PageDown` halfway jumps, `Home`/`End`, wheel stepping, mouse side buttons, `f` fullscreen, `?` shortcut help, phone Back-button exit, and atomic preview-first preloading.
+- On portrait and landscape phones (`PhoneLayoutQuery`), tapping any Studio image opens directly into edge-to-edge `#000` `.mobile-fullscreen` with safe-area padding, subtle top-right frosted `details` and `×` controls that hide on stage tap, sticky `fullscreen`/`close ×` controls in details mode, deduplicated drop/page titles, live Love/Meh/Mark seen actions, and inline retry/details recovery on load failure.
+- On phones, Studio's `<header>` uses a single 46 px horizontally scrolling row matching the composer header.
+
 ## Files
 
 - `ImageGenerationClasses/Settings.cs` (`UiStudioDbPath`, `UiStudioSyncToken`)
 - `MultiImageClient/Implementation/UiStudioStore.cs`
 - `MultiImageClient/Workflows/UiWorkflow.Studio.cs`, `UiWorkflow.cs`
-- `MultiImageClient/Ui/wwwroot/studio.html`, `studio.js`, `index.html`, `app.js`, `environment-storage.js`
+- `MultiImageClient/Ui/wwwroot/studio.html`, `studio.js`, `viewer.js`, `viewer.css`, `index.html`, `app.js`, `environment-storage.js`
 - `MultiImageClient.Tests/UiStudioTests.cs`
+- `tools/test-studio-viewer-browser.cjs`

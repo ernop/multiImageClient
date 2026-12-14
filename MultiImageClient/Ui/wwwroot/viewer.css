@@ -1,9 +1,9 @@
-/* Shared image viewer (viewer.js). Dark stage, white text; no gray text. */
+/* Shared image viewer (viewer.js). Dark stage, crisp ink; no gray text. */
 .miv-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1000;
-  background: rgba(0, 0, 0, 0.72);
+  z-index: 2000;
+  background: rgba(20, 22, 31, 0.72);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -15,24 +15,27 @@ body.miv-open { overflow: hidden; }
 .miv-window {
   position: relative;
   display: grid;
-  grid-template-rows: 1fr var(--miv-status-height, 160px);
-  grid-template-columns: 1fr;
+  grid-template-rows: minmax(0, 1fr) var(--miv-status-height, 160px);
+  grid-template-columns: minmax(0, 1fr);
   background: var(--card, #fff);
   color: var(--ink, #000);
+  border: 2px solid var(--accent, #2457d6);
   border-radius: 6px;
   overflow: hidden;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 12px 42px rgba(20, 22, 31, 0.48);
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  outline: none;
 }
 .miv-window.side-status {
-  grid-template-rows: 1fr;
-  grid-template-columns: 1fr 280px;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) var(--miv-side-width, 280px);
 }
 
 .miv-stage {
   position: relative;
-  background: #111;
+  background: #000;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -43,6 +46,7 @@ body.miv-open { overflow: hidden; }
 .miv-img {
   width: 100%;
   height: 100%;
+  min-height: 0;
   object-fit: contain;
   display: block;
 }
@@ -65,38 +69,75 @@ body.miv-open { overflow: hidden; }
   position: absolute;
   left: 10px;
   top: 10px;
-  padding: 3px 8px;
+  z-index: 4;
+  padding: 4px 9px;
   border-radius: 4px;
-  background: #b45309;
+  background: var(--accent-hover, #183ea0);
+  border: 1px solid #fff;
   color: #fff;
-  font: 600 12px/1.3 system-ui, sans-serif;
+  font: 700 12px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
   letter-spacing: 0.02em;
+  pointer-events: none;
 }
 .miv-badge[hidden] { display: none; }
 
+/* Mobile fullscreen corner controls and details-bar header stay hidden on desktop. */
+.miv-mobile-controls,
+.miv-mobile-status-bar {
+  display: none;
+}
+
 .miv-failed {
   position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: 40px;
-  padding: 6px 10px;
-  border-radius: 4px;
-  background: #b91c1c;
+  left: 16px;
+  right: 16px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 20px);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: rgba(138, 28, 28, 0.94);
+  border: 1px solid #fff;
   color: #fff;
-  font: 600 13px/1.3 system-ui, sans-serif;
+  font: 600 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  text-align: center;
 }
 .miv-failed[hidden] { display: none; }
+.miv-failed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.miv-failed-actions button {
+  min-height: 34px;
+  padding: 5px 12px;
+  color: #000;
+  background: #fff;
+  border: 1px solid #fff;
+  border-radius: 999px;
+  font: 700 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+.miv-failed-actions button[hidden] { display: none; }
 
 .miv-place {
   position: absolute;
   right: 10px;
   top: 10px;
+  z-index: 4;
   padding: 3px 9px;
   border-radius: 4px;
-  background: rgba(0, 0, 0, 0.7);
+  background: rgba(0, 0, 0, 0.72);
   color: #fff;
-  font: 700 16px/1.2 ui-monospace, monospace;
+  font: 700 14px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace;
   font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 .miv-place:empty { display: none; }
 
@@ -104,9 +145,11 @@ body.miv-open { overflow: hidden; }
   position: absolute;
   right: 10px;
   bottom: 10px;
+  z-index: 4;
   display: flex;
   gap: 3px;
   align-items: center;
+  pointer-events: none;
 }
 .miv-tick {
   width: 10px;
@@ -116,7 +159,7 @@ body.miv-open { overflow: hidden; }
   box-sizing: border-box;
   position: relative;
   color: #fff;
-  font: 700 11px/1 ui-monospace, monospace;
+  font: 700 11px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 .miv-tick.void { visibility: hidden; }
 .miv-tick.queued::after {
@@ -144,59 +187,123 @@ body.miv-open { overflow: hidden; }
 
 .miv-status {
   padding: 10px 14px 12px;
-  overflow: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
   min-height: 0;
-  font: 14px/1.4 system-ui, sans-serif;
+  border-top: 1px solid var(--line, #c8d0e0);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.miv-window.side-status .miv-status {
+  border-top: none;
+  border-left: 1px solid var(--line, #c8d0e0);
 }
 .miv-status-top {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
 }
-.miv-title { font-size: 18px; font-weight: 700; }
-.miv-subtitle { font-size: 15px; font-weight: 600; }
-.miv-dims { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.miv-status-top-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.miv-title {
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.miv-subtitle {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent-dark, #183ea0);
+  overflow-wrap: anywhere;
+}
+.miv-subtitle[hidden] { display: none; }
+.miv-dims {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
 .miv-prompt {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
-  font: 13px/1.45 system-ui, sans-serif;
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   max-height: 7.5em;
   overflow: auto;
-  border-left: 3px solid #0ea5e9;
+  border-left: 3px solid var(--accent, #2457d6);
   padding-left: 8px;
 }
-.miv-window.side-status .miv-prompt { max-height: none; }
+.miv-window.side-status .miv-prompt { max-height: none; overflow: visible; }
 .miv-prompt[hidden] { display: none; }
 .miv-meta {
   margin: 0;
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 2px 10px;
-  font-size: 13px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 10px;
+  font-size: 12px;
 }
-.miv-meta dt { font-weight: 600; }
-.miv-meta dd { margin: 0; font-variant-numeric: tabular-nums; }
+.miv-meta[hidden] { display: none; }
+.miv-meta dt { font-weight: 700; }
+.miv-meta dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
 .miv-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .miv-actions:empty { display: none; }
-.miv-actions button, .miv-copy {
-  font: 600 12px/1.2 system-ui, sans-serif;
-  padding: 4px 8px;
-  border: 1px solid var(--ink, #000);
-  border-radius: 4px;
+.miv-actions button, .miv-copy, .miv-help-toggle {
+  font: 700 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  padding: 5px 9px;
+  border: 1px solid var(--accent, #2457d6);
+  border-radius: 999px;
   background: var(--card, #fff);
-  color: var(--ink, #000);
+  color: var(--accent-dark, #183ea0);
   cursor: pointer;
+  white-space: nowrap;
 }
-.miv-actions button:hover, .miv-copy:hover { background: var(--surface-hover, #e0f2fe); }
+.miv-help-toggle {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.miv-actions button:hover, .miv-copy:hover, .miv-help-toggle:hover,
+.miv-actions button:focus-visible, .miv-copy:focus-visible, .miv-help-toggle:focus-visible {
+  background: var(--accent, #2457d6);
+  color: #fff;
+  outline: none;
+}
+.miv-actions button.miv-action-loved {
+  background: var(--ok-fill, #15803d);
+  border-color: var(--ok-fill, #15803d);
+  color: #fff;
+}
+.miv-actions button.miv-action-mehed {
+  background: var(--warn-bg-checked, #fef3c7);
+  border-color: var(--warn-border-strong, #b45309);
+  color: var(--warn-ink, #78350f);
+}
+.miv-actions button.miv-action-primary {
+  background: var(--accent, #2457d6);
+  border-color: var(--accent, #2457d6);
+  color: #fff;
+}
 .miv-copy[hidden] { display: none; }
 .miv-help-line { font-size: 12px; margin-top: auto; }
 .miv-help-line kbd {
-  font: 600 11px/1 ui-monospace, monospace;
+  font: 700 11px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
   border: 1px solid var(--ink, #000);
   border-radius: 3px;
   padding: 1px 4px;
@@ -207,17 +314,216 @@ body.miv-open { overflow: hidden; }
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  background: var(--card, #fff);
-  color: var(--ink, #000);
-  border: 2px solid var(--ink, #000);
+  z-index: 8;
+  background: var(--accent-hover, #183ea0);
+  color: #fff;
+  border: 1px solid #fff;
   border-radius: 6px;
-  padding: 14px 18px;
-  max-width: 520px;
-  font: 14px/1.4 system-ui, sans-serif;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+  padding: 14px 16px;
+  max-width: min(560px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  font: 600 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
 }
 .miv-help[hidden] { display: none; }
-.miv-help-title { font-size: 18px; font-weight: 700; margin-bottom: 8px; }
-.miv-help dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; }
-.miv-help dt { font-weight: 700; font-family: ui-monospace, monospace; }
-.miv-help dd { margin: 0; }
+.miv-help-title { font-size: 15px; font-weight: 800; margin-bottom: 8px; color: #fff; }
+.miv-help dl { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; }
+.miv-help dt { font-weight: 700; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: #fff; }
+.miv-help dd { margin: 0; color: #fff; }
+
+@media (prefers-reduced-motion: reduce) {
+  .miv-mobile-controls { transition: none; }
+}
+
+/* ---------- phones (portrait & landscape) ---------- */
+/* Must match PhoneLayoutQuery in viewer.js and style.css. */
+@media (max-width: 700px), (pointer: coarse) and (max-height: 560px), (hover: none) and (any-pointer: coarse) and (max-height: 560px) {
+  .miv-window {
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+  .miv-hud,
+  .miv-help-line {
+    display: none;
+  }
+  .miv-status {
+    padding: 8px 12px 10px;
+  }
+  .miv-window:not(.side-status) .miv-prompt {
+    max-height: none;
+    overflow: visible;
+  }
+  .miv-mobile-status-bar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 0 6px;
+    margin-bottom: 2px;
+    background: var(--card, #fff);
+    border-bottom: 1px solid var(--line-subtle, #dde3ef);
+  }
+  .miv-enter-fullscreen,
+  .miv-details-close {
+    min-height: 34px;
+    padding: 5px 12px;
+    border-radius: 16px;
+    font: 700 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .miv-enter-fullscreen {
+    color: var(--accent-dark, #183ea0);
+    background: var(--surface-subtle, #eef3ff);
+    border: 1px solid var(--accent, #2457d6);
+  }
+  .miv-enter-fullscreen:hover,
+  .miv-enter-fullscreen:focus-visible {
+    color: #fff;
+    background: var(--accent, #2457d6);
+    outline: none;
+  }
+  .miv-details-close {
+    color: var(--ink, #000);
+    background: var(--paper, #f5f7fc);
+    border: 1px solid var(--line, #c8d0e0);
+  }
+  .miv-details-close:hover,
+  .miv-details-close:focus-visible {
+    color: #fff;
+    background: var(--accent, #2457d6);
+    border-color: var(--accent, #2457d6);
+    outline: none;
+  }
+  .miv-actions button,
+  .miv-copy {
+    min-height: 34px;
+    padding: 5px 11px;
+    font-size: 13px;
+  }
+  .miv-help-toggle {
+    width: 34px;
+    height: 34px;
+    font-size: 14px;
+  }
+
+  /* Uncluttered mobile fullscreen mode: edge-to-edge black stage, hidden
+     status panel and place pill, subtle top-right frosted details/exit controls. */
+  .miv-overlay.mobile-fullscreen {
+    background: #000;
+  }
+  .miv-overlay.mobile-fullscreen .miv-window {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    min-width: 0;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    background: #000;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .miv-overlay.mobile-fullscreen .miv-stage {
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    background: #000;
+  }
+  .miv-overlay.mobile-fullscreen .miv-status,
+  .miv-overlay.mobile-fullscreen .miv-hud,
+  .miv-overlay.mobile-fullscreen .miv-place {
+    display: none;
+  }
+  .miv-overlay.mobile-fullscreen .miv-badge {
+    top: calc(env(safe-area-inset-top, 0px) + 10px);
+    left: calc(env(safe-area-inset-left, 0px) + 10px);
+    right: auto;
+  }
+  .miv-overlay.mobile-fullscreen .miv-mobile-controls {
+    position: absolute;
+    top: calc(env(safe-area-inset-top, 0px) + 10px);
+    right: calc(env(safe-area-inset-right, 0px) + 10px);
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.14s ease, visibility 0s linear 0s;
+  }
+  .miv-overlay.mobile-fullscreen.mobile-chrome-hidden .miv-mobile-controls {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.14s ease, visibility 0s linear 0.14s;
+  }
+  .miv-mobile-details,
+  .miv-mobile-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 36px;
+    color: #fff;
+    background: rgba(10, 12, 18, 0.36);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    border-radius: 999px;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    font: 600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .miv-mobile-details {
+    padding: 0 12px;
+  }
+  .miv-mobile-close {
+    width: 36px;
+    padding: 0;
+  }
+  .miv-mobile-details:active,
+  .miv-mobile-close:active,
+  .miv-mobile-details:focus-visible,
+  .miv-mobile-close:focus-visible {
+    background: rgba(10, 12, 18, 0.72);
+    border-color: #fff;
+    outline: none;
+  }
+}
+
+/* Compact landscape phone details column: keep controls tappable without pushing text out of view. */
+@media (pointer: coarse) and (max-height: 560px) and (orientation: landscape),
+       (hover: none) and (any-pointer: coarse) and (max-height: 560px) and (orientation: landscape) {
+  .miv-status {
+    padding: 6px 10px 8px;
+    gap: 4px;
+  }
+  .miv-title { font-size: 14px; }
+  .miv-actions button,
+  .miv-copy {
+    min-height: 32px;
+    padding: 4px 9px;
+    font-size: 12px;
+  }
+  .miv-help-toggle {
+    width: 32px;
+    height: 32px;
+    font-size: 13px;
+  }
+  .miv-failed {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+    padding: 8px 12px;
+  }
+}

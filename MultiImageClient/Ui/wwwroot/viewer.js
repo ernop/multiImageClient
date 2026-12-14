@@ -1,13 +1,15 @@
 "use strict";
 // Shared full-resolution image viewer. A page hands it a source (a function
 // returning the current ordered item list) and opens it on an item id; the
-// viewer owns its overlay DOM, keyboard/wheel/mouse navigation, preview-first
-// atomic painting, bounded preloading, and window fitting. It knows nothing
-// about jobs, loops, or any page's layout.
+// viewer owns its overlay DOM, keyboard/wheel/mouse/touch navigation,
+// uncluttered mobile fullscreen mode, Back-button exit, preview-first atomic
+// painting, bounded preloading, and adaptive window fitting. It knows nothing
+// about jobs, loops, drops, or any page's layout.
 //
 //   const viewer = MultiImageViewer.create({
-//     items: () => [{ id, url, thumbUrl, width, height, title, subtitle,
-//                     prompt, meta: [{ label, value }], actions: [{ label, title, run }] }],
+//     items: () => [{ id, groupId, url, thumbUrl, width, height, title,
+//                     subtitle, prompt, meta: [{ label, value }],
+//                     actions: [{ label, title, pressed, variant, run }] }],
 //     resolveUrl: (u) => u,          // page-relative URL resolver
 //     onChange: (item, open) => {},  // optional
 //   });
@@ -25,8 +27,26 @@
   const FetchSlots = 6;
   const KeepDecoded = 24;
   const WheelThreshold = 60;
-  const Margin = 16;
+  const WheelResetMs = 280;
+  const SwipeMinDistance = 48;
+  const SwipeMaxMs = 700;
+  const DesktopMargin = 16;
   const SideStatusWidth = 280;
+  // Must match the phone media query in viewer.css and style.css.
+  const PhoneLayoutQuery = window.matchMedia(
+    "(max-width: 700px), (pointer: coarse) and (max-height: 560px), (hover: none) and (any-pointer: coarse) and (max-height: 560px)"
+  );
+
+  function viewportSize() {
+    const vv = window.visualViewport;
+    if (vv && vv.scale <= 1.01 && vv.width > 0 && vv.height > 0) {
+      return { width: Math.round(vv.width), height: Math.round(vv.height) };
+    }
+    return {
+      width: document.documentElement.clientWidth || window.innerWidth,
+      height: document.documentElement.clientHeight || window.innerHeight,
+    };
+  }
 
   function create(options) {
     if (!options || typeof options.items !== "function") {
@@ -42,29 +62,59 @@
     overlay.hidden = true;
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-label", "Image viewer");
     overlay.innerHTML = `
-      <div class="miv-window">
+      <div class="miv-window" tabindex="-1">
         <div class="miv-stage">
           <img class="miv-img" alt="">
-          <div class="miv-pulse" hidden></div>
-          <div class="miv-badge" hidden>preview / not full resolution</div>
-          <div class="miv-failed" hidden></div>
+          <div class="miv-pulse" hidden aria-hidden="true"></div>
+          <div class="miv-badge" hidden aria-hidden="true">preview / not full resolution</div>
+          <div class="miv-mobile-controls" aria-label="Fullscreen viewer controls">
+            <button type="button" class="miv-mobile-details"
+              title="Show image details and actions"
+              aria-label="Show image details and actions">details</button>
+            <button type="button" class="miv-mobile-close"
+              title="Close image viewer"
+              aria-label="Close image viewer">
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+          <div class="miv-failed" hidden role="alert">
+            <span class="miv-failed-text"></span>
+            <div class="miv-failed-actions">
+              <button type="button" class="miv-failed-retry" hidden>retry</button>
+              <button type="button" class="miv-failed-details" hidden>details</button>
+            </div>
+          </div>
           <div class="miv-place" aria-live="polite"></div>
           <div class="miv-hud" aria-hidden="true"></div>
+          <div class="miv-help" hidden></div>
         </div>
         <div class="miv-status">
+          <div class="miv-mobile-status-bar">
+            <button type="button" class="miv-enter-fullscreen"
+              title="Return to uncluttered fullscreen view"
+              aria-label="Return to uncluttered fullscreen view">fullscreen</button>
+            <button type="button" class="miv-details-close"
+              title="Close image viewer"
+              aria-label="Close image viewer">close &times;</button>
+          </div>
           <div class="miv-status-top">
             <div class="miv-title"></div>
-            <button type="button" class="miv-copy" title="copy this prompt">copy prompt</button>
+            <div class="miv-status-top-controls">
+              <button type="button" class="miv-copy" title="copy this prompt">copy prompt</button>
+              <button type="button" class="miv-help-toggle" title="Viewer navigation and controls (?)">?</button>
+            </div>
           </div>
           <div class="miv-subtitle"></div>
           <div class="miv-actions"></div>
           <div class="miv-dims"></div>
           <pre class="miv-prompt"></pre>
           <dl class="miv-meta"></dl>
-          <div class="miv-help-line"><kbd>←</kbd> <kbd>→</kbd> step · <kbd>Home</kbd> <kbd>End</kbd> · wheel · <kbd>f</kbd> fullscreen · <kbd>Esc</kbd> close · <kbd>?</kbd> help</div>
+          <div class="miv-help-line"><kbd>←</kbd> <kbd>→</kbd> step · <kbd>Ctrl+←/→</kbd> jump group · <kbd>Home</kbd> <kbd>End</kbd> · wheel · <kbd>f</kbd> fullscreen · <kbd>Esc</kbd> close · <kbd>?</kbd> help</div>
         </div>
-        <div class="miv-help" hidden></div>
       </div>`;
     document.body.appendChild(overlay);
     const win = overlay.querySelector(".miv-window");
@@ -72,9 +122,18 @@
     const img = overlay.querySelector(".miv-img");
     const pulse = overlay.querySelector(".miv-pulse");
     const badge = overlay.querySelector(".miv-badge");
+    const mobileControls = overlay.querySelector(".miv-mobile-controls");
+    const mobileDetailsBtn = overlay.querySelector(".miv-mobile-details");
+    const mobileCloseBtn = overlay.querySelector(".miv-mobile-close");
     const failed = overlay.querySelector(".miv-failed");
+    const failedText = overlay.querySelector(".miv-failed-text");
+    const failedRetryBtn = overlay.querySelector(".miv-failed-retry");
+    const failedDetailsBtn = overlay.querySelector(".miv-failed-details");
     const place = overlay.querySelector(".miv-place");
     const hud = overlay.querySelector(".miv-hud");
+    const statusEl = overlay.querySelector(".miv-status");
+    const enterFullscreenBtn = overlay.querySelector(".miv-enter-fullscreen");
+    const detailsCloseBtn = overlay.querySelector(".miv-details-close");
     const titleEl = overlay.querySelector(".miv-title");
     const subtitleEl = overlay.querySelector(".miv-subtitle");
     const actionsEl = overlay.querySelector(".miv-actions");
@@ -83,15 +142,68 @@
     const metaEl = overlay.querySelector(".miv-meta");
     const helpEl = overlay.querySelector(".miv-help");
     const copyBtn = overlay.querySelector(".miv-copy");
+    const helpToggleBtn = overlay.querySelector(".miv-help-toggle");
 
     // ---- state ----
     let open = false;
     let currentId = null;
+    let paintedId = null;
     let selection = 0;          // bumped on every selection; async completions check it
     let items = [];
     let wheelAccumulator = 0;
+    let wheelGroupJump = false;
+    let wheelResetTimer = null;
     let restoreFocus = null;
     let currentAspect = 1;
+    let mobileFullscreen = false;
+    let mobileChromeHidden = false;
+    let suppressStageClickUntil = 0;
+    let swipeState = null;
+
+    // Phone/browser Back-button exit: push one same-URL history entry while open.
+    // Release is deferred by a microtask so synchronous close()+open() reuses the entry.
+    let historyEntry = false;
+    let savedScrollRestoration = null;
+    const historyTag = `miv-${Math.random().toString(36).slice(2, 10)}`;
+
+    function addHistoryEntry() {
+      if (historyEntry) return;
+      try {
+        if (savedScrollRestoration === null && "scrollRestoration" in history) {
+          savedScrollRestoration = history.scrollRestoration;
+          history.scrollRestoration = "manual";
+        }
+        history.pushState({ mivViewer: historyTag }, "");
+        historyEntry = true;
+      } catch {
+        historyEntry = false;
+      }
+    }
+
+    function releaseHistoryEntry() {
+      if (!historyEntry) return;
+      queueMicrotask(() => {
+        if (open || !historyEntry) return;
+        historyEntry = false;
+        if (history.state?.mivViewer === historyTag) {
+          history.back();
+        } else if (savedScrollRestoration !== null) {
+          history.scrollRestoration = savedScrollRestoration;
+          savedScrollRestoration = null;
+        }
+      });
+    }
+
+    window.addEventListener("popstate", () => {
+      if (savedScrollRestoration !== null && history.state?.mivViewer !== historyTag) {
+        history.scrollRestoration = savedScrollRestoration;
+        savedScrollRestoration = null;
+      }
+      if (!historyEntry) return;
+      if (history.state?.mivViewer === historyTag) return;
+      historyEntry = false;
+      if (open) close();
+    });
 
     // ---- preload cache: url -> entry ----
     // entry: { status: queued|fetching|decoding|decoded|failed, blobUrl, width, height,
@@ -99,7 +211,7 @@
     const cache = new Map();
     const previews = new Map();
     let activeFetches = 0;
-    const waiters = [];   // [{ priority, entry, resolve }]
+    const waiters = [];   // [{ priority, entry, resolve, reject }]
 
     function takeSlot(priority, entry) {
       if (activeFetches < FetchSlots) {
@@ -141,13 +253,17 @@
     function load(url, priority) {
       const existing = cache.get(url);
       if (existing) {
-        existing.priority = priority;
-        const waiter = waiters.find((candidate) => candidate.entry === existing);
-        if (waiter) {
-          waiter.priority = priority;
-          waiters.sort((a, b) => a.priority - b.priority);
+        if (existing.status === "failed") {
+          discard(url);
+        } else {
+          existing.priority = priority;
+          const waiter = waiters.find((candidate) => candidate.entry === existing);
+          if (waiter) {
+            waiter.priority = priority;
+            waiters.sort((a, b) => a.priority - b.priority);
+          }
+          return existing.promise;
         }
-        return existing.promise;
       }
       const entry = { status: "queued", blobUrl: null, width: 0, height: 0, controller: null, promise: null, priority, lastUsed: Date.now() };
       cache.set(url, entry);
@@ -158,7 +274,7 @@
         entry.controller = new AbortController();
         scheduleHud();
         try {
-          const resp = await fetch(resolveUrl(url), { signal: entry.controller.signal });
+          const resp = await fetch(resolveUrl(url), { signal: entry.controller.signal, cache: "force-cache" });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const blob = await resp.blob();
           releaseSlot();
@@ -178,7 +294,7 @@
           trimDecoded();
           return entry;
         } catch (error) {
-          if (entry.blobUrl) URL.revokeObjectURL(entry.blobUrl);
+          if (entry.blobUrl) { URL.revokeObjectURL(entry.blobUrl); entry.blobUrl = null; }
           if (entry.controller) { releaseSlot(); entry.controller = null; }
           entry.status = "failed";
           entry.error = error;
@@ -197,6 +313,70 @@
       }
       for (const preview of previews.values()) preview.removeAttribute("src");
       previews.clear();
+    }
+
+    // ---- mobile fullscreen & error state ----
+    function clearWindowGeometry() {
+      win.style.width = "";
+      win.style.height = "";
+      win.style.removeProperty("--miv-status-height");
+      win.style.removeProperty("--miv-side-width");
+    }
+
+    function setMobileChromeHidden(hidden) {
+      const next = Boolean(hidden) && mobileFullscreen;
+      mobileChromeHidden = next;
+      if (next && mobileControls &&
+          document.activeElement instanceof Node &&
+          mobileControls.contains(document.activeElement)) {
+        win.focus({ preventScroll: true });
+      }
+      overlay.classList.toggle("mobile-chrome-hidden", next);
+      if (mobileControls) {
+        mobileControls.inert = next;
+        mobileControls.setAttribute("aria-hidden", next ? "true" : "false");
+      }
+    }
+
+    function setStageError(message, { retryable = false } = {}) {
+      const text = message ? String(message) : "";
+      if (!text) {
+        failed.hidden = true;
+        failedText.textContent = "";
+        failedRetryBtn.hidden = true;
+        failedDetailsBtn.hidden = true;
+        return;
+      }
+      failedText.textContent = text;
+      failedRetryBtn.hidden = !retryable;
+      failedDetailsBtn.hidden = !mobileFullscreen;
+      failed.hidden = false;
+      if (mobileFullscreen) setMobileChromeHidden(false);
+    }
+
+    function setMobileFullscreen(enabled, { focus = false } = {}) {
+      const next = Boolean(enabled) && PhoneLayoutQuery.matches;
+      mobileFullscreen = next;
+      suppressStageClickUntil = 0;
+      overlay.classList.toggle("mobile-fullscreen", next);
+      if (!failed.hidden) {
+        failedDetailsBtn.hidden = !next;
+      }
+      if (next) {
+        helpEl.hidden = true;
+        win.classList.remove("side-status");
+        clearWindowGeometry();
+        setMobileChromeHidden(false);
+        hud.textContent = "";
+        if (open && focus) win.focus({ preventScroll: true });
+        return;
+      }
+      setMobileChromeHidden(false);
+      if (open) {
+        fitWindow();
+        scheduleHud();
+        if (focus) win.focus({ preventScroll: true });
+      }
     }
 
     // ---- items ----
@@ -246,25 +426,34 @@
 
     // ---- painting ----
     function clearPresentation() {
+      paintedId = null;
       img.removeAttribute("src");
       img.alt = "";
       pulse.hidden = true;
       badge.hidden = true;
-      failed.hidden = true;
-      failed.textContent = "";
+      setStageError("");
       titleEl.textContent = "";
       subtitleEl.textContent = "";
       actionsEl.textContent = "";
       dimsEl.textContent = "";
       promptEl.textContent = "";
+      promptEl.hidden = true;
+      copyBtn.hidden = true;
       metaEl.textContent = "";
       place.textContent = "";
       hud.textContent = "";
     }
 
     function paintChrome(item) {
+      if (paintedId !== item.id) {
+        paintedId = item.id;
+        statusEl.scrollTop = 0;
+        promptEl.scrollTop = 0;
+        metaEl.scrollTop = 0;
+      }
       titleEl.textContent = item.title || "";
       subtitleEl.textContent = item.subtitle || "";
+      subtitleEl.hidden = !item.subtitle;
       promptEl.textContent = item.prompt || "";
       promptEl.hidden = !item.prompt;
       copyBtn.hidden = !item.prompt;
@@ -277,12 +466,15 @@
         dd.textContent = String(m.value);
         metaEl.append(dt, dd);
       }
+      metaEl.hidden = metaEl.childNodes.length === 0;
       actionsEl.textContent = "";
       for (const a of item.actions || []) {
         const b = document.createElement("button");
         b.type = "button";
         b.textContent = a.label;
         if (a.title) b.title = a.title;
+        if (a.variant) b.classList.add(`miv-action-${a.variant}`);
+        if (typeof a.pressed === "boolean") b.setAttribute("aria-pressed", String(a.pressed));
         b.addEventListener("click", () => a.run(item));
         actionsEl.appendChild(b);
       }
@@ -296,7 +488,7 @@
 
     function paintPreview(item) {
       img.removeAttribute("src");
-      failed.hidden = true;
+      setStageError("");
       if (item.thumbUrl) {
         img.src = resolveUrl(item.thumbUrl);
         pulse.hidden = true;
@@ -327,19 +519,21 @@
       onChange(item, true);
       try {
         const entry = await preloadNeighbors(index);
-        if (token !== selection) return true;
+        if (token !== selection || !open) return true;
         img.src = entry.blobUrl;
         pulse.hidden = true;
         badge.hidden = true;
+        setStageError("");
         dimsEl.textContent = `${entry.width}×${entry.height}`;
         currentAspect = entry.width / entry.height;
         entry.lastUsed = Date.now();
         fitWindow();
       } catch (error) {
-        if (token !== selection) return true;
+        if (token !== selection || !open) return true;
+        if (error && error.message === "discarded") return true;
         pulse.hidden = true;
-        failed.hidden = false;
-        failed.textContent = `full-resolution load failed: ${error && error.message ? error.message : error}`;
+        const msg = error && error.message ? error.message : String(error);
+        setStageError(`Image failed to load: ${msg}`, { retryable: true });
         dimsEl.textContent = item.width && item.height ? `${item.width}×${item.height} — preview only` : "";
       }
       return true;
@@ -354,6 +548,7 @@
 
     function renderHud() {
       hud.textContent = "";
+      if (!open || mobileFullscreen || PhoneLayoutQuery.matches) return;
       const index = currentIndex();
       if (index < 0) return;
       for (let i = index - PreloadRadius; i <= index + PreloadRadius; i++) {
@@ -377,24 +572,47 @@
     // ---- window fitting ----
     function fitWindow() {
       if (!open) return;
-      const vw = document.documentElement.clientWidth;
-      const vh = document.documentElement.clientHeight;
-      const maxW = vw - Margin * 2;
-      const maxH = vh - Margin * 2;
+      if (mobileFullscreen) {
+        if (!PhoneLayoutQuery.matches) {
+          setMobileFullscreen(false);
+          return;
+        }
+        win.classList.remove("side-status");
+        clearWindowGeometry();
+        return;
+      }
+      const { width: vw, height: vh } = viewportSize();
+      const isPhone = PhoneLayoutQuery.matches;
+      const isCompactLandscape = isPhone && vh <= 560 && vw > vh;
+      const margin = isCompactLandscape ? 8 : isPhone ? 10 : DesktopMargin;
+      const maxW = Math.max(200, vw - margin * 2);
+      const maxH = Math.max(160, vh - margin * 2);
       const ar = currentAspect > 0 ? currentAspect : 1;
+      const sideW = isCompactLandscape
+        ? Math.min(SideStatusWidth, Math.max(210, Math.round(maxW * 0.42)))
+        : SideStatusWidth;
       // Candidate A: status bar under the stage; B: side column.
-      const statusH = Math.min(220, Math.max(96, Math.round(vh * 0.22)));
-      const aW = Math.min(maxW, (maxH - statusH) * ar);
+      const statusH = isPhone
+        ? Math.min(Math.round(maxH * 0.36), Math.max(96, Math.round(vh * 0.3)))
+        : Math.min(220, Math.max(96, Math.round(vh * 0.22)));
+      const aStageMaxH = Math.max(90, maxH - statusH);
+      const aW = Math.min(maxW, aStageMaxH * ar);
       const aH = aW / ar;
-      const bW = Math.min(maxW - SideStatusWidth, maxH * ar);
-      const bH = bW / ar;
-      const side = bH > aH;
+      const canSide = maxW - sideW >= 160;
+      const bW = canSide ? Math.min(maxW - sideW, maxH * ar) : 0;
+      const bH = canSide ? bW / ar : 0;
+      const side = canSide && bH > aH + 1;
       win.classList.toggle("side-status", side);
-      const stageW = Math.max(240, Math.round(side ? bW : aW));
-      const stageH = Math.max(160, Math.round(side ? bH : aH));
-      win.style.width = `${side ? stageW + SideStatusWidth : stageW}px`;
-      win.style.height = `${side ? stageH : stageH + statusH}px`;
+      const minStageW = Math.min(isPhone ? 180 : 240, side ? Math.max(120, maxW - sideW) : maxW);
+      const minStageH = Math.min(isPhone ? 120 : 160, side ? maxH : aStageMaxH);
+      const stageW = Math.max(minStageW, Math.round(side ? bW : aW));
+      const stageH = Math.max(minStageH, Math.round(side ? bH : aH));
+      const finalW = Math.min(maxW, side ? stageW + sideW : stageW);
+      const finalH = Math.min(maxH, side ? stageH : stageH + statusH);
+      win.style.width = `${finalW}px`;
+      win.style.height = `${finalH}px`;
       win.style.setProperty("--miv-status-height", `${statusH}px`);
+      win.style.setProperty("--miv-side-width", `${sideW}px`);
     }
 
     // ---- navigation ----
@@ -406,6 +624,48 @@
       if (next !== index) select(items[next].id);
     }
 
+    function stepGroup(direction) {
+      refreshItems();
+      const index = currentIndex();
+      if (index < 0) return;
+      const dir = Math.sign(direction);
+      if (dir === 0) return;
+      const currentGroup = items[index].groupId;
+      if (currentGroup == null || currentGroup === "") {
+        step(dir);
+        return;
+      }
+      // Build ordered group starts.
+      const starts = [];
+      let prevGroup = null;
+      for (let i = 0; i < items.length; i++) {
+        const g = items[i].groupId ?? items[i].id;
+        if (i === 0 || g !== prevGroup) {
+          starts.push({ groupId: g, index: i });
+          prevGroup = g;
+        }
+      }
+      const curGroupPos = starts.findIndex((entry, idx) => {
+        const end = idx + 1 < starts.length ? starts[idx + 1].index : items.length;
+        return index >= entry.index && index < end;
+      });
+      if (curGroupPos < 0) { step(dir); return; }
+      const targetPos = Math.min(starts.length - 1, Math.max(0, curGroupPos + dir));
+      const targetIndex = starts[targetPos].index;
+      if (targetIndex !== index) select(items[targetIndex].id);
+    }
+
+    function stepHalfway(direction) {
+      refreshItems();
+      const index = currentIndex();
+      if (index < 0 || items.length === 0) return;
+      const last = items.length - 1;
+      const target = direction < 0
+        ? Math.floor(index / 2)
+        : Math.ceil((index + last) / 2);
+      if (target !== index) select(items[target].id);
+    }
+
     function jumpTo(index) {
       refreshItems();
       if (!items.length) return;
@@ -413,65 +673,211 @@
       if (items[clamped].id !== currentId) select(items[clamped].id);
     }
 
+    function getFocusables() {
+      return [...win.querySelectorAll(
+        'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+      )].filter((node) =>
+        !node.closest("[hidden], [inert]") &&
+        node.offsetParent !== null &&
+        getComputedStyle(node).visibility !== "hidden");
+    }
+
     function onKey(event) {
       if (!open) return;
-      if (!helpEl.hidden && event.key !== "?" && event.key !== "Escape") { helpEl.hidden = true; }
+      const formOwnsKey = event.target instanceof Element &&
+        event.target.closest("input, textarea, select, [contenteditable]");
+      if (document.querySelector("dialog[open]") || formOwnsKey) return;
+
+      if (event.key === "Tab") {
+        const focusables = getFocusables();
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const active = document.activeElement;
+        const idx = focusables.indexOf(active);
+        event.preventDefault();
+        const next = event.shiftKey
+          ? (idx <= 0 ? focusables[focusables.length - 1] : focusables[idx - 1])
+          : (idx < 0 || idx >= focusables.length - 1 ? focusables[0] : focusables[idx + 1]);
+        next.focus({ preventScroll: true });
+        return;
+      }
+
+      if (!helpEl.hidden && event.key !== "?" && event.key !== "/" && event.key !== "Escape") {
+        helpEl.hidden = true;
+      }
+      const mod = event.ctrlKey || event.metaKey;
       switch (event.key) {
-        case "ArrowRight": case "ArrowDown": case " ": step(1); break;
-        case "ArrowLeft": case "ArrowUp": step(-1); break;
-        case "PageDown": step(5); break;
-        case "PageUp": step(-5); break;
-        case "Home": jumpTo(0); break;
-        case "End": jumpTo(items.length - 1); break;
+        case "ArrowRight":
+          if (mod) stepGroup(1);
+          else step(1);
+          break;
+        case "ArrowLeft":
+          if (mod) stepGroup(-1);
+          else step(-1);
+          break;
+        case "ArrowDown": case " ":
+          if (mod) return;
+          step(1);
+          break;
+        case "ArrowUp":
+          if (mod) return;
+          step(-1);
+          break;
+        case "PageDown":
+          if (mod) stepHalfway(1);
+          else step(5);
+          break;
+        case "PageUp":
+          if (mod) stepHalfway(-1);
+          else step(-5);
+          break;
+        case "Home":
+          if (mod) return;
+          jumpTo(0);
+          break;
+        case "End":
+          if (mod) return;
+          jumpTo(items.length - 1);
+          break;
         case "Escape":
-          if (document.fullscreenElement === overlay) { document.exitFullscreen(); }
-          else if (!helpEl.hidden) { helpEl.hidden = true; }
+          if (!helpEl.hidden) { helpEl.hidden = true; }
+          else if (document.fullscreenElement === overlay) { document.exitFullscreen(); }
           else close();
           break;
-        case "f": case "F": toggleFullscreen(); break;
-        case "?": toggleHelp(); break;
+        case "f": case "F":
+          if (mod || event.altKey) return;
+          toggleFullscreen();
+          break;
+        case "?": case "/":
+          if (mod || event.altKey) return;
+          toggleHelp();
+          break;
         default: return;
       }
       event.preventDefault();
       event.stopPropagation();
     }
 
+    function elementHasVerticalScrollbar(node) {
+      if (!(node instanceof HTMLElement)) return false;
+      const overflowY = getComputedStyle(node).overflowY;
+      if (overflowY !== "auto" && overflowY !== "scroll" && overflowY !== "overlay") return false;
+      return node.scrollHeight > node.clientHeight + 1;
+    }
+
+    function wheelOwnedByInnerScroller(event) {
+      let node = event.target instanceof Element
+        ? event.target
+        : event.target instanceof Node
+          ? event.target.parentElement
+          : null;
+      while (node && node !== overlay) {
+        if (elementHasVerticalScrollbar(node)) return true;
+        node = node.parentElement;
+      }
+      return false;
+    }
+
     function onWheel(event) {
       if (!open) return;
-      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
-      const inner = event.target.closest(".miv-prompt, .miv-meta, .miv-help");
-      if (inner && inner.scrollHeight > inner.clientHeight + 1) return;
+      if (event.deltaY === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      const groupJump = event.ctrlKey || event.metaKey;
+      if (!groupJump && wheelOwnedByInnerScroller(event)) return;
       event.preventDefault();
-      const unit = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? 120 : 1;
-      wheelAccumulator += event.deltaY * unit;
-      if (Math.abs(wheelAccumulator) >= WheelThreshold) {
-        step(wheelAccumulator > 0 ? 1 : -1);
+      if (!helpEl.hidden) helpEl.hidden = true;
+      if (wheelGroupJump !== groupJump) {
         wheelAccumulator = 0;
+        wheelGroupJump = groupJump;
+      }
+      const unit = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? Math.max(1, stage.clientHeight || 120) : 1;
+      wheelAccumulator += event.deltaY * unit;
+      if (wheelResetTimer) clearTimeout(wheelResetTimer);
+      wheelResetTimer = setTimeout(() => {
+        wheelAccumulator = 0;
+        wheelResetTimer = null;
+      }, WheelResetMs);
+      if (Math.abs(wheelAccumulator) >= WheelThreshold) {
+        const dir = wheelAccumulator > 0 ? 1 : -1;
+        wheelAccumulator = 0;
+        if (groupJump) stepGroup(dir);
+        else step(dir);
       }
     }
 
-    function onMouseUp(event) {
-      if (!open) return;
-      if (event.button === 3) { event.preventDefault(); step(-1); }
-      if (event.button === 4) { event.preventDefault(); step(1); }
+    function isSideButton(event) {
+      return event.button === 3 || event.button === 4;
     }
 
-    function toggleFullscreen() {
-      if (document.fullscreenElement === overlay) document.exitFullscreen();
-      else if (overlay.requestFullscreen) overlay.requestFullscreen();
+    overlay.addEventListener("mousedown", (event) => {
+      if (open && isSideButton(event)) event.preventDefault();
+    });
+    overlay.addEventListener("auxclick", (event) => {
+      if (open && isSideButton(event)) event.preventDefault();
+    });
+    function onMouseUp(event) {
+      if (!open || !isSideButton(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!helpEl.hidden) helpEl.hidden = true;
+      step(event.button === 3 ? -1 : 1);
+    }
+
+    // Passive one-finger horizontal swipe stepping on touch screens.
+    stage.addEventListener("touchstart", (event) => {
+      swipeState = event.touches.length === 1
+        ? { x: event.touches[0].clientX, y: event.touches[0].clientY, at: event.timeStamp }
+        : null;
+    }, { passive: true });
+    stage.addEventListener("touchmove", (event) => {
+      if (event.touches.length !== 1) swipeState = null;
+    }, { passive: true });
+    stage.addEventListener("touchcancel", () => {
+      swipeState = null;
+    }, { passive: true });
+    stage.addEventListener("touchend", (event) => {
+      const start = swipeState;
+      swipeState = null;
+      if (!start || !open || event.touches.length !== 0) return;
+      if ((window.visualViewport?.scale ?? 1) > 1.01) return;
+      if (event.timeStamp - start.at > SwipeMaxMs) return;
+      const touch = event.changedTouches[0];
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      if (Math.abs(dx) < SwipeMinDistance || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      suppressStageClickUntil = performance.now() + 350;
+      if (!helpEl.hidden) helpEl.hidden = true;
+      step(dx < 0 ? 1 : -1);
+    }, { passive: true });
+
+    async function toggleFullscreen() {
+      if (PhoneLayoutQuery.matches) {
+        if (document.fullscreenElement === overlay) {
+          await document.exitFullscreen();
+        }
+        setMobileFullscreen(!mobileFullscreen, { focus: true });
+        return;
+      }
+      if (document.fullscreenElement === overlay) await document.exitFullscreen();
+      else if (overlay.requestFullscreen) await overlay.requestFullscreen();
     }
 
     function toggleHelp() {
       if (!helpEl.hidden) { helpEl.hidden = true; return; }
       helpEl.textContent = "";
       const rows = [
+        ["Swipe left / right", "next / previous image on touch screens"],
+        ["Tap image", "hide or show subtle controls in mobile fullscreen, or return to fullscreen from details"],
         ["← / ↑  or  → / ↓  or  wheel", "previous / next image"],
+        ["Ctrl+← / Ctrl+→  or  Ctrl+wheel", "previous / next drop or group"],
         ["PageUp / PageDown", "five images back / forward"],
+        ["Ctrl+PageUp / Ctrl+PageDown", "jump halfway to first / last image"],
         ["Home / End", "first / last image"],
         ["mouse back / forward buttons", "previous / next image"],
-        ["f", "toggle browser fullscreen"],
-        ["Esc  or click outside", "close (Esc leaves fullscreen first)"],
-        ["?", "this list"],
+        ["f", "toggle fullscreen"],
+        ["Back / Esc / × / click outside", "close viewer"],
+        ["? / /", "this list"],
       ];
       const h = document.createElement("div");
       h.className = "miv-help-title";
@@ -500,6 +906,35 @@
       clearTimeout(copyTimer);
       copyTimer = setTimeout(() => { copyBtn.textContent = "copy prompt"; }, 1200);
     });
+    helpToggleBtn.addEventListener("click", () => toggleHelp());
+    mobileDetailsBtn.addEventListener("click", () => setMobileFullscreen(false, { focus: true }));
+    mobileCloseBtn.addEventListener("click", () => close());
+    enterFullscreenBtn.addEventListener("click", () => setMobileFullscreen(true, { focus: true }));
+    detailsCloseBtn.addEventListener("click", () => close());
+    failedRetryBtn.addEventListener("click", () => {
+      const idx = currentIndex();
+      if (idx >= 0) {
+        discard(items[idx].url);
+        select(items[idx].id);
+      }
+    });
+    failedDetailsBtn.addEventListener("click", () => setMobileFullscreen(false, { focus: true }));
+
+    stage.addEventListener("click", (event) => {
+      if (!open || !PhoneLayoutQuery.matches || !helpEl.hidden) return;
+      if (performance.now() < suppressStageClickUntil) return;
+      if (event.target instanceof Element &&
+          event.target.closest("button, a, .miv-mobile-controls, .miv-failed, .miv-help")) {
+        return;
+      }
+      if (mobileFullscreen) {
+        setMobileChromeHidden(!mobileChromeHidden);
+        return;
+      }
+      if ((window.visualViewport?.scale ?? 1) <= 1.01) {
+        setMobileFullscreen(true, { focus: true });
+      }
+    });
 
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay) close();
@@ -507,8 +942,21 @@
     overlay.addEventListener("wheel", onWheel, { passive: false });
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("mouseup", onMouseUp, true);
-    window.addEventListener("resize", () => { if (open) fitWindow(); });
-    document.addEventListener("fullscreenchange", () => { if (open) fitWindow(); });
+
+    function handleViewportChange() {
+      if (!open) return;
+      if (mobileFullscreen && !PhoneLayoutQuery.matches) {
+        setMobileFullscreen(false);
+        return;
+      }
+      fitWindow();
+      scheduleHud();
+    }
+    PhoneLayoutQuery.addEventListener("change", handleViewportChange);
+    window.addEventListener("resize", handleViewportChange);
+    window.addEventListener("orientationchange", handleViewportChange);
+    window.visualViewport?.addEventListener("resize", handleViewportChange);
+    document.addEventListener("fullscreenchange", handleViewportChange);
 
     // ---- public ----
     function openViewer(id) {
@@ -516,13 +964,23 @@
       if (!items.some((it) => it.id === id)) return false;
       if (!open) {
         restoreFocus = document.activeElement;
+        clearPresentation();
         open = true;
+        const startMobileFs = PhoneLayoutQuery.matches;
+        mobileFullscreen = startMobileFs;
+        overlay.classList.toggle("mobile-fullscreen", startMobileFs);
+        setMobileChromeHidden(false);
+        if (startMobileFs) {
+          win.classList.remove("side-status");
+          clearWindowGeometry();
+        }
         overlay.hidden = false;
         document.body.classList.add("miv-open");
+        addHistoryEntry();
         wheelAccumulator = 0;
       }
       select(id);
-      overlay.focus();
+      win.focus({ preventScroll: true });
       return true;
     }
 
@@ -531,15 +989,21 @@
       if (document.fullscreenElement === overlay) document.exitFullscreen();
       open = false;
       selection++;
+      mobileFullscreen = false;
+      overlay.classList.remove("mobile-fullscreen");
+      setMobileChromeHidden(false);
       overlay.hidden = true;
       helpEl.hidden = true;
       document.body.classList.remove("miv-open");
+      releaseHistoryEntry();
       clearPresentation();
       abortUnfinished();
       const wasId = currentId;
       currentId = null;
       onChange(items.find((it) => it.id === wasId) || null, false);
-      if (restoreFocus && typeof restoreFocus.focus === "function") restoreFocus.focus();
+      if (restoreFocus && document.contains(restoreFocus) && typeof restoreFocus.focus === "function") {
+        restoreFocus.focus({ preventScroll: true });
+      }
       restoreFocus = null;
     }
 
@@ -550,10 +1014,17 @@
       close,
       isOpen: () => open,
       currentId: () => currentId,
-      refresh: () => { if (open) { refreshItems(); paintPlace(); scheduleHud(); } },
+      refresh: () => {
+        if (!open) return;
+        refreshItems();
+        const idx = currentIndex();
+        if (idx >= 0) paintChrome(items[idx]);
+        paintPlace();
+        scheduleHud();
+      },
       prefetch: (url) => { load(url, PreloadRadius + 1); },
     });
   }
 
-  root.MultiImageViewer = Object.freeze({ create });
+  root.MultiImageViewer = Object.freeze({ create, PhoneLayoutQuery });
 })(typeof globalThis === "object" ? globalThis : this);

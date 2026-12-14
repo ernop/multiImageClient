@@ -9,7 +9,8 @@
 <script src="theme.js?v=20261128-dark-mode"></script>
 <title>Creative Studio — MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="stylesheet" href="style.css?v=20261201-describe-layout">
+<link rel="stylesheet" href="style.css?v=20261214-landscape-viewer">
+<link rel="stylesheet" href="viewer.css?v=20261214-landscape-viewer">
 <style>
   body.studio-page {
     margin: 0;
@@ -467,72 +468,43 @@
     border-radius: 10px;
     font-weight: 700;
   }
-  #studio-lightbox {
-    position: fixed;
-    inset: 0;
-    z-index: 200;
-    background: rgba(0, 0, 0, 0.94);
-    color: #fff;
-    display: flex;
-    flex-direction: column;
-  }
-  #studio-lightbox-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 10px 14px;
-    background: rgba(0, 0, 0, 0.72);
-  }
-  #studio-lightbox-meta {
-    font-size: 14px;
-    font-weight: 700;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  #studio-lightbox-stage {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 8px;
-    touch-action: pinch-zoom pan-x pan-y;
-    overflow: auto;
-  }
-  #studio-lightbox-img {
-    max-width: 100%;
-    max-height: 100%;
-    object-fit: contain;
-    display: block;
-  }
-  #studio-lightbox-bottom {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 10px 14px;
-    background: rgba(0, 0, 0, 0.72);
-  }
-  .studio-lb-btn {
-    padding: 8px 14px;
-    min-height: 40px;
-    font: inherit;
-    font-size: 14px;
-    font-weight: 700;
-    color: #fff;
-    background: #1d2747;
-    border: 2px solid #8ea4ff;
-    border-radius: 6px;
-    cursor: pointer;
-  }
-  .studio-lb-btn:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
   [hidden] { display: none !important; }
+  /* Match composer's single 46 px horizontally scrolling phone header in portrait and landscape. */
+  @media (max-width: 700px), (pointer: coarse) and (max-height: 560px), (hover: none) and (any-pointer: coarse) and (max-height: 560px) {
+    body.studio-page header {
+      flex-wrap: nowrap;
+      height: 46px;
+      padding: 0 max(10px, env(safe-area-inset-right, 0px)) 0 max(10px, env(safe-area-inset-left, 0px));
+      gap: 6px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      overscroll-behavior-x: contain;
+    }
+    body.studio-page header > * {
+      flex: 0 0 auto;
+      white-space: nowrap;
+    }
+    body.studio-page header h1 {
+      font-size: 15px;
+    }
+    body.studio-page .studio-nav {
+      flex-wrap: nowrap;
+      gap: 6px;
+    }
+    body.studio-page header .studio-nav-link,
+    body.studio-page header .studio-btn {
+      min-height: 32px;
+      padding: 4px 9px;
+      font-size: 13px;
+    }
+    body.studio-page .studio-main {
+      padding: 10px max(10px, env(safe-area-inset-right, 0px)) 56px max(10px, env(safe-area-inset-left, 0px));
+    }
+    body.studio-page .studio-media-img {
+      max-height: 76vh;
+      max-height: 76dvh;
+    }
+  }
 </style>
 </head>
 <body class="studio-page">
@@ -575,22 +547,8 @@
   <div id="studio-feed" aria-live="polite"></div>
 </main>
 
-<div id="studio-lightbox" hidden role="dialog" aria-modal="true" aria-label="Full screen artwork">
-  <div id="studio-lightbox-top">
-    <span id="studio-lightbox-meta"></span>
-    <button id="studio-lightbox-close" type="button" class="studio-lb-btn">Close</button>
-  </div>
-  <div id="studio-lightbox-stage">
-    <img id="studio-lightbox-img" alt="">
-  </div>
-  <div id="studio-lightbox-bottom">
-    <button id="studio-lightbox-prev" type="button" class="studio-lb-btn">Prev</button>
-    <span id="studio-lightbox-counter"></span>
-    <button id="studio-lightbox-next" type="button" class="studio-lb-btn">Next</button>
-  </div>
-</div>
-
 <script src="telemetry.js?v=20261126"></script>
-<script src="studio.js?v=20261210-studio-v3"></script>
+<script src="viewer.js?v=20261214-landscape-viewer"></script>
+<script src="studio.js?v=20261214-studio-viewer"></script>
 </body>
 </html>

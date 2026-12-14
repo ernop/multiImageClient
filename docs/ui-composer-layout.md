@@ -361,5 +361,22 @@ Owner request (2026-12-11): open mobile image viewing directly in an uncluttered
 Implementation: `index.html`, `style.css`, `image-viewer.js`.
 Tests: `tools/test-mobile-viewer-fullscreen-browser.cjs`, `tools/test-phone-layout-browser.cjs`.
 
+## Landscape phone viewer fixes and shared viewer parity — 2026-12-14
+
+Owner request (2026-12-14): bring Creative Studio's image viewer to parity with the main composer's fullscreen and easy navigation, and fix viewer behavior on phones in landscape mode.
+
+- **Phone media query and dynamic viewports:**
+  - Widened `PhoneLayoutQuery` in lockstep across `style.css`, `viewer.css`, `image-viewer.js`, and `viewer.js` to `(max-width: 700px), (pointer: coarse) and (max-height: 560px), (hover: none) and (any-pointer: coarse) and (max-height: 560px)` so larger phones and stylus/pointer edge cases stay in phone mode when rotated to landscape without affecting tablets or desktops.
+  - Added `viewport-fit=cover` to `index.html`, `goal.html`, and `recap.html` (matching `studio.html`), added safe-area padding inside `.mobile-fullscreen` stages (solid `#000` behind notches while keeping pixels and corner buttons clear of cutouts) and horizontal safe-area padding on phone headers and main content.
+  - Switched phone viewer sizing to `dvh` (with `vh` fallback) and visible `window.visualViewport` dimensions, and wired `visualViewport.resize` and `orientationchange` listeners so dynamic mobile toolbars and portrait↔landscape rotations refit cleanly.
+- **Compact landscape details layout:**
+  - Fixed `#image-viewer-window` bottom clipping on short landscape viewports (such as 770×277) by matching compact landscape margins (`8 px`), lowering the landscape minimum height to `180 px`, adapting the side-column width (`--image-viewer-side-width` / `--miv-side-width`), pinning `#image-viewer-mobile-status-bar` / `.miv-mobile-status-bar` as `position: sticky; top: 0;`, and hiding the floating preload runway HUD on phones so it never overlaps details buttons.
+- **Shared `MultiImageViewer` parity (`viewer.js`, `viewer.css`):**
+  - Added uncluttered mobile fullscreen, tap-to-hide corner controls, sticky mobile details header, passive touch swipe stepping, Back-button history exit, `Ctrl+Arrow`/`Ctrl+Wheel` group jumps, `Ctrl+PageUp`/`Ctrl+PageDown` halfway jumps, inline stage error recovery (`retry`/`details`), focus trapping, and live chrome refresh on `viewer.refresh()`.
+  - Replaced Studio's legacy `#studio-lightbox` in `studio.html` and `studio.js` with `MultiImageViewer` walking all visible drops and pages in feed order.
+
+Implementation: `viewer.js`, `viewer.css`, `studio.html`, `studio.js`, `index.html`, `style.css`, `image-viewer.js`, `goal.html`, `recap.html`.
+Tests: `tools/test-studio-viewer-browser.cjs`, `tools/test-mobile-viewer-fullscreen-browser.cjs`, `tools/test-phone-layout-browser.cjs`, `tools/test-global-append-preload.cjs`.
+
 
 

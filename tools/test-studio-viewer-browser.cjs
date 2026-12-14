@@ -1,0 +1,452 @@
+const { chromium, devices } = require('playwright');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+
+const base = process.env.MIC_UI_BASE_URL || 'http://127.0.0.1:5960/';
+assert.ok(['127.0.0.1', 'localhost'].includes(new URL(base).hostname), 'Use a local test server.');
+const shotsDir = process.env.MIC_STUDIO_VIEWER_SHOTS_DIR || '';
+if (shotsDir) fs.mkdirSync(shotsDir, { recursive: true });
+
+function makePng(width, height, pixelFn) {
+  const crcTable = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[i] = c >>> 0;
+  }
+  function crc32(buf) {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+  function chunk(type, data) {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, 4, 'ascii');
+    data.copy(out, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+    return out;
+  }
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (width * 3 + 1);
+    raw[rowStart] = 0;
+    for (let x = 0; x < width; x++) {
+      const [r, g, b] = pixelFn(x, y, width, height);
+      const p = rowStart + 1 + x * 3;
+      raw[p] = r;
+      raw[p + 1] = g;
+      raw[p + 2] = b;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const pngCartoon = makePng(600, 400, (x, y, w, h) => {
+  if (x < 8 || x >= w - 8 || y < 8 || y >= h - 8) return [244, 232, 206];
+  if (y > h * 0.8) return [250, 245, 235];
+  return [186 - Math.round(40 * x / w), 174 - Math.round(30 * y / h), 146];
+});
+const pngComic1 = makePng(420, 600, (x, y, w, h) => [
+  Math.round(32 + 120 * (x / w)),
+  Math.round(64 + 130 * (y / h)),
+  165,
+]);
+const pngComic2 = makePng(420, 600, (x, y, w, h) => [
+  175,
+  Math.round(52 + 120 * (x / w)),
+  Math.round(80 + 110 * (y / h)),
+]);
+
+function makeSampleDrops() {
+  return [
+    {
+      id: 'drop-sky-01',
+      createdAtUtc: '2026-12-14T13:00:00Z',
+      title: 'Prior Use of the Sky',
+      kind: 'single',
+      mode: 'surprise',
+      styleLabel: 'Far Side Gag Cartoon',
+      authorModel: 'Gemini 4 Neon',
+      imageModels: ['Nano Banana 3'],
+      splitWriterModel: '',
+      studioNote: 'A zoning-board hearing where the Moon sits quietly with a briefcase and necktie.',
+      sparks: ['zoning', 'easements'],
+      sourcePrompt: "A single-panel Far Side style gag cartoon: 'The Moon's easement predates the subdivision.'",
+      pages: [
+        {
+          pageNum: 1,
+          title: 'Prior Use of the Sky',
+          imageUrl: '/api/jobs/studio-test-sky/images/google3/0',
+          prompt: "A single-panel Far Side style gag cartoon: 'The Moon's easement predates the subdivision.'",
+          width: 600,
+          height: 400,
+          generator: 'google3',
+        },
+      ],
+      estimatedCostUsd: 0.04,
+      localJobIds: ['studio-test-sky'],
+      seenAtUtc: null,
+      rating: '',
+      replies: [],
+      status: 'published',
+      errorMessage: '',
+    },
+    {
+      id: 'drop-comic-02',
+      createdAtUtc: '2026-12-14T12:00:00Z',
+      title: 'Night Ferry to Alameda',
+      kind: 'comic',
+      mode: 'arc',
+      styleLabel: 'Ligne Claire Nocturne',
+      authorModel: 'Gemini 4 Neon',
+      imageModels: ['GPT Image 2.6 Flare'],
+      splitWriterModel: 'Gemini 4 Neon',
+      studioNote: 'Two-page fog crossing across the estuary.',
+      sparks: ['ferry', 'fog'],
+      sourcePrompt: 'A quiet two-page ligne claire comic about the last ferry across the bay.',
+      pages: [
+        {
+          pageNum: 1,
+          title: 'Boarding',
+          imageUrl: '/api/jobs/studio-test-comic/images/gpt26-flare/0',
+          prompt: 'Page 1: passengers stepping aboard under sodium lamps.',
+          width: 420,
+          height: 600,
+          generator: 'gpt26-flare',
+        },
+        {
+          pageNum: 2,
+          title: 'Mid-Channel',
+          imageUrl: '/api/jobs/studio-test-comic/images/gpt26-flare/1',
+          prompt: 'Page 2: crane silhouettes emerging through bay fog.',
+          width: 420,
+          height: 600,
+          generator: 'gpt26-flare',
+        },
+      ],
+      estimatedCostUsd: 0.08,
+      localJobIds: ['studio-test-comic'],
+      seenAtUtc: null,
+      rating: '',
+      replies: [],
+      status: 'published',
+      errorMessage: '',
+    },
+  ];
+}
+
+function device(name) {
+  const { defaultBrowserType, ...options } = devices[name];
+  return options;
+}
+
+const runs = [
+  { name: 'Compact phone landscape 770x277', options: { viewport: { width: 770, height: 277 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, phone: true, landscape: true },
+  { name: 'Pixel 7 portrait', options: device('Pixel 7'), phone: true, landscape: false },
+  { name: 'Desktop 1400x900', options: { viewport: { width: 1400, height: 900 } }, phone: false, landscape: false },
+];
+
+async function dispatchStageSwipe(page, direction) {
+  await page.evaluate((dir) => {
+    const stage = document.querySelector('.miv-stage');
+    const rect = stage.getBoundingClientRect();
+    const y = Math.round(rect.top + rect.height / 2);
+    const startX = dir === 'left' ? Math.round(rect.width * 0.78) : Math.round(rect.width * 0.22);
+    const endX = dir === 'left' ? Math.round(rect.width * 0.22) : Math.round(rect.width * 0.78);
+    const startTouch = { clientX: startX, clientY: y };
+    const endTouch = { clientX: endX, clientY: y };
+    const startEv = new Event('touchstart', { bubbles: true, cancelable: true });
+    Object.defineProperty(startEv, 'touches', { value: [startTouch] });
+    stage.dispatchEvent(startEv);
+    const endEv = new Event('touchend', { bubbles: true, cancelable: true });
+    Object.defineProperty(endEv, 'touches', { value: [] });
+    Object.defineProperty(endEv, 'changedTouches', { value: [endTouch] });
+    stage.dispatchEvent(endEv);
+  }, direction);
+}
+
+(async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const run of runs) {
+      const context = await browser.newContext(run.options);
+      const drops = makeSampleDrops();
+      // On phone runs, fail page 2 initially so swiping to it exercises inline retry recovery.
+      let failComicPage2 = run.phone;
+      const seenPosts = [];
+      const ratingPosts = [];
+
+      await context.route('**/*', (route) => {
+        const req = route.request();
+        const url = new URL(req.url());
+        if (url.origin !== new URL(base).origin) return route.abort();
+        if (url.pathname === '/api/admin/studio/drops' && req.method() === 'GET') {
+          const unreadCount = drops.filter((d) => !d.seenAtUtc).length;
+          const lovedCount = drops.filter((d) => d.rating === 'love').length;
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ drops, unreadCount, totalCount: drops.length, lovedCount, ideas: [] }),
+          });
+        }
+        const seenMatch = /^\/api\/admin\/studio\/drops\/([^/]+)\/seen$/.exec(url.pathname);
+        if (seenMatch && req.method() === 'POST') {
+          const drop = drops.find((d) => d.id === decodeURIComponent(seenMatch[1]));
+          if (drop && !drop.seenAtUtc) drop.seenAtUtc = '2026-12-14T14:00:00Z';
+          seenPosts.push(drop?.id || seenMatch[1]);
+          const unreadCount = drops.filter((d) => !d.seenAtUtc).length;
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, id: drop?.id, seenAtUtc: drop?.seenAtUtc, unreadCount }),
+          });
+        }
+        const rateMatch = /^\/api\/admin\/studio\/drops\/([^/]+)\/rating$/.exec(url.pathname);
+        if (rateMatch && req.method() === 'POST') {
+          const drop = drops.find((d) => d.id === decodeURIComponent(rateMatch[1]));
+          const body = JSON.parse(req.postData() || '{}');
+          if (drop) {
+            drop.rating = body.rating || '';
+            if (!drop.seenAtUtc) drop.seenAtUtc = '2026-12-14T14:00:00Z';
+          }
+          ratingPosts.push({ id: drop?.id, rating: drop?.rating });
+          const unreadCount = drops.filter((d) => !d.seenAtUtc).length;
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, id: drop?.id, rating: drop?.rating, unreadCount }),
+          });
+        }
+        if (url.pathname === '/api/jobs/studio-test-sky/images/google3/0') {
+          return route.fulfill({ status: 200, contentType: 'image/png', body: pngCartoon });
+        }
+        if (url.pathname === '/api/jobs/studio-test-comic/images/gpt26-flare/0') {
+          return route.fulfill({ status: 200, contentType: 'image/png', body: pngComic1 });
+        }
+        if (url.pathname === '/api/jobs/studio-test-comic/images/gpt26-flare/1') {
+          if (failComicPage2 && !url.searchParams.has('thumb')) {
+            return route.fulfill({ status: 500, contentType: 'text/plain', body: 'simulated failure' });
+          }
+          return route.fulfill({ status: 200, contentType: 'image/png', body: pngComic2 });
+        }
+        if (req.method() !== 'GET') return route.abort();
+        return route.continue();
+      });
+
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', (err) => errors.push(err.message));
+
+      await page.goto(new URL('studio.html', base).href);
+      await page.waitForSelector('#drop-drop-sky-01 .studio-media-img');
+
+      // Legacy #studio-lightbox must be gone.
+      assert.equal(await page.locator('#studio-lightbox').count(), 0, `${run.name}: legacy #studio-lightbox removed.`);
+
+      if (run.phone) {
+        const headerMetrics = await page.evaluate(() => ({
+          height: Math.round(document.querySelector('body.studio-page header').getBoundingClientRect().height),
+          overflow: document.documentElement.scrollWidth > innerWidth,
+        }));
+        assert.equal(headerMetrics.height, 46, `${run.name}: Studio phone header is a single 46 px row.`);
+        assert.equal(headerMetrics.overflow, false, `${run.name}: Studio page has no sideways overflow.`);
+      }
+
+      // Click first drop's image to open shared MultiImageViewer.
+      await page.locator('#drop-drop-sky-01 .studio-media-img').click();
+      await page.waitForFunction(() => !document.querySelector('.miv-overlay').hidden);
+      await page.waitForFunction(() =>
+        document.querySelector('.miv-dims').textContent.includes('600×400'));
+
+      // Deduplicated title: must NOT repeat "Prior Use of the Sky — Prior Use of the Sky".
+      const title1 = await page.locator('.miv-title').textContent();
+      assert.equal(title1, 'Prior Use of the Sky', `${run.name}: identical drop/page title is deduplicated.`);
+
+      if (!run.phone) {
+        const desktop = await page.evaluate(() => ({
+          mobileFs: document.querySelector('.miv-overlay').classList.contains('mobile-fullscreen'),
+          statusDisplay: getComputedStyle(document.querySelector('.miv-status')).display,
+          controlsDisplay: getComputedStyle(document.querySelector('.miv-mobile-controls')).display,
+          stageBg: getComputedStyle(document.querySelector('.miv-stage')).backgroundColor,
+          place: document.querySelector('.miv-place').textContent,
+        }));
+        assert.equal(desktop.mobileFs, false);
+        assert.notEqual(desktop.statusDisplay, 'none');
+        assert.equal(desktop.controlsDisplay, 'none');
+        assert.equal(desktop.stageBg, 'rgb(0, 0, 0)');
+        assert.equal(desktop.place, '1 / 3');
+
+        // ArrowRight crosses from single drop into comic drop page 1, then page 2.
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 3');
+        assert.ok((await page.locator('.miv-title').textContent()).includes('Night Ferry to Alameda'));
+
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '3 / 3');
+        assert.ok((await page.locator('.miv-title').textContent()).includes('Mid-Channel'));
+
+        // Ctrl+ArrowLeft jumps cleanly back to the first drop's start.
+        await page.keyboard.press('Control+ArrowLeft');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 3');
+        assert.equal(await page.locator('.miv-title').textContent(), 'Prior Use of the Sky');
+
+        // Love action inside viewer updates button state live.
+        await page.locator('.miv-actions button', { hasText: 'Love' }).click();
+        await page.waitForFunction(() =>
+          [...document.querySelectorAll('.miv-actions button')].some((b) => b.textContent === 'Loved'));
+
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
+        assert.deepEqual(errors, []);
+        console.log(`PASS ${run.name}: Studio uses shared MultiImageViewer with cross-drop keyboard nav and live actions.`);
+        await context.close();
+        continue;
+      }
+
+      // Phone portrait & compact landscape checks: opens edge-to-edge #000 fullscreen.
+      const fs = await page.evaluate(() => {
+        const overlay = document.querySelector('.miv-overlay');
+        const win = document.querySelector('.miv-window');
+        const stage = document.querySelector('.miv-stage');
+        const status = document.querySelector('.miv-status');
+        const controls = document.querySelector('.miv-mobile-controls');
+        const img = document.querySelector('.miv-img');
+        const winRect = win.getBoundingClientRect();
+        const imgRect = img.getBoundingClientRect();
+        return {
+          mobileFs: overlay.classList.contains('mobile-fullscreen'),
+          winW: Math.round(winRect.width),
+          winH: Math.round(winRect.height),
+          winTop: Math.round(winRect.top),
+          winLeft: Math.round(winRect.left),
+          imgH: Math.round(imgRect.height),
+          innerWidth,
+          innerHeight,
+          stageBg: getComputedStyle(stage).backgroundColor,
+          statusDisplay: getComputedStyle(status).display,
+          controlsDisplay: getComputedStyle(controls).display,
+          placeDisplay: getComputedStyle(document.querySelector('.miv-place')).display,
+          hudDisplay: getComputedStyle(document.querySelector('.miv-hud')).display,
+        };
+      });
+      assert.equal(fs.mobileFs, true, `${run.name}: opens directly into mobile-fullscreen.`);
+      assert.equal(fs.winTop, 0);
+      assert.equal(fs.winLeft, 0);
+      assert.equal(fs.winW, fs.innerWidth);
+      assert.equal(fs.winH, fs.innerHeight);
+      assert.equal(fs.imgH, fs.innerHeight, `${run.name}: fullscreen image uses full viewport height (no top/bottom bars).`);
+      assert.equal(fs.stageBg, 'rgb(0, 0, 0)');
+      assert.equal(fs.statusDisplay, 'none');
+      assert.equal(fs.controlsDisplay, 'flex');
+      assert.equal(fs.placeDisplay, 'none');
+      assert.equal(fs.hudDisplay, 'none');
+
+      if (shotsDir && run.landscape) {
+        await page.screenshot({ path: path.join(shotsDir, 'studio-770x277-fullscreen.png') });
+      }
+
+      // Stage tap toggles subtle corner controls cleanly.
+      await page.locator('.miv-stage').click({ position: { x: 100, y: 120 } });
+      await page.waitForFunction(() => document.querySelector('.miv-overlay').classList.contains('mobile-chrome-hidden'));
+      await page.locator('.miv-stage').click({ position: { x: 100, y: 120 } });
+      await page.waitForFunction(() => !document.querySelector('.miv-overlay').classList.contains('mobile-chrome-hidden'));
+
+      // Swipe left crosses from single-image drop 1 into multi-page comic drop 2 page 1!
+      await dispatchStageSwipe(page, 'left');
+      await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 3');
+      assert.equal(
+        await page.evaluate(() => document.querySelector('.miv-overlay').classList.contains('mobile-fullscreen')),
+        true,
+        `${run.name}: swipe keeps uncluttered fullscreen.`
+      );
+      assert.equal(
+        await page.evaluate(() => document.querySelector('.miv-overlay').classList.contains('mobile-chrome-hidden')),
+        false,
+        `${run.name}: swipe does not accidentally toggle chrome.`
+      );
+
+      // Tap details -> side/bottom details fits strictly inside viewport with sticky bar and no HUD overlap.
+      await page.locator('.miv-mobile-details').click();
+      const details = await page.evaluate(() => {
+        const winRect = document.querySelector('.miv-window').getBoundingClientRect();
+        const barStyle = getComputedStyle(document.querySelector('.miv-mobile-status-bar'));
+        const hudDisplay = getComputedStyle(document.querySelector('.miv-hud')).display;
+        return {
+          mobileFs: document.querySelector('.miv-overlay').classList.contains('mobile-fullscreen'),
+          sideStatus: document.querySelector('.miv-window').classList.contains('side-status'),
+          barDisplay: barStyle.display,
+          barPosition: barStyle.position,
+          hudDisplay,
+          winTop: Math.round(winRect.top),
+          winBottom: Math.round(winRect.bottom),
+          winLeft: Math.round(winRect.left),
+          winRight: Math.round(winRect.right),
+          innerWidth,
+          innerHeight,
+        };
+      });
+      assert.equal(details.mobileFs, false);
+      assert.equal(details.barDisplay, 'flex');
+      assert.equal(details.barPosition, 'sticky');
+      assert.equal(details.hudDisplay, 'none');
+      assert.ok(details.winTop >= 0 && details.winBottom <= details.innerHeight + 1,
+        `${run.name}: Studio details window stays within vertical viewport (${details.winTop}..${details.winBottom} vs ${details.innerHeight}).`);
+      assert.ok(details.winLeft >= 0 && details.winRight <= details.innerWidth + 1,
+        `${run.name}: Studio details window stays within horizontal viewport.`);
+      if (run.landscape) {
+        assert.equal(details.sideStatus, true, `${run.name}: landscape details uses side column beside image.`);
+        if (shotsDir) {
+          await page.screenshot({ path: path.join(shotsDir, 'studio-770x277-details.png') });
+        }
+      }
+
+      // Tap Love inside details view -> updates live button label.
+      await page.locator('.miv-actions button', { hasText: 'Love' }).click();
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll('.miv-actions button')].some((b) => b.textContent === 'Loved'));
+
+      // Return to fullscreen via sticky fullscreen button, then test load error + retry recovery on page 2.
+      await page.locator('.miv-enter-fullscreen').click();
+      assert.equal(await page.evaluate(() => document.querySelector('.miv-overlay').classList.contains('mobile-fullscreen')), true);
+
+      await dispatchStageSwipe(page, 'left');
+      await page.waitForFunction(() => !document.querySelector('.miv-failed').hidden);
+      assert.equal(await page.locator('.miv-failed-retry').isVisible(), true);
+      assert.equal(await page.locator('.miv-failed-details').isVisible(), true);
+
+      failComicPage2 = false;
+      await page.locator('.miv-failed-retry').click();
+      await page.waitForFunction(() =>
+        document.querySelector('.miv-failed').hidden &&
+        document.querySelector('.miv-dims').textContent.includes('420×600'));
+
+      // Phone Back button closes the viewer cleanly.
+      await page.goBack();
+      await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
+      // Comic card synced to page 2 after viewing page 2 and closing.
+      assert.ok((await page.locator('#drop-drop-comic-02 .studio-comic-bar').textContent()).includes('Page 2 of 2'));
+
+      assert.deepEqual(errors, []);
+      console.log(`PASS ${run.name}: Studio mobile fullscreen, cross-drop swipe, landscape details fit, live rating, error retry, Back exit.`);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
