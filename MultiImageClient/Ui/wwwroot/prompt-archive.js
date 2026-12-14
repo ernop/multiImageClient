@@ -571,7 +571,15 @@
       if (!stats) return;
       renderStats(stats);
       if (stats.exists) {
-        await loadRandom();
+        const initialQuery = (new URLSearchParams(location.search).get("q") || "").trim();
+        if (initialQuery) {
+          $("pa-query").value = initialQuery;
+          $("pa-clear-query").hidden = false;
+          $("pa-sort").value = "relevance";
+          await loadSearch(1);
+        } else {
+          await loadRandom();
+        }
       }
     } catch (err) {
       setStatus(err.message, true);

@@ -487,9 +487,43 @@
     padding: 0;
   }
   .studio-context-list li {
-    margin: 6px 0;
+    margin: 8px 0;
     white-space: pre-wrap;
     word-break: break-word;
+  }
+  .studio-context-item-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .studio-context-item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 4px;
+    white-space: normal;
+  }
+  .studio-context-action {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+    padding: 3px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--paper);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .studio-context-action:hover {
+    background: var(--surface-hover);
+  }
+  .studio-context-action-primary {
+    border-color: var(--accent);
+    color: var(--accent);
   }
   .studio-reply-item {
     padding: 8px;
@@ -590,6 +624,6 @@
 
 <script src="telemetry.js?v=20261126"></script>
 <script src="viewer.js?v=20261214-landscape-viewer"></script>
-<script src="studio.js?v=20261214-studio-collapsed"></script>
+<script src="studio.js?v=20261214-studio-rerun-prompts"></script>
 </body>
 </html>

@@ -9339,13 +9339,47 @@ async function openSharedJobFromUrl() {
     if (!/^[A-Za-z0-9_-]{4,64}$/.test(cleanId)) {
       throw new Error("Invalid studio drop ID.");
     }
+    const ctxGroup = params.get("ctxGroup");
+    const ctxIndexRaw = params.get("ctxIndex");
     const response = await fetch(apiUrl(`api/admin/studio/drops/${encodeURIComponent(cleanId)}`), { cache: "no-store" });
     if (response.status === 401) { location.reload(); return; }
     const parsed = await readApiResponse(response);
     if (!parsed.ok) {
       throw new Error(parsed.error || `Studio drop could not load (${parsed.status}).`);
     }
-    const promptText = parsed.data?.drop?.sourcePrompt || parsed.data?.drop?.pages?.[0]?.prompt;
+    const drop = parsed.data?.drop;
+    let promptText = "";
+    if (ctxGroup !== null || ctxIndexRaw !== null) {
+      const allowedGroups = new Set([
+        "miicRecentSamples",
+        "miicArchiveSamples",
+        "miicFavorites",
+        "miicExchanges",
+        "miicGoalLoops",
+      ]);
+      const cleanGroup = String(ctxGroup || "").trim();
+      const idx = Number(ctxIndexRaw);
+      if (!allowedGroups.has(cleanGroup) || !Number.isInteger(idx) || idx < 0) {
+        throw new Error("Invalid studio context prompt reference.");
+      }
+      const list = drop?.planningTrace?.contextSummary?.[cleanGroup];
+      if (!Array.isArray(list) || idx >= list.length) {
+        throw new Error("Referenced studio context prompt was not found.");
+      }
+      const rawEntry = String(list[idx] ?? "").trim();
+      if (rawEntry.endsWith("... [truncated]")) {
+        throw new Error("That older studio trace item was truncated; open it from Prompt Archive to load the full prompt.");
+      }
+      const stripped = rawEntry.replace(/^\[[^\]]+\]\s*/, "").trim();
+      if (cleanGroup === "miicExchanges") {
+        const nl = stripped.indexOf("\n");
+        promptText = nl >= 0 ? stripped.slice(nl + 1).trim() : stripped;
+      } else {
+        promptText = stripped;
+      }
+    } else {
+      promptText = drop?.sourcePrompt || drop?.pages?.[0]?.prompt || "";
+    }
     if (typeof promptText !== "string" || !promptText.trim()) {
       throw new Error("Studio drop had no source prompt.");
     }

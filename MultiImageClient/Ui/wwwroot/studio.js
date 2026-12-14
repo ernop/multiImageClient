@@ -672,13 +672,85 @@
     return { details, body };
   }
 
-  function appendContextGroup(parent, heading, items) {
+  function extractContextPrompt(groupKey, rawEntry) {
+    const raw = String(rawEntry ?? "").trim();
+    if (!raw) return { text: "", truncated: false };
+    const truncated = raw.endsWith("... [truncated]");
+    const body = raw.replace(/^\[[^\]]+\]\s*/, "").trim();
+    if (groupKey === "miicExchanges") {
+      const nl = body.indexOf("\n");
+      const promptPart = nl >= 0 ? body.slice(nl + 1).trim() : body;
+      return { text: promptPart, truncated };
+    }
+    return { text: body, truncated };
+  }
+
+  function buildArchiveSearchQuery(promptText) {
+    const cleaned = String(promptText || "")
+      .replace(/\.\.\.\s*\[truncated\]$/, "")
+      .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+      .trim();
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    if (words.length > 1) words.pop();
+    return words.slice(0, 10).join(" ").trim();
+  }
+
+  function appendContextGroup(parent, heading, items, rerunOpts = null) {
     if (!Array.isArray(items) || items.length === 0) return;
     parent.append(el("strong", null, heading));
     const ul = el("ul", "studio-context-list");
-    for (const item of items) {
-      ul.append(el("li", null, String(item)));
-    }
+    items.forEach((item, idx) => {
+      const text = String(item);
+      const li = el("li");
+      if (!rerunOpts) {
+        li.textContent = text;
+        ul.append(li);
+        return;
+      }
+      li.append(el("div", "studio-context-item-text", text));
+      const { text: promptText, truncated } = extractContextPrompt(rerunOpts.groupKey, text);
+      if (promptText) {
+        const actions = el("div", "studio-context-item-actions");
+        if (truncated) {
+          const query = buildArchiveSearchQuery(promptText);
+          if (query) {
+            const archiveUrl = `prompt-archive.html?q=${encodeURIComponent(query)}`;
+            const findLink = el("a", "studio-context-action studio-context-action-primary", "Find full prompt in archive");
+            findLink.href = archiveUrl;
+            const findTab = el("a", "studio-context-action", "New tab");
+            findTab.href = archiveUrl;
+            findTab.target = "_blank";
+            findTab.rel = "noopener";
+            actions.append(findLink, findTab);
+          }
+        } else {
+          const rerunUrl = `./?studioDrop=${encodeURIComponent(rerunOpts.dropId)}&ctxGroup=${encodeURIComponent(rerunOpts.groupKey)}&ctxIndex=${idx}`;
+          const rerunLink = el("a", "studio-context-action studio-context-action-primary", "Rerun in composer");
+          rerunLink.href = rerunUrl;
+          const tabLink = el("a", "studio-context-action", "New tab");
+          tabLink.href = rerunUrl;
+          tabLink.target = "_blank";
+          tabLink.rel = "noopener";
+          const copyBtn = el("button", "studio-context-action", "Copy");
+          copyBtn.type = "button";
+          copyBtn.addEventListener("click", async () => {
+            try {
+              await navigator.clipboard.writeText(promptText);
+              copyBtn.textContent = "Copied";
+              setTimeout(() => { copyBtn.textContent = "Copy"; }, 1600);
+            } catch {
+              copyBtn.textContent = "Copy failed";
+              setTimeout(() => { copyBtn.textContent = "Copy"; }, 1600);
+            }
+          });
+          actions.append(rerunLink, tabLink, copyBtn);
+        }
+        if (actions.childNodes.length > 0) {
+          li.append(actions);
+        }
+      }
+      ul.append(li);
+    });
     parent.append(ul);
   }
 
@@ -791,11 +863,11 @@
       const ctxSec = buildTraceSection("Context fed into ideation", counts.join(" · ") || "sources", false, `drop-${drop.id}-context`);
       appendContextGroup(ctxSec.body, "Phone ideas / explicit seeds", ctx.phoneIdeas);
       appendContextGroup(ctxSec.body, "Recent drop replies", ctx.dropReplies);
-      appendContextGroup(ctxSec.body, "Recent MultiImageClient prompts", ctx.miicRecentSamples);
-      appendContextGroup(ctxSec.body, "2022–2026 prompt archive samples", ctx.miicArchiveSamples);
-      appendContextGroup(ctxSec.body, "Favorited MultiImageClient prompts", ctx.miicFavorites);
-      appendContextGroup(ctxSec.body, "Recent MultiImageClient exchanges", ctx.miicExchanges);
-      appendContextGroup(ctxSec.body, "MultiImageClient goal loops", ctx.miicGoalLoops);
+      appendContextGroup(ctxSec.body, "Recent MultiImageClient prompts", ctx.miicRecentSamples, { dropId: drop.id, groupKey: "miicRecentSamples" });
+      appendContextGroup(ctxSec.body, "2022–2026 prompt archive samples", ctx.miicArchiveSamples, { dropId: drop.id, groupKey: "miicArchiveSamples" });
+      appendContextGroup(ctxSec.body, "Favorited MultiImageClient prompts", ctx.miicFavorites, { dropId: drop.id, groupKey: "miicFavorites" });
+      appendContextGroup(ctxSec.body, "Recent MultiImageClient exchanges", ctx.miicExchanges, { dropId: drop.id, groupKey: "miicExchanges" });
+      appendContextGroup(ctxSec.body, "MultiImageClient goal loops", ctx.miicGoalLoops, { dropId: drop.id, groupKey: "miicGoalLoops" });
       appendContextGroup(ctxSec.body, "X bookmarks & likes", [...(ctx.xBookmarks || []), ...(ctx.xLikes || [])]);
       appendContextGroup(ctxSec.body, "AI chats & voice/notes", [...(ctx.chats || []), ...(ctx.notes || [])]);
       appendContextGroup(ctxSec.body, "Manifold markets", ctx.manifoldMarkets);

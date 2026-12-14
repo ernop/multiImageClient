@@ -149,6 +149,10 @@ function makeSampleDrops() {
           chatsCount: 16,
           commitsCount: 10,
           miicRecentSamples: ['[vibecoders] Full multi-line prompt\nwith second line preserved intact.'],
+          miicArchiveSamples: [
+            '[2022 · gdocs-midjourney-all] A vast, dark seascape filled with blues and purples, depicting the Kraken sleeping deep below the surface.',
+            '[2022 · gdocs-midjourney-all] Ancient brass astrolabe floating above a misty harbor at dawn... [truncated]',
+          ],
           miicFavorites: ['[ave] Favorited prompt preserved in full.'],
         },
       },
@@ -247,6 +251,35 @@ async function dispatchStageSwipe(page, direction) {
               ideas: [
                 { id: 1, createdAtUtc: '2026-12-14T13:30:00Z', body: 'Try an architectural cutaway of a foghorn station.', status: 'queued', consumedByDropId: null },
               ],
+            }),
+          });
+        }
+        if (url.pathname === '/api/admin/prompt-archive/stats' && req.method() === 'GET') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ exists: true, totalPrompts: 14713, totalOccurrences: 18000, sources: [], years: [2022] }),
+          });
+        }
+        if (url.pathname === '/api/admin/prompt-archive/search' && req.method() === 'GET') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              exists: true,
+              totalMatching: 1,
+              page: 1,
+              pageSize: 25,
+              totalPages: 1,
+              items: [{
+                id: 4242,
+                promptText: 'Ancient brass astrolabe floating above a misty harbor at dawn with full restored text.',
+                kind: 'image',
+                charLen: 86,
+                occurrenceCount: 1,
+                sources: ['gdocs-midjourney-all'],
+                models: ['midjourney'],
+              }],
             }),
           });
         }
@@ -352,11 +385,18 @@ async function dispatchStageSwipe(page, direction) {
       assert.equal(ctxSummaryLayout.pillOverflowsRight, false, `${run.name}: Context summary badge stays within summary box.`);
       assert.ok(ctxSummaryLayout.titleWidth >= 140, `${run.name}: Context summary title stays wide enough to read.`);
 
-      // Expanding Context fed into ideation renders favorites and multi-line prompts without overflow.
+      // Expanding Context fed into ideation renders favorites, multi-line prompts, rerun actions, and archive lookup on truncated items.
       await page.locator('#drop-drop-comic-02-context > summary').click();
       const ctxText = await page.locator('#drop-drop-comic-02-context').textContent();
       assert.ok(ctxText.includes('Favorited MultiImageClient prompts'), `${run.name}: renders favorited prompts group.`);
       assert.ok(ctxText.includes('with second line preserved intact.'), `${run.name}: renders full multi-line prompt text.`);
+      const rerunHref = await page.locator('#drop-drop-comic-02-context a', { hasText: 'Rerun in composer' }).nth(1).getAttribute('href');
+      assert.equal(rerunHref, './?studioDrop=drop-comic-02&ctxGroup=miicArchiveSamples&ctxIndex=0', `${run.name}: archive prompt links to composer rerun.`);
+      const findHref = await page.locator('#drop-drop-comic-02-context a', { hasText: 'Find full prompt in archive' }).first().getAttribute('href');
+      assert.ok(findHref && findHref.startsWith('prompt-archive.html?q='), `${run.name}: truncated older trace item links to Prompt Archive search.`);
+      if (run.phone) {
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${run.name}: expanded context actions stay within viewport width.`);
+      }
 
       // Close drawer, then click "Page prompt" -> opens Final image prompts + ONLY the active page's prompt.
       await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
@@ -441,8 +481,39 @@ async function dispatchStageSwipe(page, direction) {
         assert.equal((await page.locator('#send-error').textContent()).trim(), '', `${run.name}: Open in composer must not show an error.`);
         assert.equal(new URL(page.url()).searchParams.has('studioDrop'), false, `${run.name}: studioDrop query param is cleared after loading.`);
 
+        // Rerunning an old archive prompt from Studio Context loads the raw prompt text without the [year · source] prefix.
+        await page.goto(new URL('studio.html', base).href);
+        await page.waitForSelector('#drop-drop-comic-02 .studio-actions button');
+        await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+        await page.locator('#drop-drop-comic-02-context > summary').click();
+        await Promise.all([
+          page.waitForURL((u) => !u.pathname.endsWith('studio.html')),
+          page.locator('#drop-drop-comic-02-context a[href*="ctxGroup=miicArchiveSamples"]').first().click(),
+        ]);
+        const expectedArchivePrompt = 'A vast, dark seascape filled with blues and purples, depicting the Kraken sleeping deep below the surface.';
+        await page.waitForFunction((expected) => {
+          const box = document.getElementById('prompt');
+          return Boolean(box && box.value === expected);
+        }, expectedArchivePrompt, { timeout: 10000 });
+        assert.equal((await page.locator('#send-error').textContent()).trim(), '', `${run.name}: Rerun in composer from context shows no error.`);
+        assert.equal(new URL(page.url()).searchParams.has('ctxGroup'), false, `${run.name}: ctxGroup query param is cleared after loading.`);
+
+        // Clicking "Find full prompt in archive" on a truncated pre-fix item opens prompt-archive.html and runs search.
+        await page.goto(new URL('studio.html', base).href);
+        await page.waitForSelector('#drop-drop-comic-02 .studio-actions button');
+        await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+        await page.locator('#drop-drop-comic-02-context > summary').click();
+        await Promise.all([
+          page.waitForURL((u) => u.pathname.endsWith('prompt-archive.html')),
+          page.locator('#drop-drop-comic-02-context a', { hasText: 'Find full prompt in archive' }).first().click(),
+        ]);
+        await page.waitForSelector('.pa-card');
+        assert.ok((await page.locator('#pa-query').inputValue()).includes('astrolabe'), `${run.name}: prompt-archive.html fills search box from ?q=.`);
+        assert.equal(await page.locator('#pa-sort').inputValue(), 'relevance', `${run.name}: ?q= search sorts by relevance.`);
+        assert.ok((await page.locator('.pa-card').first().textContent()).includes('full restored text'), `${run.name}: prompt-archive.html renders search result.`);
+
         assert.deepEqual(errors, []);
-        console.log(`PASS ${run.name}: Studio uses shared MultiImageViewer, cross-drop keyboard nav, live actions, and Open in composer.`);
+        console.log(`PASS ${run.name}: Studio viewer, Open in composer, Rerun old context prompt, and Find in archive.`);
         await context.close();
         continue;
       }
