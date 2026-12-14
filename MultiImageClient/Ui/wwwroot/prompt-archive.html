@@ -178,7 +178,9 @@
   }
   .pa-search-group {
     display: flex;
-    flex: 1 1 320px;
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: 100%;
     gap: 6px;
     align-items: center;
   }
@@ -192,6 +194,11 @@
     border: 2px solid #000000;
     border-radius: 5px;
     box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .pa-select {
+    text-overflow: ellipsis;
   }
   .pa-input::placeholder {
     color: #1d3b8b;
@@ -199,8 +206,9 @@
     font-weight: 500;
   }
   .pa-search-group .pa-input {
-    flex: 1 1 auto;
-    min-width: 180px;
+    flex: 1 1 0;
+    min-width: 0;
+    width: 0;
   }
   .pa-field {
     display: inline-flex;
@@ -209,6 +217,60 @@
     font-size: 13px;
     font-weight: 800;
     color: #000000;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .pa-filters-panel {
+    margin-top: 10px;
+    border: 1.5px solid #1d3b8b;
+    border-radius: 6px;
+    background: #ffffff;
+    overflow: hidden;
+  }
+  .pa-filters-summary {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding: 8px 10px;
+    font-size: 13px;
+    font-weight: 800;
+    color: #000000;
+    background: #eef3ff;
+    list-style: none;
+  }
+  .pa-filters-summary::-webkit-details-marker {
+    display: none;
+  }
+  .pa-filters-summary::before {
+    content: "▸";
+    margin-right: 4px;
+    display: inline-block;
+    transition: transform 0.12s ease;
+  }
+  .pa-filters-panel[open] > .pa-filters-summary::before {
+    transform: rotate(90deg);
+  }
+  .pa-filters-title {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+  .pa-filters-badge {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid #1d3b8b;
+    background: #ffffff;
+    color: #1d3b8b;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .pa-filters-body {
+    padding: 10px;
+    border-top: 1px solid #1d3b8b;
   }
   .pa-chips {
     display: flex;
@@ -459,6 +521,140 @@
   html[data-theme="dark"] .pa-badge-count { background: var(--accent); border-color: var(--accent); color: #fff; }
   html[data-theme="dark"] .pa-status-error { color: var(--err); }
   html[data-theme="dark"] .pa-empty-box { background: var(--err-bg); border-color: var(--err); color: var(--ink); }
+  html[data-theme="dark"] .pa-filters-panel { background: var(--card); border-color: var(--line); }
+  html[data-theme="dark"] .pa-filters-summary { background: var(--surface-hover); color: var(--ink); }
+  html[data-theme="dark"] .pa-filters-badge { background: var(--card); border-color: var(--accent); color: var(--accent-dark); }
+  html[data-theme="dark"] .pa-filters-body { border-top-color: var(--line); }
+
+  /* Mobile portrait and compact landscape: single 46 px header, search visible immediately above the fold, zero horizontal overflow. */
+  @media (max-width: 700px), (pointer: coarse) and (max-height: 560px), (hover: none) and (any-pointer: coarse) and (max-height: 560px) {
+    body.prompt-archive-page header {
+      flex-wrap: nowrap;
+      height: 46px;
+      padding: 0 max(10px, env(safe-area-inset-right, 0px)) 0 max(10px, env(safe-area-inset-left, 0px));
+      gap: 6px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      overscroll-behavior-x: contain;
+    }
+    body.prompt-archive-page header > * {
+      flex: 0 0 auto;
+      white-space: nowrap;
+    }
+    body.prompt-archive-page header h1 {
+      font-size: 15px;
+      gap: 6px;
+      align-items: center;
+    }
+    body.prompt-archive-page header .pa-page-badge {
+      font-size: 11px;
+      padding: 2px 6px;
+    }
+    body.prompt-archive-page header .pa-nav-links {
+      flex-wrap: nowrap;
+      gap: 6px;
+      margin-left: 0;
+    }
+    body.prompt-archive-page header .pa-nav-link,
+    body.prompt-archive-page header button {
+      min-height: 32px;
+      padding: 4px 9px;
+      font-size: 13px;
+    }
+    .pa-main {
+      padding: 10px max(10px, env(safe-area-inset-right, 0px)) 48px max(10px, env(safe-area-inset-left, 0px));
+    }
+    .pa-stats-strip {
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .pa-stat {
+      padding: 4px 8px;
+      gap: 4px;
+      border-width: 1px;
+    }
+    .pa-stat-val {
+      font-size: 14px;
+    }
+    .pa-stat-label {
+      font-size: 11px;
+    }
+    .pa-stats-actions {
+      margin-left: 0;
+      gap: 6px;
+    }
+    #pa-sync-btn {
+      padding: 4px 9px;
+      font-size: 12px;
+      min-height: 30px;
+    }
+    .pa-controls {
+      padding: 10px;
+      margin-bottom: 10px;
+    }
+    .pa-row {
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .pa-search-group .pa-input {
+      font-size: 16px;
+      min-height: 40px;
+      padding: 7px 10px;
+    }
+    .pa-search-group .pa-btn {
+      min-height: 40px;
+      padding: 7px 12px;
+    }
+    .pa-filters-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .pa-filters-grid .pa-field {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 3px;
+      width: 100%;
+    }
+    .pa-filters-grid .pa-field-wide {
+      grid-column: 1 / -1;
+    }
+    .pa-filters-grid .pa-select {
+      width: 100%;
+      font-size: 16px;
+      min-height: 38px;
+    }
+    .pa-status-bar {
+      padding: 7px 10px;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .pa-status-text {
+      font-size: 13px;
+    }
+    .pa-card {
+      padding: 10px 12px;
+    }
+    .pa-card-head {
+      gap: 6px;
+    }
+    .pa-card-date {
+      font-size: 14px;
+    }
+    .pa-badge {
+      white-space: normal;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .pa-card-actions {
+      margin-left: 0;
+      width: 100%;
+    }
+    .pa-card-actions .pa-btn {
+      min-height: 34px;
+    }
+  }
 </style>
 </head>
 <body class="prompt-archive-page">
@@ -466,29 +662,27 @@
   <h1>
     <a class="header-home" href="./" title="Back to composer">MultiImageClient</a>
     <span id="environment-name"></span>
-    <span class="pa-page-badge">Private Prompt Archive</span>
+    <span class="pa-page-badge">Prompt Archive</span>
   </h1>
   <nav class="pa-nav-links" aria-label="Archive navigation">
-    <span id="build-info" title="Running server build and relative update age."></span>
-    <button id="dark-mode-toggle" type="button" aria-pressed="false" title="Switch to dark mode (stored in this browser)">dark mode</button>
     <a class="pa-nav-link" href="./">Composer</a>
-    <a class="pa-nav-link" id="pa-admin-link" href="admin.html" hidden>Administration</a>
+    <a class="pa-nav-link" href="studio.html">Studio</a>
+    <button id="dark-mode-toggle" type="button" aria-pressed="false" title="Switch to dark mode (stored in this browser)">dark mode</button>
+    <a class="pa-nav-link" id="pa-admin-link" href="admin.html" hidden>Admin</a>
+    <span id="build-info" title="Running server build and relative update age."></span>
   </nav>
 </header>
 
 <main class="pa-main">
-  <section class="pa-stats-strip" aria-label="Archive totals">
-    <div class="pa-stat"><span class="pa-stat-val" id="stat-unique">—</span><span class="pa-stat-label">unique prompts</span></div>
-    <div class="pa-stat"><span class="pa-stat-val" id="stat-runs">—</span><span class="pa-stat-label">total runs</span></div>
-    <div class="pa-stat"><span class="pa-stat-val" id="stat-sources">—</span><span class="pa-stat-label">sources</span></div>
-    <div class="pa-stat"><span class="pa-stat-val" id="stat-span">—</span><span class="pa-stat-label">years</span></div>
-    <div class="pa-stats-actions">
-      <button type="button" class="pa-btn" id="pa-sync-btn" title="Import any new owner jobs and goal loops recorded on this instance">Sync this instance</button>
-      <span class="pa-status-text" id="pa-sync-status" role="status"></span>
+  <section class="pa-controls" aria-label="Search and random recall controls">
+    <div class="pa-row">
+      <form class="pa-search-group" id="pa-search-form" autocomplete="off">
+        <input type="search" class="pa-input" id="pa-query" enterkeyhint="search" placeholder="Search prompts (e.g. cathedral, comic)…" aria-label="Search prompts">
+        <button type="submit" class="pa-btn pa-btn-primary" id="pa-search-btn">Search</button>
+        <button type="button" class="pa-btn" id="pa-clear-query" hidden>Clear</button>
+      </form>
     </div>
-  </section>
 
-  <section class="pa-controls" aria-label="Random recall and search controls">
     <div class="pa-row">
       <button type="button" class="pa-btn pa-btn-primary" id="pa-random-btn">View 10 random prompts</button>
       <label class="pa-field">Count
@@ -499,62 +693,75 @@
         </select>
       </label>
       <button type="button" class="pa-btn pa-btn-sm" id="pa-reset-seen" hidden>Reset seen (0)</button>
-
-      <form class="pa-search-group" id="pa-search-form" autocomplete="off">
-        <input type="search" class="pa-input" id="pa-query" placeholder="Search full lifetime archive (e.g. cathedral, watercolor, comic, chess)…" aria-label="Search prompts">
-        <button type="submit" class="pa-btn pa-btn-primary" id="pa-search-btn">Search</button>
-        <button type="button" class="pa-btn" id="pa-clear-query" hidden>Clear</button>
-      </form>
     </div>
 
-    <div class="pa-row">
-      <label class="pa-field">Source
-        <select class="pa-select" id="pa-source">
-          <option value="">All sources</option>
-        </select>
-      </label>
-      <label class="pa-field">Year
-        <select class="pa-select" id="pa-year">
-          <option value="">All years</option>
-        </select>
-      </label>
-      <label class="pa-field">Kind
-        <select class="pa-select" id="pa-kind">
-          <option value="image" selected>Image prompts</option>
-          <option value="all">All kinds</option>
-          <option value="video">Video prompts</option>
-          <option value="goal">Goal loops</option>
-          <option value="describe">Describe instructions</option>
-        </select>
-      </label>
-      <label class="pa-field">Min length
-        <select class="pa-select" id="pa-min-chars">
-          <option value="">Any length</option>
-          <option value="40">40+ chars</option>
-          <option value="120">120+ chars</option>
-          <option value="300">300+ chars</option>
-        </select>
-      </label>
-      <label class="pa-field" id="pa-sort-wrap">Sort
-        <select class="pa-select" id="pa-sort">
-          <option value="relevance">Relevance</option>
-          <option value="newest">Newest first</option>
-          <option value="oldest">Oldest first</option>
-          <option value="most_used">Most repeated</option>
-          <option value="longest">Longest first</option>
-        </select>
-      </label>
-    </div>
+    <details class="pa-filters-panel" id="pa-filters-panel">
+      <summary class="pa-filters-summary">
+        <span class="pa-filters-title">Filters &amp; eras</span>
+        <span class="pa-filters-badge" id="pa-filters-badge">Image prompts</span>
+      </summary>
+      <div class="pa-filters-body">
+        <div class="pa-row pa-filters-grid">
+          <label class="pa-field pa-field-wide">Source
+            <select class="pa-select" id="pa-source">
+              <option value="">All sources</option>
+            </select>
+          </label>
+          <label class="pa-field">Year
+            <select class="pa-select" id="pa-year">
+              <option value="">All years</option>
+            </select>
+          </label>
+          <label class="pa-field">Kind
+            <select class="pa-select" id="pa-kind">
+              <option value="image" selected>Image prompts</option>
+              <option value="all">All kinds</option>
+              <option value="video">Video prompts</option>
+              <option value="goal">Goal loops</option>
+              <option value="describe">Describe instructions</option>
+            </select>
+          </label>
+          <label class="pa-field">Min length
+            <select class="pa-select" id="pa-min-chars">
+              <option value="">Any length</option>
+              <option value="40">40+ chars</option>
+              <option value="120">120+ chars</option>
+              <option value="300">300+ chars</option>
+            </select>
+          </label>
+          <label class="pa-field" id="pa-sort-wrap">Sort
+            <select class="pa-select" id="pa-sort">
+              <option value="relevance">Relevance</option>
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+              <option value="most_used">Most repeated</option>
+              <option value="longest">Longest first</option>
+            </select>
+          </label>
+        </div>
 
-    <div class="pa-row pa-chips" id="pa-presets" aria-label="Quick era and source filters">
-      <span class="pa-chip-label">Quick era / source:</span>
-      <button type="button" class="pa-chip active" data-preset="">All sources</button>
-      <button type="button" class="pa-chip" data-preset="gdocs-midjourney-all,gdocs-midjourney-physiognomy">Midjourney (2022–2023)</button>
-      <button type="button" class="pa-chip" data-preset="gdocs-early-2022">Early 2022 Doc</button>
-      <button type="button" class="pa-chip" data-preset="gdocs-hard-prompts">Hard Prompts (2023)</button>
-      <button type="button" class="pa-chip" data-preset="ideogram-archive">Ideogram (2024–2026)</button>
-      <button type="button" class="pa-chip" data-preset="chatgpt-images">ChatGPT Images</button>
-      <button type="button" class="pa-chip" data-preset="mic-local,mic-ave,mic-vibecoders">MultiImageClient</button>
+        <div class="pa-row pa-chips" id="pa-presets" aria-label="Quick era and source filters">
+          <span class="pa-chip-label">Quick era / source:</span>
+          <button type="button" class="pa-chip active" data-preset="">All sources</button>
+          <button type="button" class="pa-chip" data-preset="gdocs-midjourney-all,gdocs-midjourney-physiognomy">Midjourney (2022–2023)</button>
+          <button type="button" class="pa-chip" data-preset="gdocs-early-2022">Early 2022 Doc</button>
+          <button type="button" class="pa-chip" data-preset="gdocs-hard-prompts">Hard Prompts (2023)</button>
+          <button type="button" class="pa-chip" data-preset="ideogram-archive">Ideogram (2024–2026)</button>
+          <button type="button" class="pa-chip" data-preset="chatgpt-images">ChatGPT Images</button>
+          <button type="button" class="pa-chip" data-preset="mic-local,mic-ave,mic-vibecoders">MultiImageClient</button>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <section class="pa-stats-strip" aria-label="Archive totals">
+    <div class="pa-stat"><span class="pa-stat-val" id="stat-unique">—</span><span class="pa-stat-label">unique prompts</span></div>
+    <div class="pa-stat"><span class="pa-stat-val" id="stat-runs">—</span><span class="pa-stat-label">total runs</span></div>
+    <div class="pa-stat"><span class="pa-stat-val" id="stat-sources">—</span><span class="pa-stat-label">sources</span></div>
+    <div class="pa-stat"><span class="pa-stat-val" id="stat-span">—</span><span class="pa-stat-label">years</span></div>
+    <div class="pa-stats-actions">
+      <button type="button" class="pa-btn" id="pa-sync-btn" title="Import any new owner jobs and goal loops recorded on this instance">Sync this instance</button>
+      <span class="pa-status-text" id="pa-sync-status" role="status"></span>
     </div>
   </section>
 
@@ -597,6 +804,6 @@
 
 <script src="build-badge.js?v=20261126-build-telemetry"></script>
 <script src="telemetry.js?v=20261126-build-telemetry"></script>
-<script src="prompt-archive.js?v=20261214-studio-rerun-prompts"></script>
+<script src="prompt-archive.js?v=20261214-archive-mobile-search"></script>
 </body>
 </html>

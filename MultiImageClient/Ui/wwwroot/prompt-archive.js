@@ -23,15 +23,49 @@
     return node;
   }
 
+  async function readApiResponse(resp) {
+    let rawText = "";
+    try {
+      rawText = await resp.text();
+    } catch {
+      rawText = "";
+    }
+    const trimmed = rawText.trim();
+    if (trimmed.length > 0) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return {
+            ok: resp.ok,
+            status: resp.status,
+            json: true,
+            data: parsed,
+            error: typeof parsed.error === "string" ? parsed.error : "",
+          };
+        }
+      } catch {
+        // Non-JSON proxy or HTML error page
+      }
+    }
+    return {
+      ok: false,
+      status: resp.status,
+      json: false,
+      data: null,
+      error: resp.ok
+        ? `Unexpected non-JSON response (HTTP ${resp.status}).`
+        : (trimmed.slice(0, 180) || `Request failed (HTTP ${resp.status}).`),
+    };
+  }
+
   async function apiGet(path) {
     const resp = await fetch(path, { cache: "no-store" });
     if (resp.status === 401) { location.reload(); return null; }
-    if (!resp.ok) {
-      let msg = `Request failed (${resp.status}).`;
-      try { const data = await resp.json(); if (data?.error) msg = data.error; } catch {}
-      throw new Error(msg);
+    const parsed = await readApiResponse(resp);
+    if (!parsed.ok) {
+      throw new Error(parsed.error || `Request failed (${parsed.status}).`);
     }
-    return resp.json();
+    return parsed.data;
   }
 
   async function apiPost(path) {
@@ -41,12 +75,11 @@
       headers: { "X-Mic-Manage": "1" },
     });
     if (resp.status === 401) { location.reload(); return null; }
-    if (!resp.ok) {
-      let msg = `Request failed (${resp.status}).`;
-      try { const data = await resp.json(); if (data?.error) msg = data.error; } catch {}
-      throw new Error(msg);
+    const parsed = await readApiResponse(resp);
+    if (!parsed.ok) {
+      throw new Error(parsed.error || `Request failed (${parsed.status}).`);
     }
-    return resp.json();
+    return parsed.data;
   }
 
   function formatDate(utc) {
@@ -94,10 +127,53 @@
     resetBtn.textContent = `Reset seen (${seen})`;
   }
 
-  function setStatus(message, isError = false) {
+  function isCompactViewport() {
+    return window.innerWidth <= 700 || window.innerHeight <= 560;
+  }
+
+  function updateFiltersBadge() {
+    const badge = $("pa-filters-badge");
+    if (!badge) return;
+    const parts = [];
+    if (state.activePreset) {
+      const chip = $("pa-presets")?.querySelector(".pa-chip.active");
+      if (chip) parts.push(chip.textContent.trim());
+    } else if ($("pa-source")?.value) {
+      parts.push(state.sourceLabels.get($("pa-source").value) || $("pa-source").value);
+    }
+    const year = $("pa-year")?.value;
+    if (year !== "") parts.push(year === "0" ? "Undated" : year);
+    const kindSel = $("pa-kind");
+    if (kindSel && kindSel.value) {
+      parts.push(kindSel.options[kindSel.selectedIndex]?.textContent.trim() || kindSel.value);
+    }
+    const minChars = $("pa-min-chars")?.value;
+    if (minChars) parts.push(`${minChars}+ chars`);
+    badge.textContent = parts.join(" · ") || "All prompts";
+  }
+
+  function syncQueryUrl(query) {
+    const clean = String(query || "").trim();
+    const url = new URL(location.href);
+    if (clean) url.searchParams.set("q", clean);
+    else url.searchParams.delete("q");
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }
+
+  function setStatus(message, isError = false, retryFn = null) {
     const elStatus = $("pa-status");
     elStatus.textContent = message;
     elStatus.classList.toggle("pa-status-error", isError);
+    const topActions = $("pa-top-actions");
+    const existingRetry = $("pa-retry-btn");
+    if (existingRetry) existingRetry.remove();
+    if (isError && typeof retryFn === "function" && topActions) {
+      const retryBtn = el("button", "pa-btn pa-btn-sm", "Retry");
+      retryBtn.id = "pa-retry-btn";
+      retryBtn.type = "button";
+      retryBtn.addEventListener("click", () => retryFn());
+      topActions.append(retryBtn);
+    }
   }
 
   function renderStats(stats) {
@@ -401,7 +477,7 @@
         setStatus(`Showing ${items.length} random prompts out of ${fmt.format(data.matchingCount)} matching${note}.`);
       }
     } catch (err) {
-      setStatus(err.message, true);
+      setStatus(err.message, true, () => loadRandom());
     }
   }
 
@@ -415,6 +491,7 @@
     params.set("sort", $("pa-sort").value);
     params.set("page", String(state.page));
     params.set("pageSize", String(state.pageSize));
+    syncQueryUrl($("pa-query").value);
 
     setStatus("Searching archive…");
     try {
@@ -447,7 +524,7 @@
         $("pa-next-page").disabled = data.page >= state.totalPages;
       }
     } catch (err) {
-      setStatus(err.message, true);
+      setStatus(err.message, true, () => loadSearch(state.page));
     }
   }
 
@@ -459,12 +536,14 @@
     if (presetValue) {
       $("pa-source").value = "";
     }
+    updateFiltersBadge();
   }
 
   function rerunCurrentMode() {
     state.seenRandomIds = [];
     updateRandomLabels();
-    if (state.mode === "search") {
+    updateFiltersBadge();
+    if (state.mode === "search" || $("pa-query").value.trim().length > 0) {
       loadSearch(1);
     } else {
       loadRandom();
@@ -477,6 +556,12 @@
       adminLink.href = window.MicEnvironment.adminUrl;
       adminLink.hidden = false;
     }
+
+    const filtersPanel = $("pa-filters-panel");
+    if (filtersPanel && !isCompactViewport()) {
+      filtersPanel.open = true;
+    }
+    updateFiltersBadge();
 
     $("pa-random-btn").addEventListener("click", () => loadRandom());
     $("pa-reroll-top").addEventListener("click", () => loadRandom());
@@ -493,6 +578,10 @@
     $("pa-search-form").addEventListener("submit", e => {
       e.preventDefault();
       $("pa-clear-query").hidden = !$("pa-query").value.trim();
+      if (isCompactViewport()) {
+        $("pa-query").blur();
+        if (filtersPanel) filtersPanel.open = false;
+      }
       loadSearch(1);
     });
     $("pa-query").addEventListener("input", () => {
@@ -501,6 +590,7 @@
     $("pa-clear-query").addEventListener("click", () => {
       $("pa-query").value = "";
       $("pa-clear-query").hidden = true;
+      syncQueryUrl("");
       state.seenRandomIds = [];
       loadRandom();
     });
@@ -570,6 +660,7 @@
       const stats = await apiGet("api/admin/prompt-archive/stats");
       if (!stats) return;
       renderStats(stats);
+      updateFiltersBadge();
       if (stats.exists) {
         const initialQuery = (new URLSearchParams(location.search).get("q") || "").trim();
         if (initialQuery) {
@@ -582,7 +673,7 @@
         }
       }
     } catch (err) {
-      setStatus(err.message, true);
+      setStatus(err.message, true, () => location.reload());
     }
   }
 
