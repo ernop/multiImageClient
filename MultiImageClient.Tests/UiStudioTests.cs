@@ -155,7 +155,19 @@ public sealed class UiStudioTests
                 PlanningTrace = badTraceDoc.RootElement.Clone(),
             }));
         }
-        var giantString = JsonSerializer.Serialize(new { padding = new string('x', 205_000) });
+        var largeValidString = JsonSerializer.Serialize(new { padding = new string('x', 250_000) });
+        using (var largeValidDoc = JsonDocument.Parse(largeValidString))
+        {
+            store.UpsertDrop(SampleDrop("drop-large-trace") with
+            {
+                PlanningTrace = largeValidDoc.RootElement.Clone(),
+            });
+            var storedLarge = store.GetDrop("drop-large-trace");
+            Assert.NotNull(storedLarge);
+            Assert.True(storedLarge!.PlanningTrace.HasValue);
+            Assert.Equal(250_000, storedLarge.PlanningTrace!.Value.GetProperty("padding").GetString()!.Length);
+        }
+        var giantString = JsonSerializer.Serialize(new { padding = new string('x', 515_000) });
         using (var giantDoc = JsonDocument.Parse(giantString))
         {
             Assert.Throws<InvalidDataException>(() => store.UpsertDrop(SampleDrop("drop-huge-trace") with

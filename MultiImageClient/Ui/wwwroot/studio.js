@@ -777,6 +777,7 @@
       const counts = [];
       if (ctx.phoneIdeas?.length) counts.push(`${ctx.phoneIdeas.length} idea`);
       if (ctx.miicRecentCount) counts.push(`${ctx.miicRecentCount} miic`);
+      if (ctx.miicFavoritesCount) counts.push(`${ctx.miicFavoritesCount} fav`);
       if (ctx.xBookmarksCount) counts.push(`${ctx.xBookmarksCount} bmk`);
       if (ctx.xLikesCount) counts.push(`${ctx.xLikesCount} likes`);
       if (ctx.chatsCount) counts.push(`${ctx.chatsCount} chats`);
@@ -786,6 +787,9 @@
       appendContextGroup(ctxSec.body, "Recent drop replies", ctx.dropReplies);
       appendContextGroup(ctxSec.body, "Recent MultiImageClient prompts", ctx.miicRecentSamples);
       appendContextGroup(ctxSec.body, "2022–2026 prompt archive samples", ctx.miicArchiveSamples);
+      appendContextGroup(ctxSec.body, "Favorited MultiImageClient prompts", ctx.miicFavorites);
+      appendContextGroup(ctxSec.body, "Recent MultiImageClient exchanges", ctx.miicExchanges);
+      appendContextGroup(ctxSec.body, "MultiImageClient goal loops", ctx.miicGoalLoops);
       appendContextGroup(ctxSec.body, "X bookmarks & likes", [...(ctx.xBookmarks || []), ...(ctx.xLikes || [])]);
       appendContextGroup(ctxSec.body, "AI chats & voice/notes", [...(ctx.chats || []), ...(ctx.notes || [])]);
       appendContextGroup(ctxSec.body, "Manifold markets", ctx.manifoldMarkets);

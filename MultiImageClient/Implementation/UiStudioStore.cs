@@ -109,7 +109,7 @@ namespace MultiImageClient
         private const int MaxPageSize = 50;
         private const int MaxDropPages = 12;
         private const int MaxBodyChars = 4000;
-        private const int MaxPlanningTraceChars = 200_000;
+        private const int MaxPlanningTraceChars = 512_000;
 
         private static readonly Regex DropIdRegex = new(@"\A[A-Za-z0-9_-]{4,64}\z", RegexOptions.Compiled);
         private static readonly HashSet<string> AllowedFilters = new(StringComparer.Ordinal) { "unread", "all", "loved" };

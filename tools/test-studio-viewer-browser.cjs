@@ -141,6 +141,16 @@ function makeSampleDrops() {
         planningNotes: 'Long rationale exploring estuary atmosphere and pacing across two silent panels.',
         splitInstruction: 'Keep each page wordless with strong silhouette contrast.',
         splitPlan: { imageCount: 2, suggestedShape: 'portrait', reason: 'Two beats fit boarding and mid-channel.' },
+        contextSummary: {
+          miicRecentCount: 12,
+          miicFavoritesCount: 5,
+          xBookmarksCount: 12,
+          xLikesCount: 6,
+          chatsCount: 16,
+          commitsCount: 10,
+          miicRecentSamples: ['[vibecoders] Full multi-line prompt\nwith second line preserved intact.'],
+          miicFavorites: ['[ave] Favorited prompt preserved in full.'],
+        },
       },
       estimatedCostUsd: 0.08,
       localJobIds: ['studio-test-comic'],
@@ -313,8 +323,32 @@ async function dispatchStageSwipe(page, direction) {
         const secs = [...document.querySelectorAll('#drop-drop-comic-02 details.studio-trace-section')];
         return { total: secs.length, openCount: secs.filter((d) => d.open).length };
       });
-      assert.ok(traceStates.total >= 3, `${run.name}: comic reasoning drawer renders trace/prompt accordions.`);
+      assert.ok(traceStates.total >= 4, `${run.name}: comic reasoning drawer renders trace/prompt accordions.`);
       assert.equal(traceStates.openCount, 0, `${run.name}: every trace/prompt accordion starts collapsed inside Prompt & reasoning.`);
+
+      // Long context summary badge wraps cleanly without overlapping the summary title on mobile.
+      const ctxSummaryLayout = await page.evaluate(() => {
+        const sum = document.querySelector('#drop-drop-comic-02-context > summary');
+        const title = sum.querySelector('.studio-trace-summary-title').getBoundingClientRect();
+        const pill = sum.querySelector('.studio-pill').getBoundingClientRect();
+        const sumRect = sum.getBoundingClientRect();
+        const horizOverlap = Math.min(title.right, pill.right) - Math.max(title.left, pill.left);
+        const vertOverlap = Math.min(title.bottom, pill.bottom) - Math.max(title.top, pill.top);
+        return {
+          overlaps: horizOverlap > 1 && vertOverlap > 1,
+          pillOverflowsRight: pill.right > sumRect.right + 1,
+          titleWidth: Math.round(title.width),
+        };
+      });
+      assert.equal(ctxSummaryLayout.overlaps, false, `${run.name}: Context fed into ideation badge must not overlap title.`);
+      assert.equal(ctxSummaryLayout.pillOverflowsRight, false, `${run.name}: Context summary badge stays within summary box.`);
+      assert.ok(ctxSummaryLayout.titleWidth >= 140, `${run.name}: Context summary title stays wide enough to read.`);
+
+      // Expanding Context fed into ideation renders favorites and multi-line prompts without overflow.
+      await page.locator('#drop-drop-comic-02-context > summary').click();
+      const ctxText = await page.locator('#drop-drop-comic-02-context').textContent();
+      assert.ok(ctxText.includes('Favorited MultiImageClient prompts'), `${run.name}: renders favorited prompts group.`);
+      assert.ok(ctxText.includes('with second line preserved intact.'), `${run.name}: renders full multi-line prompt text.`);
 
       // Close drawer, then click "Page prompt" -> opens Final image prompts + ONLY the active page's prompt.
       await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
