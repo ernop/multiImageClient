@@ -127,15 +127,44 @@
     padding: 12px;
     margin-bottom: 14px;
   }
-  .studio-idea-head {
+  .studio-idea-panel {
+    padding: 0;
+    overflow: hidden;
+  }
+  .studio-idea-summary {
+    cursor: pointer;
+    min-height: 44px;
+    padding: 8px 12px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-bottom: 8px;
+    list-style: none;
+    background: var(--card);
   }
-  .studio-idea-head strong {
+  .studio-idea-summary::-webkit-details-marker {
+    display: none;
+  }
+  .studio-idea-summary::before {
+    content: "▸";
+    margin-right: 4px;
+    display: inline-block;
+    transition: transform 0.12s ease;
+  }
+  .studio-idea-panel[open] > .studio-idea-summary {
+    background: var(--surface-alt);
+    border-bottom: 1px solid var(--line-subtle);
+  }
+  .studio-idea-panel[open] > .studio-idea-summary::before {
+    transform: rotate(90deg);
+  }
+  .studio-idea-summary-title {
     font-size: 15px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .studio-idea-body {
+    padding: 12px;
   }
   .studio-textarea {
     width: 100%;
@@ -265,6 +294,8 @@
     word-break: break-word;
     margin: 0;
     padding: 8px 10px;
+    max-height: 8em;
+    overflow: auto;
     background: var(--card);
     border: 1px solid var(--err);
     border-radius: 6px;
@@ -518,19 +549,22 @@
 </header>
 
 <main class="studio-main">
-  <section class="studio-panel" aria-label="New creative idea or feedback">
-    <div class="studio-idea-head">
-      <strong>New idea or direction</strong>
-      <button id="studio-ideas-toggle" type="button" class="studio-btn" aria-expanded="false" hidden>ideas</button>
+  <details id="studio-idea-panel" class="studio-panel studio-idea-panel" aria-label="New creative idea or feedback">
+    <summary class="studio-idea-summary">
+      <strong class="studio-idea-summary-title">New idea or direction</strong>
+      <span id="studio-ideas-summary-badge" class="studio-pill" hidden></span>
+    </summary>
+    <div class="studio-idea-body">
+      <textarea id="studio-idea-input" class="studio-textarea" maxlength="4000"
+        placeholder="Drop a fresh premise, comic arc, style request, historical rabbit hole, or general feedback for Overseer..."></textarea>
+      <div class="studio-idea-actions">
+        <button id="studio-idea-send" type="button" class="studio-btn studio-btn-primary">Send idea</button>
+        <button id="studio-ideas-toggle" type="button" class="studio-btn" aria-expanded="false" hidden>ideas</button>
+        <span id="studio-idea-status" class="studio-status-inline" role="status"></span>
+      </div>
+      <div id="studio-ideas-list" class="studio-ideas-list" hidden></div>
     </div>
-    <textarea id="studio-idea-input" class="studio-textarea" maxlength="4000"
-      placeholder="Drop a fresh premise, comic arc, style request, historical rabbit hole, or general feedback for Overseer..."></textarea>
-    <div class="studio-idea-actions">
-      <button id="studio-idea-send" type="button" class="studio-btn studio-btn-primary">Send idea</button>
-      <span id="studio-idea-status" class="studio-status-inline" role="status"></span>
-    </div>
-    <div id="studio-ideas-list" class="studio-ideas-list" hidden></div>
-  </section>
+  </details>
 
   <div class="studio-filter-bar" role="toolbar" aria-label="Filter studio drops">
     <button id="filter-unread" type="button" class="studio-btn active" data-filter="unread">Unread</button>
@@ -549,6 +583,6 @@
 
 <script src="telemetry.js?v=20261126"></script>
 <script src="viewer.js?v=20261214-landscape-viewer"></script>
-<script src="studio.js?v=20261214-studio-viewer"></script>
+<script src="studio.js?v=20261214-studio-collapsed"></script>
 </body>
 </html>

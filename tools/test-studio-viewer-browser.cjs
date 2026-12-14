@@ -137,6 +137,11 @@ function makeSampleDrops() {
           generator: 'gpt26-flare',
         },
       ],
+      planningTrace: {
+        planningNotes: 'Long rationale exploring estuary atmosphere and pacing across two silent panels.',
+        splitInstruction: 'Keep each page wordless with strong silhouette contrast.',
+        splitPlan: { imageCount: 2, suggestedShape: 'portrait', reason: 'Two beats fit boarding and mid-channel.' },
+      },
       estimatedCostUsd: 0.08,
       localJobIds: ['studio-test-comic'],
       seenAtUtc: null,
@@ -144,6 +149,31 @@ function makeSampleDrops() {
       replies: [],
       status: 'published',
       errorMessage: '',
+    },
+    {
+      id: 'drop-rejected-03',
+      createdAtUtc: '2026-12-14T11:00:00Z',
+      title: 'Rejected Test Concept',
+      kind: 'single',
+      mode: 'surprise',
+      styleLabel: 'Woodcut',
+      authorModel: 'Gemini 4 Neon',
+      imageModels: ['Nano Banana 3'],
+      splitWriterModel: '',
+      studioNote: 'Attempt rejected by upstream safety filter.',
+      sparks: ['woodcut'],
+      sourcePrompt: 'An engraving of a lighthouse in a gale.',
+      pages: [],
+      planningTrace: {
+        planningNotes: 'Detailed author rationale that must stay collapsed until expanded.',
+      },
+      estimatedCostUsd: 0,
+      localJobIds: [],
+      seenAtUtc: null,
+      rating: '',
+      replies: [],
+      status: 'rejected',
+      errorMessage: 'Upstream provider rejected request.',
     },
   ];
 }
@@ -199,7 +229,15 @@ async function dispatchStageSwipe(page, direction) {
           return route.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({ drops, unreadCount, totalCount: drops.length, lovedCount, ideas: [] }),
+            body: JSON.stringify({
+              drops,
+              unreadCount,
+              totalCount: drops.length,
+              lovedCount,
+              ideas: [
+                { id: 1, createdAtUtc: '2026-12-14T13:30:00Z', body: 'Try an architectural cutaway of a foghorn station.', status: 'queued', consumedByDropId: null },
+              ],
+            }),
           });
         }
         const seenMatch = /^\/api\/admin\/studio\/drops\/([^/]+)\/seen$/.exec(url.pathname);
@@ -255,6 +293,43 @@ async function dispatchStageSwipe(page, direction) {
 
       // Legacy #studio-lightbox must be gone.
       assert.equal(await page.locator('#studio-lightbox').count(), 0, `${run.name}: legacy #studio-lightbox removed.`);
+
+      // Default collapsed sections keep the initial page short: idea panel closed with queued badge,
+      // and zero drawers open by default (including on rejected drops).
+      const initialCollapsed = await page.evaluate(() => ({
+        ideaPanelOpen: document.getElementById('studio-idea-panel').open,
+        ideaBadge: document.getElementById('studio-ideas-summary-badge').textContent,
+        openDrawers: document.querySelectorAll('.studio-drawer').length,
+        rejectedHasBox: Boolean(document.querySelector('#drop-drop-rejected-03 .studio-rejection-box')),
+      }));
+      assert.equal(initialCollapsed.ideaPanelOpen, false, `${run.name}: New idea panel starts collapsed.`);
+      assert.equal(initialCollapsed.ideaBadge, '1 queued', `${run.name}: collapsed New idea summary shows queued count.`);
+      assert.equal(initialCollapsed.openDrawers, 0, `${run.name}: no Prompt & reasoning drawer opens by default (including rejected drops).`);
+      assert.equal(initialCollapsed.rejectedHasBox, true, `${run.name}: rejected drop keeps compact rejection box visible.`);
+
+      // Opening Prompt & reasoning on the comic drop leaves all nested trace/prompt accordions closed by default.
+      await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+      const traceStates = await page.evaluate(() => {
+        const secs = [...document.querySelectorAll('#drop-drop-comic-02 details.studio-trace-section')];
+        return { total: secs.length, openCount: secs.filter((d) => d.open).length };
+      });
+      assert.ok(traceStates.total >= 3, `${run.name}: comic reasoning drawer renders trace/prompt accordions.`);
+      assert.equal(traceStates.openCount, 0, `${run.name}: every trace/prompt accordion starts collapsed inside Prompt & reasoning.`);
+
+      // Close drawer, then click "Page prompt" -> opens Final image prompts + ONLY the active page's prompt.
+      await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+      await page.locator('#drop-drop-comic-02 .studio-comic-bar button', { hasText: 'Page prompt' }).click();
+      const pagePromptState = await page.evaluate(() => ({
+        finalOpen: Boolean(document.getElementById('drop-drop-comic-02-final-prompts')?.open),
+        p1Open: Boolean(document.getElementById('drop-drop-comic-02-prompt-p1')?.open),
+        p2Open: Boolean(document.getElementById('drop-drop-comic-02-prompt-p2')?.open),
+        planOpen: Boolean(document.getElementById('drop-drop-comic-02-plan')?.open),
+      }));
+      assert.equal(pagePromptState.finalOpen, true, `${run.name}: Page prompt opens Final image prompts.`);
+      assert.equal(pagePromptState.p1Open, true, `${run.name}: Page prompt opens the active page.`);
+      assert.equal(pagePromptState.p2Open, false, `${run.name}: Page prompt keeps non-active pages closed.`);
+      assert.equal(pagePromptState.planOpen, false, `${run.name}: Page prompt keeps Planning reasoning closed.`);
+      await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
 
       if (run.phone) {
         const headerMetrics = await page.evaluate(() => ({

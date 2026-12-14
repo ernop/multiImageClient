@@ -33,6 +33,7 @@ Provide an owner-only (`ernie`) mobile-friendly subpage (`studio.html`) inside M
 - Walking order spans every rendered page of every visible drop in feed order (`groupId = drop.id`), supporting swipe stepping, keyboard arrows, `Ctrl+Left/Right` and `Ctrl+Wheel` drop jumps, `PageUp`/`PageDown`, `Ctrl+PageUp`/`Ctrl+PageDown` halfway jumps, `Home`/`End`, wheel stepping, mouse side buttons, `f` fullscreen, `?` shortcut help, phone Back-button exit, and atomic preview-first preloading.
 - On portrait and landscape phones (`PhoneLayoutQuery`), tapping any Studio image opens directly into edge-to-edge `#000` `.mobile-fullscreen` with safe-area padding, subtle top-right frosted `details` and `×` controls that hide on stage tap, sticky `fullscreen`/`close ×` controls in details mode, deduplicated drop/page titles, live Love/Meh/Mark seen actions, and inline retry/details recovery on load failure.
 - On phones, Studio's `<header>` uses a single 46 px horizontally scrolling row matching the composer header.
+- To keep the initial page short and artwork-first, the top **New idea or direction** panel (`#studio-idea-panel`) starts collapsed (showing a summary badge with the queued count), every drop's **Prompt & reasoning** drawer (including rejected/failed drops, whose compact rejection reason box stays bounded to `8em`) starts closed, and every nested `<details class="studio-trace-section">` inside **Prompt & reasoning** starts collapsed until expanded (while a comic card's **Page prompt** button opens only `Final image prompts` and the active page).
 
 ## Files
 

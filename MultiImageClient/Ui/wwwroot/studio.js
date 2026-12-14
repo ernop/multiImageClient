@@ -30,7 +30,7 @@
     pageIndexByDrop: new Map(),
     viewModeByDrop: new Map(), // "page" | "all"
     openNoteDrops: new Set(),
-    closedNoteDrops: new Set(),
+    openTraceIds: new Set(),
     openReplyDrops: new Set(),
     showAllIdeas: false,
     viewerNeedsFeedSync: false,
@@ -138,13 +138,23 @@
   function renderIdeas() {
     const listEl = $("studio-ideas-list");
     const toggleBtn = $("studio-ideas-toggle");
+    const summaryBadge = $("studio-ideas-summary-badge");
     const ideas = state.ideas || [];
     if (ideas.length === 0) {
       listEl.hidden = true;
       toggleBtn.hidden = true;
+      if (summaryBadge) {
+        summaryBadge.hidden = true;
+        summaryBadge.textContent = "";
+      }
       return;
     }
     const queuedCount = ideas.filter((i) => i.status === "queued").length;
+    if (summaryBadge) {
+      summaryBadge.hidden = false;
+      summaryBadge.className = `studio-pill${queuedCount > 0 ? " queued" : ""}`;
+      summaryBadge.textContent = queuedCount > 0 ? `${queuedCount} queued` : `${ideas.length} recent`;
+    }
     toggleBtn.hidden = false;
     toggleBtn.textContent = queuedCount > 0 ? `${queuedCount} queued · ${ideas.length} total` : `${ideas.length} recent ideas`;
     toggleBtn.setAttribute("aria-expanded", String(state.showAllIdeas));
@@ -444,12 +454,15 @@
         pagePromptBtn.style.minHeight = "32px";
         pagePromptBtn.style.padding = "4px 10px";
         pagePromptBtn.addEventListener("click", () => {
+          const finalId = `drop-${drop.id}-final-prompts`;
+          const pageId = `drop-${drop.id}-prompt-p${currentPage.pageNum ?? currentIdx + 1}`;
           state.openNoteDrops.add(drop.id);
+          state.openTraceIds.add(finalId);
+          state.openTraceIds.add(pageId);
           if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
           renderDrops();
-          const target = document.getElementById(`drop-${drop.id}-prompt-p${currentPage.pageNum}`);
+          const target = document.getElementById(pageId);
           if (target) {
-            target.open = true;
             target.scrollIntoView({ behavior: "smooth", block: "nearest" });
           }
         });
@@ -559,23 +572,20 @@
       renderDrops();
     });
 
-    const noteOpen = isRejected ? !state.closedNoteDrops.has(drop.id) : state.openNoteDrops.has(drop.id);
+    const noteOpen = state.openNoteDrops.has(drop.id);
     const noteBtn = el("button", `studio-btn${noteOpen ? " active" : ""}`, "Prompt & reasoning");
     noteBtn.type = "button";
     noteBtn.setAttribute("aria-expanded", String(noteOpen));
     noteBtn.addEventListener("click", () => {
-      if (isRejected) {
-        if (noteOpen) state.closedNoteDrops.add(drop.id);
-        else {
-          state.closedNoteDrops.delete(drop.id);
-          if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
+      if (noteOpen) {
+        state.openNoteDrops.delete(drop.id);
+        const prefix = `drop-${drop.id}-`;
+        for (const id of [...state.openTraceIds]) {
+          if (id.startsWith(prefix)) state.openTraceIds.delete(id);
         }
       } else {
-        if (noteOpen) state.openNoteDrops.delete(drop.id);
-        else {
-          state.openNoteDrops.add(drop.id);
-          if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
-        }
+        state.openNoteDrops.add(drop.id);
+        if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
       }
       renderDrops();
     });
@@ -640,8 +650,14 @@
 
   function buildTraceSection(title, badgeText, openByDefault, id) {
     const details = el("details", "studio-trace-section");
-    if (openByDefault) details.open = true;
     if (id) details.id = id;
+    if (openByDefault || (id && state.openTraceIds.has(id))) details.open = true;
+    if (id) {
+      details.addEventListener("toggle", () => {
+        if (details.open) state.openTraceIds.add(id);
+        else state.openTraceIds.delete(id);
+      });
+    }
     const summary = el("summary");
     summary.append(el("span", "studio-trace-summary-title", title));
     if (badgeText) summary.append(el("span", "studio-pill", badgeText));
@@ -727,7 +743,7 @@
     drawer.append(details);
 
     if (trace.planningNotes) {
-      const planSec = buildTraceSection("Planning reasoning (Why this idea?)", "author rationale", true);
+      const planSec = buildTraceSection("Planning reasoning (Why this idea?)", "author rationale", false, `drop-${drop.id}-plan`);
       planSec.body.append(el("p", "studio-note-body", trace.planningNotes));
       drawer.append(planSec.details);
     }
@@ -736,7 +752,7 @@
     if (steps.length > 0) {
       const totalChars = steps.reduce((acc, s) => acc + (s.thinking ? String(s.thinking).length : 0), 0);
       const badge = `${steps.length} step${steps.length === 1 ? "" : "s"} · ${Math.max(1, Math.round(totalChars / 1000))}k chars`;
-      const thinkSec = buildTraceSection("Model thinking & research trace", badge, false);
+      const thinkSec = buildTraceSection("Model thinking & research trace", badge, false, `drop-${drop.id}-thinking`);
       steps.forEach((step, idx) => {
         const card = el("div", "studio-trace-step");
         const header = el("div", "studio-drop-meta");
@@ -765,7 +781,7 @@
       if (ctx.xLikesCount) counts.push(`${ctx.xLikesCount} likes`);
       if (ctx.chatsCount) counts.push(`${ctx.chatsCount} chats`);
       if (ctx.commitsCount) counts.push(`${ctx.commitsCount} commits`);
-      const ctxSec = buildTraceSection("Context fed into ideation", counts.join(" · ") || "sources", false);
+      const ctxSec = buildTraceSection("Context fed into ideation", counts.join(" · ") || "sources", false, `drop-${drop.id}-context`);
       appendContextGroup(ctxSec.body, "Phone ideas / explicit seeds", ctx.phoneIdeas);
       appendContextGroup(ctxSec.body, "Recent drop replies", ctx.dropReplies);
       appendContextGroup(ctxSec.body, "Recent MultiImageClient prompts", ctx.miicRecentSamples);
@@ -783,7 +799,8 @@
       const splitSec = buildTraceSection(
         drop.kind === "comic" ? "Source premise & PromptSplit decision" : "Source brief & style plan",
         splitPlan?.imageCount ? `${splitPlan.imageCount}p · ${splitPlan.suggestedShape || trace.shape || "auto"}` : (trace.shape || ""),
-        drop.kind === "comic" || Boolean(splitPlan)
+        false,
+        `drop-${drop.id}-split`
       );
       if (trace.styleNote || trace.shape) {
         const metaLine = el("div", "studio-drop-meta");
@@ -811,9 +828,9 @@
     const renderSec = buildTraceSection(
       drop.kind === "comic" ? `Final image prompts (${pagesCount} pages)` : "Final image prompt",
       drop.imageModels?.join(", ") || "",
-      true
+      false,
+      `drop-${drop.id}-final-prompts`
     );
-    const activePageIdx = state.pageIndexByDrop.get(drop.id) || 0;
     const jobsById = new Map((Array.isArray(trace.renderJobs) ? trace.renderJobs : []).map((j) => [j.jobId, j]));
     if (drop.kind !== "comic" || pagesCount === 0) {
       const p = drop.pages?.[0];
@@ -837,7 +854,7 @@
         const pageSec = buildTraceSection(
           `Page ${p.pageNum ?? idx + 1}${p.title ? ` · ${p.title}` : ""}`,
           badge,
-          idx === activePageIdx || pagesCount <= 3,
+          false,
           `drop-${drop.id}-prompt-p${p.pageNum ?? idx + 1}`
         );
         if (jobId) {
