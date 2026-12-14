@@ -229,6 +229,18 @@
     return `${dropId}::${pageIndex}`;
   }
 
+  function isSingleMultiTake(drop) {
+    return Boolean(drop && drop.kind !== "comic" && Array.isArray(drop.pages) && drop.pages.length > 1);
+  }
+
+  function formatTakeLabel(page, idx) {
+    const gen = String(page?.generator || "").trim();
+    if (gen) return gen;
+    const title = String(page?.title || "").trim();
+    if (title) return title;
+    return `Take ${idx + 1}`;
+  }
+
   function formatViewerTitle(drop, page, pageIdx, totalPages) {
     const dropTitle = String(drop.title || "").trim();
     const pageTitle = String(page.title || "").trim();
@@ -236,6 +248,9 @@
       ? pageTitle
       : "";
     if (totalPages > 1) {
+      if (drop.kind !== "comic") {
+        return `${dropTitle} — ${formatTakeLabel(page, pageIdx)}`;
+      }
       return distinctPageTitle
         ? `${dropTitle} — Page ${pageIdx + 1}/${totalPages}: ${distinctPageTitle}`
         : `${dropTitle} — Page ${pageIdx + 1} of ${totalPages}`;
@@ -249,6 +264,7 @@
       const pages = Array.isArray(drop.pages) ? drop.pages : [];
       if (pages.length === 0) continue;
       const total = pages.length;
+      const multiTake = isSingleMultiTake(drop);
       const statusBits = [drop.seenAtUtc ? "seen" : "unread"];
       if (drop.rating === "love") statusBits.push("loved");
       else if (drop.rating === "meh") statusBits.push("mehed");
@@ -257,7 +273,7 @@
         if (!page || !page.imageUrl) return;
         const subtitle = [
           drop.styleLabel,
-          total > 1 ? `Page ${pageIdx + 1} of ${total}` : drop.kind,
+          total > 1 ? (multiTake ? `Take ${pageIdx + 1} of ${total}` : `Page ${pageIdx + 1} of ${total}`) : drop.kind,
           drop.mode,
           formatRelTime(drop.createdAtUtc),
         ].filter(Boolean).join(" · ");
@@ -405,8 +421,12 @@
 
     const pages = Array.isArray(drop.pages) ? drop.pages : [];
     const pagesCount = pages.length;
+    const multiTake = isSingleMultiTake(drop);
     const meta = el("div", "studio-drop-meta");
-    meta.append(el("span", "studio-pill", drop.kind === "comic" ? `comic · ${pagesCount}p` : "single"));
+    const kindLabel = drop.kind === "comic"
+      ? `comic · ${pagesCount}p`
+      : (multiTake ? `single · ${pagesCount} takes` : "single");
+    meta.append(el("span", "studio-pill", kindLabel));
     meta.append(el("span", "studio-pill", drop.mode));
     meta.append(el("span", "studio-pill", drop.styleLabel));
     meta.append(el("span", "studio-pill", drop.authorModel));
@@ -438,6 +458,78 @@
       img.addEventListener("click", () => openStudioViewer(drop.id, 0));
       attachViewerHoverPrefetch(img, p.imageUrl);
       card.append(img);
+    } else if (multiTake) {
+      const currentIdx = Math.max(0, Math.min(state.pageIndexByDrop.get(drop.id) || 0, pagesCount - 1));
+      state.pageIndexByDrop.set(drop.id, currentIdx);
+      const currentTake = pages[currentIdx];
+
+      const variantBar = el("div", "studio-variant-bar");
+      const tabs = el("div", "studio-variant-tabs");
+      pages.forEach((take, idx) => {
+        const label = formatTakeLabel(take, idx);
+        const tabBtn = el("button", `studio-btn studio-variant-tab${viewMode !== "all" && idx === currentIdx ? " active" : ""}`, label);
+        tabBtn.type = "button";
+        tabBtn.setAttribute("aria-pressed", String(viewMode !== "all" && idx === currentIdx));
+        tabBtn.addEventListener("click", () => {
+          state.viewModeByDrop.set(drop.id, "page");
+          state.pageIndexByDrop.set(drop.id, idx);
+          renderDrops();
+          if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
+        });
+        tabs.append(tabBtn);
+      });
+
+      const compareBtn = el("button", `studio-btn studio-variant-tab${viewMode === "all" ? " active" : ""}`, viewMode === "all" ? "Single view" : `Compare all (${pagesCount})`);
+      compareBtn.type = "button";
+      compareBtn.setAttribute("aria-pressed", String(viewMode === "all"));
+      compareBtn.addEventListener("click", () => {
+        const nextMode = viewMode === "all" ? "page" : "all";
+        state.viewModeByDrop.set(drop.id, nextMode);
+        renderDrops();
+        if (nextMode === "all" && !drop.seenAtUtc) {
+          markDropSeen(drop).catch((err) => showError(err.message));
+        }
+      });
+      variantBar.append(tabs, compareBtn);
+      card.append(variantBar);
+
+      if (viewMode === "all") {
+        const grid = el("div", "studio-variants-grid");
+        pages.forEach((take, idx) => {
+          const frame = el("div", "studio-page-frame");
+          const dims = take.width && take.height ? ` · ${take.width}×${take.height}` : "";
+          frame.append(el("div", "studio-page-caption", `${idx + 1}/${pagesCount} · ${formatTakeLabel(take, idx)}${dims}`));
+          const img = el("img", "studio-media-img");
+          img.src = apiUrl(take.imageUrl);
+          img.alt = `${drop.title} — ${formatTakeLabel(take, idx)}`;
+          img.loading = "lazy";
+          img.addEventListener("click", () => openStudioViewer(drop.id, idx));
+          attachViewerHoverPrefetch(img, take.imageUrl);
+          frame.append(img);
+          grid.append(frame);
+        });
+        card.append(grid);
+      } else {
+        const stage = el("div", "studio-comic-stage");
+        const img = el("img", "studio-media-img");
+        img.src = apiUrl(currentTake.imageUrl);
+        img.alt = `${drop.title} — ${formatTakeLabel(currentTake, currentIdx)}`;
+        img.addEventListener("click", () => openStudioViewer(drop.id, currentIdx));
+        attachViewerHoverPrefetch(img, currentTake.imageUrl);
+        const stepTake = (delta) => {
+          const next = (currentIdx + delta + pagesCount) % pagesCount;
+          state.pageIndexByDrop.set(drop.id, next);
+          renderDrops();
+          if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
+        };
+        bindSwipe(stage, () => stepTake(1), () => stepTake(-1));
+        stage.append(img);
+        card.append(stage);
+        if (currentIdx + 1 < pagesCount) {
+          const pre = new Image();
+          pre.src = apiUrl(pages[currentIdx + 1].imageUrl);
+        }
+      }
     } else {
       const currentIdx = Math.max(0, Math.min(state.pageIndexByDrop.get(drop.id) || 0, pagesCount - 1));
       state.pageIndexByDrop.set(drop.id, currentIdx);
@@ -783,8 +875,13 @@
       parts.push(`PromptSplit reason (${trace.splitPlan.model || drop.splitWriterModel || ""}):\n${trace.splitPlan.reason}`);
     }
     if (drop.pages?.length) {
-      const pageTexts = drop.pages.map((p, i) => `Page ${p.pageNum ?? i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt || ""}`);
-      parts.push(`Final image prompts:\n${pageTexts.join("\n\n")}`);
+      if (isSingleMultiTake(drop)) {
+        const models = drop.pages.map((p, i) => formatTakeLabel(p, i)).join(", ");
+        parts.push(`Final image prompt (${drop.pages.length} takes: ${models}):\n${drop.pages[0].prompt || ""}`);
+      } else {
+        const pageTexts = drop.pages.map((p, i) => `Page ${p.pageNum ?? i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt || ""}`);
+        parts.push(`Final image prompts:\n${pageTexts.join("\n\n")}`);
+      }
     }
     return parts.join("\n\n---\n\n");
   }
@@ -913,17 +1010,33 @@
       false,
       `drop-${drop.id}-final-prompts`
     );
-    const jobsById = new Map((Array.isArray(trace.renderJobs) ? trace.renderJobs : []).map((j) => [j.jobId, j]));
+    const renderJobs = Array.isArray(trace.renderJobs) ? trace.renderJobs : [];
+    const jobsById = new Map(renderJobs.map((j) => [j.jobId, j]));
     if (drop.kind !== "comic" || pagesCount === 0) {
       const p = drop.pages?.[0];
       const jobId = drop.localJobIds?.[0];
       const jobMeta = jobId ? jobsById.get(jobId) : null;
       const pMeta = el("div", "studio-drop-meta");
-      if (p?.generator) pMeta.append(el("span", "studio-pill", p.generator));
-      if (p?.width && p?.height) pMeta.append(el("span", "studio-pill", `${p.width}×${p.height}`));
+      if (pagesCount > 1) {
+        drop.pages.forEach((take, idx) => {
+          const dims = take.width && take.height ? ` (${take.width}×${take.height})` : "";
+          pMeta.append(el("span", "studio-pill", `${formatTakeLabel(take, idx)}${dims}`));
+        });
+      } else {
+        if (p?.generator) pMeta.append(el("span", "studio-pill", p.generator));
+        if (p?.width && p?.height) pMeta.append(el("span", "studio-pill", `${p.width}×${p.height}`));
+      }
       if (jobMeta?.detail) pMeta.append(el("span", "studio-pill", `detail: ${jobMeta.detail}`));
       if (jobId) pMeta.append(el("span", "studio-pill", `job: ${jobId}`));
       if (pMeta.childNodes.length) renderSec.body.append(pMeta);
+      const failedModels = renderJobs.filter((j) => j && j.ok === false);
+      if (failedModels.length) {
+        const failList = el("ul", "studio-context-list");
+        for (const fm of failedModels) {
+          failList.append(el("li", null, `${fm.generator || "model"} failed: ${fm.error || "no output"}`));
+        }
+        renderSec.body.append(el("strong", null, "Partial generator errors"), failList);
+      }
       if (p?.prompt || promptText) {
         renderSec.body.append(el("pre", "studio-prompt-pre", p?.prompt || promptText));
       }
