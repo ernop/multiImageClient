@@ -514,6 +514,84 @@ public sealed class UiStudioTests
             Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         }
 
+        // 8. Regenerate route fails closed without runner configured (503) and enforces CSRF (403)
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/drops/http-drop-1/regenerate"))
+        {
+            req.Headers.Add("Cookie", $"{auth.SessionCookieName}={ownerCookie}");
+            req.Content = new StringContent("{\"generator\":\"google3\",\"prompt\":\"hello\"}", Encoding.UTF8, "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+        }
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/drops/http-drop-1/regenerate"))
+        {
+            req.Headers.Add("Cookie", $"{auth.SessionCookieName}={ownerCookie}");
+            req.Headers.Add("X-Mic-Manage", "1");
+            req.Content = new StringContent("{\"generator\":\"google3\",\"prompt\":\"hello\"}", Encoding.UTF8, "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, r.StatusCode);
+        }
+
         await app.StopAsync();
+    }
+
+    [Fact]
+    public void StoreAllowsEmptyModeAndAppendsRegeneratedPagesAtomically()
+    {
+        using var tmp = new TempStudioDir();
+        var store = new UiStudioStore(tmp.DbPath);
+
+        // Mode is optional for new AI Art Studio drops
+        var initial = SampleDrop("drop-regen-1", "single", 1) with { Mode = "" };
+        store.UpsertDrop(initial);
+        var fetched = store.GetDrop("drop-regen-1");
+        Assert.NotNull(fetched);
+        Assert.Equal("", fetched!.Mode);
+
+        // Appending a regenerated take updates pages, imageModels, localJobIds, cost, and planningTrace.renderJobs
+        var regenPage = new StudioPageInput(
+            PageNum: 1,
+            Title: "Regen · GPT Image 2.6 Flare",
+            ImageUrl: "/api/jobs/job-regen-99/images/gpt26-flare/0",
+            Prompt: "Edited prompt for regen",
+            Width: 1024,
+            Height: 1024,
+            Generator: "gpt26-flare");
+        var updated = store.AppendRegeneratedPage(
+            "drop-regen-1",
+            regenPage,
+            "job-regen-99",
+            0.09,
+            new { jobId = "job-regen-99", generator = "gpt26-flare", role = "regenerated", ok = true });
+        Assert.NotNull(updated);
+        Assert.Equal(2, updated!.Pages.Count);
+        Assert.Equal(2, updated.Pages[1].PageNum);
+        Assert.Equal("Regen · GPT Image 2.6 Flare", updated.Pages[1].Title);
+        Assert.Contains("gpt26-flare", updated.ImageModels);
+        Assert.Contains("job-regen-99", updated.LocalJobIds);
+        Assert.True(updated.EstimatedCostUsd > initial.EstimatedCostUsd);
+        Assert.True(updated.PlanningTrace.HasValue);
+        Assert.Equal(1, updated.PlanningTrace!.Value.GetProperty("renderJobs").GetArrayLength());
+
+        // Appending a regenerated page onto a rejected drop promotes it to published
+        store.UpsertDrop(SampleDrop("drop-rejected-regen", "single", 1) with
+        {
+            Mode = "",
+            Pages = Array.Empty<StudioPageInput>(),
+            Status = "rejected",
+            ErrorMessage = "upstream safety filter",
+        });
+        var promoted = store.AppendRegeneratedPage(
+            "drop-rejected-regen",
+            regenPage,
+            "job-regen-100",
+            0.09,
+            new { jobId = "job-regen-100", generator = "gpt26-flare", role = "regenerated", ok = true });
+        Assert.NotNull(promoted);
+        Assert.Equal("published", promoted!.Status);
+        Assert.Equal("", promoted.ErrorMessage);
+        Assert.Single(promoted.Pages);
+
+        // Missing drop returns null
+        Assert.Null(store.AppendRegeneratedPage("no-such-drop", regenPage, "job-x", 0.0, null));
     }
 }

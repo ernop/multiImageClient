@@ -37,7 +37,7 @@
       },
       "retention": "everything for up to 30 days, to check for misuse",
       "detail": "OpenAI Responses API flagship (2026-12) with reasoning summaries, JSON output, and full-resolution image input. Above 272K input tokens bills 2x input and 1.5x output.",
-      "roles": ["movie_searcher", "voice_wei_books", "voice_wei_lyrics", "voice_wei_stage", "fuseki_comments", "matthoom", "miic_manager", "miic_describe"]
+      "roles": ["movie_searcher", "voice_wei_books", "voice_wei_lyrics", "voice_wei_stage", "fuseki_comments", "matthoom", "miic_manager", "miic_describe", "overseer_studio"]
     },
     {
       "id": "gpt-6.2-astra",
@@ -350,7 +350,7 @@
       },
       "retention": "nothing, unless flagged for misuse (then up to 2 years)",
       "detail": "Anthropic Messages API with adaptive thinking.",
-      "roles": ["movie_searcher", "matthoom", "miic_manager"]
+      "roles": ["movie_searcher", "matthoom", "miic_manager", "overseer_studio"]
     },
     {
       "id": "claude-sonnet-5-5",
@@ -447,7 +447,7 @@
         "output_per_m": "15.00"
       },
       "detail": "Google generateContent flagship Gemini 4 model with high thinking level, thought parts returned, and MEDIA_RESOLUTION_ULTRA_HIGH image input. $3 in / $15 out per million tokens.",
-      "roles": ["miic_manager", "miic_describe"]
+      "roles": ["miic_manager", "miic_describe", "overseer_studio"]
     },
     {
       "id": "gemini-4-carbon",
@@ -534,7 +534,7 @@
         "output_per_m": "6.00"
       },
       "detail": "xAI Responses API flagship model with store=false.",
-      "roles": ["miic_manager", "miic_describe"]
+      "roles": ["miic_manager", "miic_describe", "overseer_studio"]
     },
     {
       "id": "grok-4.6",

@@ -3331,7 +3331,7 @@ function applyAuthState() {
   if (studioLink) {
     studioLink.hidden = !studioConfig;
     if (studioConfig) {
-      studioLink.textContent = studioConfig.unreadCount > 0 ? `studio (${studioConfig.unreadCount})` : "studio";
+      studioLink.textContent = studioConfig.unreadCount > 0 ? `ai art studio (${studioConfig.unreadCount})` : "ai art studio";
     }
   }
   if (window.MicEnvironment) el("environment-name").textContent = window.MicEnvironment.name;

@@ -1,10 +1,10 @@
-# Private Admin-Only Overseer Creative Studio
+# Private Admin-Only Overseer AI Art Studio
 
-Date: 2026-12-10
+Date: 2026-12-10 (updated 2026-12-15)
 
 ## Goal
 
-Provide an owner-only (`ernie`) mobile-friendly subpage (`studio.html`) inside MultiImageClient (shared across local, AVE, and Vibecoders) where Overseer's periodic Creative Studio publishes surprising single images and change-driven multi-page comics, and where Ernest submits new seed ideas, ratings, and replies on the go without notifications.
+Provide an owner-only (`ernie`) mobile-friendly subpage (`studio.html`) inside MultiImageClient (shared across local, AVE, and Vibecoders) where Overseer's periodic **AI Art Studio** publishes single images (with optional explainer edits) and multi-page comics, displays canonical `llm-kit` writer/reviser/image-tool provenance and generalized source badges, lets Ernest regenerate any drop inline with a chosen image model and optional prompt edit, and lets him submit new seed ideas, ratings, and replies on the go without notifications.
 
 ## Security and Storage Contract
 
@@ -13,8 +13,8 @@ Provide an owner-only (`ernie`) mobile-friendly subpage (`studio.html`) inside M
 | Admin-only isolation | Accessible only to `ernie` (`UiLoginLinks.OwnerLogin`) on authenticated instances, and locally when `UiAuth` is not enforced. Non-admin users receive HTTP `403` on `/studio.html` and every `/api/admin/studio/*` endpoint, `studio: null` in `/api/config`, and hidden `#studio-link`. |
 | Scoped automation bearer token | `Settings.UiStudioSyncToken` authorizes Bearer access strictly on `/api/admin/studio/*` using `CryptographicOperations.FixedTimeEquals`. Invalid Bearer headers fail closed with HTTP `401` (`invalid_studio_token`) without falling through to cookies. Bearer tokens never grant access to HTML pages or any non-studio endpoint. |
 | Browser CSRF guard | Cookie-authenticated write endpoints under `/api/admin/studio/*` require `X-Mic-Manage: 1` (failing closed with HTTP `403` `missing_manage_header`). |
-| Disk-backed storage (resident memory rule) | Zero drops, replies, or ideas remain cached in process memory. Storage lives in SQLite (`studio.sqlite3` or `Settings.UiStudioDbPath`, `PRAGMA journal_mode = DELETE`) with schema version `3` verified/migrated on open, persisting optional `planningTrace` JSON (`<= 512k` chars) and `status` (`published` / `rejected` / `failed`) + `errorMessage` so rejected/failed attempts remain inspectable alongside prompts. On `tpbeta`, AVE and Vibecoders share `/var/lib/multiimageclient-studio/studio.sqlite3` via Linux group `mic-studio` and POSIX default ACLs. |
-| Fail-closed validation | Wrong `schema_version`, invalid drop IDs, out-of-range limits (`> 50`) or page counts (`1..12`), non-`https://` / non-`/api/jobs/` image URLs, empty bodies, invalid `planningTrace`, and oversized payloads (`> 1 MiB`) fail closed with structured `{ error, code }` JSON and log diagnostics via `Logger.Log` without echoing secrets or prompt text. |
+| Disk-backed storage (resident memory rule) | Zero drops, replies, or ideas remain cached in process memory. Storage lives in SQLite (`studio.sqlite3` or `Settings.UiStudioDbPath`, `PRAGMA journal_mode = DELETE`) with schema version `3` verified/migrated on open, persisting optional `planningTrace` JSON (`<= 512k` chars), optional `mode`, and `status` (`published` / `rejected` / `failed`) + `errorMessage` so rejected/failed attempts remain inspectable alongside prompts. On `tpbeta`, AVE and Vibecoders share `/var/lib/multiimageclient-studio/studio.sqlite3` via Linux group `mic-studio` and POSIX default ACLs. |
+| Fail-closed validation | Wrong `schema_version`, invalid drop IDs, out-of-range limits (`> 50`) or page counts (`1..24`), non-`https://` / non-`/api/jobs/` image URLs, empty bodies, invalid `planningTrace`, and oversized payloads (`> 1 MiB`) fail closed with structured `{ error, code }` JSON and log diagnostics via `Logger.Log` without echoing secrets or prompt text. |
 
 ## HTTP API (`Cache-Control: no-store`)
 
@@ -24,8 +24,16 @@ Provide an owner-only (`ernie`) mobile-friendly subpage (`studio.html`) inside M
 - `POST /api/admin/studio/drops/{id}/seen` — idempotently marks seen and returns updated `unreadCount`.
 - `POST /api/admin/studio/drops/{id}/rating` — sets `""`, `"love"`, or `"meh"`.
 - `POST /api/admin/studio/drops/{id}/reply` — appends a text reply on a drop.
+- `POST /api/admin/studio/drops/{id}/regenerate` — starts a connection-independent `UiJobRunner` regeneration (HTTP `202` `{ jobId }`) for a chosen image model, shape, and optional edited prompt, and atomically appends the finished image take to the drop via `UiStudioStore.AppendRegeneratedPage`.
+- `GET /api/admin/studio/drops/{id}/regenerate/{jobId}` — polls disk-backed job and drop status (`running` / `succeeded` / `failed`).
 - `GET /api/admin/studio/ideas` / `POST /api/admin/studio/ideas` — lists or queues a new owner idea/feedback entry (`status = 'queued' | 'consumed'`).
 - `GET /api/admin/studio/feedback?unconsumed=1&limit=25` / `POST /api/admin/studio/feedback/ack` — Overseer polling and atomic acknowledgment after publishing a drop.
+
+## Provenance, Rename, and Inline Regeneration — 2026-12-15
+
+- Renamed UI labels, headings, composer/archive navigation, and docs from **Creative Studio** / **Studio** to **AI Art Studio** (`ai art studio` in lowercase header nav); kept `/studio.html` and `/api/admin/studio/*` routes stable.
+- `/api/config` exposes canonical `llmModels` from synced `llm-kit-models.json`. Drop cards, the **Prompt & reasoning** drawer, and `MultiImageViewer` details show canonical human names for **Written by**, **Revised / split by** (when `PromptSplit` ran), **Image tool**, and generalized **Sources** badges (`my writing`, `older prompt (YYYY)`, `tweet (bookmark)`, `email`, etc.).
+- Every drop card and viewer item includes a **Regenerate** action opening an inline model + shape + editable-prompt drawer backed by `POST/GET /api/admin/studio/drops/{id}/regenerate` with safe `readApiResponse` parsing and inline retry recovery.
 
 ## Image Viewer and Mobile Layout — 2026-12-14
 

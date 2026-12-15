@@ -107,7 +107,7 @@ namespace MultiImageClient
         public const string FileName = "studio.sqlite3";
         private const string SchemaVersion = "3";
         private const int MaxPageSize = 50;
-        private const int MaxDropPages = 12;
+        private const int MaxDropPages = 24;
         private const int MaxBodyChars = 4000;
         private const int MaxPlanningTraceChars = 512_000;
 
@@ -496,7 +496,7 @@ namespace MultiImageClient
             if (!AllowedStatuses.Contains(status))
                 throw new InvalidDataException("status must be 'published', 'rejected', or 'failed'.");
             var errorMessage = ValidateOptionalText(input.ErrorMessage, "errorMessage", 4000);
-            var mode = ValidateRequiredText(input.Mode, "mode", 80);
+            var mode = ValidateOptionalText(input.Mode, "mode", 80);
             var styleLabel = ValidateRequiredText(input.StyleLabel, "styleLabel", 160);
             var authorModel = ValidateRequiredText(input.AuthorModel, "authorModel", 120);
             var imageModels = ValidateStringList(input.ImageModels, "imageModels", requiredNonEmpty: true, maxItems: 16, maxChars: 80);
@@ -1119,6 +1119,141 @@ namespace MultiImageClient
                 tx.Commit();
                 return (ackedIdeas, ackedReplies);
             }
+        }
+
+        public StudioDrop? AppendRegeneratedPage(
+            string dropId,
+            StudioPageInput page,
+            string jobId,
+            double addedCostUsd,
+            object? renderJobMeta = null)
+        {
+            var cleanId = ValidateDropId(dropId);
+            var cleanJobId = ValidateRequiredText(jobId, "jobId", 64);
+            if (!double.IsFinite(addedCostUsd) || addedCostUsd < 0 || addedCostUsd > 500)
+                throw new InvalidDataException("addedCostUsd must be between 0 and 500.");
+
+            lock (_writeGate)
+            {
+                using var conn = OpenConnection();
+                VerifySchemaVersion(conn);
+                using var tx = conn.BeginTransaction();
+
+                string imageModelsJson;
+                string pagesJson;
+                string localJobsJson;
+                string planningTraceJson;
+                double existingCost;
+                using (var readCmd = conn.CreateCommand())
+                {
+                    readCmd.Transaction = tx;
+                    readCmd.CommandText =
+                        """
+                        SELECT image_models_json, pages_json, local_job_ids_json,
+                               estimated_cost_usd, planning_trace_json
+                        FROM studio_drops
+                        WHERE id = @id
+                        LIMIT 1;
+                        """;
+                    readCmd.Parameters.AddWithValue("@id", cleanId);
+                    using var r = readCmd.ExecuteReader();
+                    if (!r.Read())
+                        return null;
+                    imageModelsJson = r.GetString(0);
+                    pagesJson = r.GetString(1);
+                    localJobsJson = r.GetString(2);
+                    existingCost = r.GetDouble(3);
+                    planningTraceJson = r.GetString(4);
+                }
+
+                var pages = JsonSerializer.Deserialize<List<StudioPageInput>>(pagesJson, ReadJsonOptions) ?? new List<StudioPageInput>();
+                var nextPageNum = pages.Count + 1;
+                if (nextPageNum > MaxDropPages)
+                    throw new InvalidDataException($"Drop already has the maximum of {MaxDropPages} pages/takes.");
+
+                var validatedList = ValidatePages(new[] { page with { PageNum = nextPageNum } }, allowEmpty: false);
+                var validatedPage = validatedList[0];
+                pages.Add(validatedPage);
+
+                var imageModels = JsonSerializer.Deserialize<List<string>>(imageModelsJson, ReadJsonOptions) ?? new List<string>();
+                if (!string.IsNullOrWhiteSpace(validatedPage.Generator)
+                    && !imageModels.Contains(validatedPage.Generator, StringComparer.Ordinal))
+                {
+                    imageModels.Add(validatedPage.Generator);
+                }
+
+                var localJobs = JsonSerializer.Deserialize<List<string>>(localJobsJson, ReadJsonOptions) ?? new List<string>();
+                if (!localJobs.Contains(cleanJobId, StringComparer.Ordinal))
+                {
+                    localJobs.Add(cleanJobId);
+                }
+
+                var updatedTraceJson = AppendRenderJobToPlanningTrace(planningTraceJson, renderJobMeta);
+                var nextCost = Math.Round(existingCost + addedCostUsd, 4);
+
+                using (var upd = conn.CreateCommand())
+                {
+                    upd.Transaction = tx;
+                    upd.CommandText =
+                        """
+                        UPDATE studio_drops
+                        SET pages_json = @pages,
+                            image_models_json = @imageModels,
+                            local_job_ids_json = @localJobs,
+                            estimated_cost_usd = @cost,
+                            planning_trace_json = @trace,
+                            status = 'published',
+                            error_message = ''
+                        WHERE id = @id;
+                        """;
+                    upd.Parameters.AddWithValue("@pages", JsonSerializer.Serialize(pages));
+                    upd.Parameters.AddWithValue("@imageModels", JsonSerializer.Serialize(imageModels));
+                    upd.Parameters.AddWithValue("@localJobs", JsonSerializer.Serialize(localJobs));
+                    upd.Parameters.AddWithValue("@cost", nextCost);
+                    upd.Parameters.AddWithValue("@trace", updatedTraceJson);
+                    upd.Parameters.AddWithValue("@id", cleanId);
+                    upd.ExecuteNonQuery();
+                }
+
+                tx.Commit();
+            }
+
+            return GetDrop(cleanId);
+        }
+
+        private static string AppendRenderJobToPlanningTrace(string existingJson, object? renderJobMeta)
+        {
+            if (renderJobMeta == null) return existingJson;
+            Dictionary<string, object?> traceObj;
+            if (string.IsNullOrWhiteSpace(existingJson))
+            {
+                traceObj = new Dictionary<string, object?>(StringComparer.Ordinal);
+            }
+            else
+            {
+                using var doc = JsonDocument.Parse(existingJson);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                    return existingJson;
+                traceObj = new Dictionary<string, object?>(StringComparer.Ordinal);
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    traceObj[prop.Name] = prop.Value.Clone();
+                }
+            }
+
+            var renderJobs = new List<JsonElement>();
+            if (traceObj.TryGetValue("renderJobs", out var existingJobsObj)
+                && existingJobsObj is JsonElement existingJobsEl
+                && existingJobsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in existingJobsEl.EnumerateArray())
+                    renderJobs.Add(item.Clone());
+            }
+            renderJobs.Add(JsonSerializer.SerializeToElement(renderJobMeta));
+            traceObj["renderJobs"] = renderJobs;
+
+            var serialized = JsonSerializer.Serialize(traceObj);
+            return serialized.Length <= MaxPlanningTraceChars ? serialized : existingJson;
         }
     }
 }

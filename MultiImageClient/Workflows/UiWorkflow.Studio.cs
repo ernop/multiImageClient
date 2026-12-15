@@ -1,10 +1,14 @@
 #nullable enable
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 using Microsoft.AspNetCore.Builder;
@@ -15,10 +19,17 @@ namespace MultiImageClient
     public partial class UiWorkflow
     {
         private const int MaxStudioBodyBytes = 1024 * 1024;
+        private static readonly Regex StudioSizeRegex = new(@"\A\s*(\d+)x(\d+)\s*\z", RegexOptions.Compiled);
 
         private sealed record StudioRatingRequest(string? Rating);
         private sealed record StudioTextBodyRequest(string? Body);
         private sealed record StudioAckRequest(IReadOnlyList<long>? IdeaIds, IReadOnlyList<long>? ReplyIds, string? DropId);
+        private sealed record StudioRegenerateRequest(
+            string? Prompt,
+            string? Generator,
+            string? Shape,
+            int? SourcePageNum,
+            string? Detail);
 
         public static bool IsStudioBearerTokenValid(string? authorizationHeader, string? configuredToken)
         {
@@ -113,7 +124,13 @@ namespace MultiImageClient
             WebApplication app,
             Settings settings,
             UiAuth? auth,
-            UiStudioStore studio)
+            UiStudioStore studio,
+            UiJobRegistry? jobs = null,
+            UiJobRunner? runner = null,
+            ConcurrentDictionary<string, Task>? activeJobs = null,
+            UiCommunityStore? community = null,
+            UiPromptArchive? promptArchive = null,
+            bool allowEmptyArchiveCreator = false)
         {
             app.MapGet("/api/admin/studio/drops", (
                 HttpContext ctx,
@@ -362,6 +379,355 @@ namespace MultiImageClient
                     return RejectStudio(ctx, 500, "studio_write_failed", ex.Message);
                 }
             });
+
+            app.MapPost("/api/admin/studio/drops/{id}/regenerate", async (HttpContext ctx, string id) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                if (!IsPromptArchiveAdmin(ctx, auth))
+                    return RejectStudio(ctx, 403, "forbidden", "Admin access required.");
+                if (!HasStudioWritePrivilege(ctx))
+                    return RejectStudio(ctx, 403, "missing_manage_header", "Write requests require X-Mic-Manage: 1 or bearer token.");
+                if (jobs == null || runner == null || activeJobs == null)
+                    return RejectStudio(ctx, 503, "regen_unavailable", "Image runner is not configured on this instance.");
+                var diskProblem = DescribeDiskCapacityProblem(settings);
+                if (diskProblem != null)
+                    return RejectStudio(ctx, 503, "disk_capacity", diskProblem);
+
+                var (ok, req, err) = await ReadStudioJsonAsync<StudioRegenerateRequest>(ctx);
+                if (!ok || req == null) return err!;
+
+                StudioDrop? drop;
+                try
+                {
+                    drop = studio.GetDrop(id);
+                }
+                catch (InvalidDataException ex)
+                {
+                    return RejectStudio(ctx, 400, "invalid_id", ex.Message);
+                }
+                if (drop == null)
+                    return RejectStudio(ctx, 404, "drop_not_found", "Drop not found.");
+
+                var generator = (req.Generator ?? "").Trim();
+                if (generator.Length == 0)
+                    return RejectStudio(ctx, 400, "missing_generator", "Choose an image model first.");
+                if (UiJobRunner.IsAnalysisKey(generator) || !UiJobRunner.IsImageGeneratorKey(generator))
+                    return RejectStudio(ctx, 400, "invalid_generator", $"'{generator}' is not a supported image generator.");
+                if (!runner.IsAvailable(generator))
+                    return RejectStudio(ctx, 400, "unavailable_generator", $"{generator} is unavailable: {runner.DescribeAvailabilityProblem(generator)}");
+
+                var prompt = UiJobRunner.PromptFromFormField(req.Prompt ?? "");
+                if (prompt.Length == 0)
+                    return RejectStudio(ctx, 400, "missing_prompt", "Prompt is required.");
+                var maxChars = UiJobRunner.MaxPromptCharsFor(generator, imageSent: false);
+                if (maxChars.HasValue && prompt.EnumerateRunes().Count() > maxChars.Value)
+                {
+                    return RejectStudio(
+                        ctx,
+                        400,
+                        "prompt_too_long",
+                        $"Prompt has {prompt.EnumerateRunes().Count():N0} characters; {GeneratorPresentation.UiDisplayName(generator)} accepts at most {maxChars.Value:N0}.");
+                }
+
+                var shape = string.IsNullOrWhiteSpace(req.Shape) ? "auto" : req.Shape.Trim().ToLowerInvariant();
+                if (!UiShapeMapping.IsKnownShape(shape))
+                    return RejectStudio(ctx, 400, "unknown_shape", $"Unknown shape '{shape}'. Expected one of: {string.Join(", ", UiShapeMapping.Shapes)}.");
+
+                var detail = string.IsNullOrWhiteSpace(req.Detail)
+                    ? (string.Equals(generator, "gpt26-sunburst", StringComparison.Ordinal) ? "standard" : "high")
+                    : req.Detail.Trim().ToLowerInvariant();
+                if (detail is not ("standard" or "high" or "max"))
+                    return RejectStudio(ctx, 400, "invalid_detail", "detail must be standard, high, or max.");
+
+                if (!runner.TryAcquireJobAdmission(out var admission))
+                {
+                    return RejectStudio(
+                        ctx,
+                        503,
+                        "queue_full",
+                        $"The UI queue is full ({runner.MaxPendingJobs} pending jobs). Try again after a job finishes.");
+                }
+
+                var authUser = ctx.Items["micUser"] as string ?? "";
+                var createdBy = string.IsNullOrWhiteSpace(authUser) ? "studio-regen" : authUser;
+                var genKeys = new List<string> { generator };
+                var job = new UiJob
+                {
+                    Prompt = prompt,
+                    CreatedBy = createdBy,
+                    CreatorLogin = authUser,
+                    GeneratorKeys = genKeys,
+                };
+                var spec = new UiJobSpec
+                {
+                    GeneratorKeys = genKeys,
+                    Quality = "high",
+                    Moderation = "low",
+                    ImageCount = 1,
+                    Shape = shape,
+                    Detail = detail,
+                    GeneratorExtraTexts = new Dictionary<string, string>(StringComparer.Ordinal),
+                    CondensedPrompts = new Dictionary<string, UiCondensedPrompt>(StringComparer.Ordinal),
+                };
+
+                jobs.Add(job);
+                promptArchive?.TryRecordLiveJob(job, allowEmptyArchiveCreator);
+                try
+                {
+                    community?.RecordGenerationStart(
+                        job.CreatorLogin,
+                        job.CreatedBy,
+                        job.Id,
+                        new DateTimeOffset(UiJobStorage.EnsureUtc(job.CreatedAt)).ToUnixTimeMilliseconds());
+                }
+                catch (Exception ex)
+                {
+                    Logger.Log($"UI studio regen: could not record generation start for {job.Id}: {ex.Message}");
+                }
+
+                job.Emit(new
+                {
+                    type = "accepted",
+                    gens = genKeys,
+                    hasImage = false,
+                    inputCount = 0,
+                    shape,
+                    detail = spec.Detail,
+                    quality = spec.Quality,
+                    moderation = spec.Moderation,
+                    n = 1,
+                    generatorExtraTexts = spec.GeneratorExtraTexts,
+                    prompt,
+                    at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                });
+
+                var sourcePageNum = req.SourcePageNum is > 0 and <= 24 ? req.SourcePageNum : null;
+                var targetDropId = drop.Id;
+                var genDisplayName = GeneratorPresentation.UiDisplayName(generator);
+                activeJobs[job.Id] = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await runner.RunJobAsync(job, spec);
+                        var parsedResult = ExtractStudioGenResult(job, generator);
+                        if (parsedResult.Ok && !string.IsNullOrWhiteSpace(parsedResult.ImageUrl))
+                        {
+                            var takeTitle = sourcePageNum.HasValue
+                                ? $"Page {sourcePageNum.Value} regen · {genDisplayName}"
+                                : $"Regen · {genDisplayName}";
+                            var newPage = new StudioPageInput(
+                                PageNum: 1,
+                                Title: takeTitle,
+                                ImageUrl: parsedResult.ImageUrl,
+                                Prompt: prompt,
+                                Width: parsedResult.Width,
+                                Height: parsedResult.Height,
+                                Generator: generator);
+                            var renderJobMeta = new
+                            {
+                                jobId = job.Id,
+                                generator,
+                                role = "regenerated",
+                                sourcePageNum,
+                                detail,
+                                shape,
+                                size = parsedResult.Size,
+                                costUsd = Math.Round(parsedResult.CostUsd, 4),
+                                ok = true,
+                            };
+                            studio.AppendRegeneratedPage(targetDropId, newPage, job.Id, parsedResult.CostUsd, renderJobMeta);
+                            Logger.Log($"UI studio regen: attached job '{job.Id}' ({generator}) to drop '{targetDropId}'.");
+                        }
+                        else
+                        {
+                            Logger.Log($"UI studio regen: job '{job.Id}' ({generator}) for drop '{targetDropId}' failed: {SanitizeSingleLineLogField(parsedResult.Error, 200)}");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Log($"UI studio regen: job '{job.Id}' for drop '{targetDropId}' threw: {ex}");
+                    }
+                    finally
+                    {
+                        admission?.Dispose();
+                        activeJobs.TryRemove(job.Id, out _);
+                    }
+                });
+
+                Logger.Log($"UI studio regen: started job '{job.Id}' ({generator}, shape={shape}) for drop '{targetDropId}'.");
+                return Results.Json(new
+                {
+                    ok = true,
+                    status = "running",
+                    jobId = job.Id,
+                    dropId = targetDropId,
+                    generator,
+                    generatorLabel = genDisplayName,
+                }, statusCode: 202);
+            });
+
+            app.MapGet("/api/admin/studio/drops/{id}/regenerate/{jobId}", (HttpContext ctx, string id, string jobId) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                if (!IsPromptArchiveAdmin(ctx, auth))
+                    return RejectStudio(ctx, 403, "forbidden", "Admin access required.");
+                if (jobs == null)
+                    return RejectStudio(ctx, 503, "regen_unavailable", "Image runner is not configured on this instance.");
+
+                StudioDrop? drop;
+                try
+                {
+                    drop = studio.GetDrop(id);
+                }
+                catch (InvalidDataException ex)
+                {
+                    return RejectStudio(ctx, 400, "invalid_id", ex.Message);
+                }
+                if (drop == null)
+                    return RejectStudio(ctx, 404, "drop_not_found", "Drop not found.");
+
+                var cleanJobId = (jobId ?? "").Trim();
+                if (cleanJobId.Length == 0 || cleanJobId.Length > 64)
+                    return RejectStudio(ctx, 400, "invalid_job_id", "Invalid job id.");
+
+                if (drop.LocalJobIds.Contains(cleanJobId, StringComparer.Ordinal))
+                {
+                    return Results.Json(new
+                    {
+                        ok = true,
+                        status = "succeeded",
+                        jobId = cleanJobId,
+                        dropId = drop.Id,
+                        drop,
+                    });
+                }
+
+                var job = jobs.Get(cleanJobId);
+                if (job == null)
+                    return RejectStudio(ctx, 404, "job_not_found", "Regeneration job not found.");
+
+                var isActive = activeJobs?.ContainsKey(cleanJobId) == true;
+                if (!job.IsDone || isActive)
+                {
+                    return Results.Json(new
+                    {
+                        ok = true,
+                        status = "running",
+                        jobId = cleanJobId,
+                        dropId = drop.Id,
+                    });
+                }
+
+                var genKey = job.GeneratorKeys.FirstOrDefault() ?? "";
+                var result = ExtractStudioGenResult(job, genKey);
+                if (result.Ok && !string.IsNullOrWhiteSpace(result.ImageUrl))
+                {
+                    // Re-read once in case the background continuation just committed.
+                    var refreshed = studio.GetDrop(id);
+                    if (refreshed != null && refreshed.LocalJobIds.Contains(cleanJobId, StringComparer.Ordinal))
+                    {
+                        return Results.Json(new
+                        {
+                            ok = true,
+                            status = "succeeded",
+                            jobId = cleanJobId,
+                            dropId = refreshed.Id,
+                            drop = refreshed,
+                        });
+                    }
+                }
+
+                var errorText = string.IsNullOrWhiteSpace(result.Error)
+                    ? "Image generation finished without producing an image."
+                    : result.Error;
+                return Results.Json(new
+                {
+                    ok = false,
+                    status = "failed",
+                    jobId = cleanJobId,
+                    dropId = drop.Id,
+                    code = "regen_failed",
+                    error = errorText,
+                    drop,
+                });
+            });
+        }
+
+        private static (bool Ok, string ImageUrl, string Size, int? Width, int? Height, double CostUsd, string Error) ExtractStudioGenResult(
+            UiJob job,
+            string generator)
+        {
+            var (events, _) = job.ReadFrom(0);
+            var errorText = "";
+            var costTotal = 0.0;
+            foreach (var rawLine in events)
+            {
+                if (string.IsNullOrWhiteSpace(rawLine)) continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(rawLine);
+                    var root = doc.RootElement;
+                    if (!root.TryGetProperty("type", out var typeEl)
+                        || !string.Equals(typeEl.GetString(), "gen-result", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    if (!string.IsNullOrWhiteSpace(generator)
+                        && root.TryGetProperty("gen", out var genEl)
+                        && !string.Equals(genEl.GetString(), generator, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    if (root.TryGetProperty("cost", out var costEl) && costEl.TryGetDouble(out var c) && double.IsFinite(c) && c > 0)
+                    {
+                        costTotal += c;
+                    }
+                    var isOk = root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+                    if (!isOk)
+                    {
+                        if (root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String)
+                            errorText = (errEl.GetString() ?? "").Trim();
+                        continue;
+                    }
+                    string? imageUrl = null;
+                    if (root.TryGetProperty("images", out var imgsEl) && imgsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in imgsEl.EnumerateArray())
+                        {
+                            var u = (item.GetString() ?? "").Trim();
+                            if (u.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                                || u.StartsWith("/api/jobs/", StringComparison.Ordinal)
+                                || u.StartsWith("api/jobs/", StringComparison.Ordinal))
+                            {
+                                imageUrl = u;
+                                break;
+                            }
+                        }
+                    }
+                    var size = root.TryGetProperty("size", out var sizeEl) && sizeEl.ValueKind == JsonValueKind.String
+                        ? (sizeEl.GetString() ?? "").Trim()
+                        : "";
+                    int? w = null;
+                    int? h = null;
+                    var match = StudioSizeRegex.Match(size);
+                    if (match.Success
+                        && int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pw)
+                        && int.TryParse(match.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ph))
+                    {
+                        w = pw;
+                        h = ph;
+                    }
+                    if (!string.IsNullOrWhiteSpace(imageUrl))
+                    {
+                        return (true, imageUrl, size, w, h, costTotal, "");
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Skip non-JSON lines if any
+                }
+            }
+            return (false, "", "", null, null, costTotal, errorText);
         }
     }
 }

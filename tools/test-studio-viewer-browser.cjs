@@ -77,14 +77,20 @@ function makeSampleDrops() {
       createdAtUtc: '2026-12-14T13:00:00Z',
       title: 'Prior Use of the Sky',
       kind: 'single',
-      mode: 'surprise',
+      mode: '',
       styleLabel: 'Far Side Gag Cartoon',
-      authorModel: 'Gemini 4 Neon',
-      imageModels: ['Nano Banana 3'],
+      authorModel: 'gemini-4-neon',
+      imageModels: ['google3'],
       splitWriterModel: '',
       studioNote: 'A zoning-board hearing where the Moon sits quietly with a briefcase and necktie.',
       sparks: ['zoning', 'easements'],
       sourcePrompt: "A single-panel Far Side style gag cartoon: 'The Moon's easement predates the subdivision.'",
+      planningTrace: {
+        sources: [
+          { category: 'my writing', label: 'zoning board sketch', year: 2024 },
+          { category: 'older prompt', label: 'sky easement note', year: 2023 },
+        ],
+      },
       pages: [
         {
           pageNum: 1,
@@ -306,6 +312,62 @@ async function dispatchStageSwipe(page, direction) {
         const req = route.request();
         const url = new URL(req.url());
         if (url.origin !== new URL(base).origin) return route.abort();
+        const regenStartMatch = /^\/api\/admin\/studio\/drops\/([^/]+)\/regenerate$/.exec(url.pathname);
+        if (regenStartMatch && req.method() === 'POST') {
+          const drop = drops.find((d) => d.id === decodeURIComponent(regenStartMatch[1]));
+          const body = JSON.parse(req.postData() || '{}');
+          if (!drop) {
+            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Drop not found.' }) });
+          }
+          drop._pendingRegen = {
+            jobId: 'regen-job-01',
+            generator: body.generator,
+            prompt: body.prompt,
+          };
+          return route.fulfill({
+            status: 202,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              status: 'running',
+              jobId: 'regen-job-01',
+              dropId: drop.id,
+              generator: body.generator,
+              generatorLabel: body.generator === 'gpt26-flare' ? 'gpt-image-2.6 flare' : body.generator,
+            }),
+          });
+        }
+        const regenPollMatch = /^\/api\/admin\/studio\/drops\/([^/]+)\/regenerate\/([^/]+)$/.exec(url.pathname);
+        if (regenPollMatch && req.method() === 'GET') {
+          const drop = drops.find((d) => d.id === decodeURIComponent(regenPollMatch[1]));
+          if (!drop) {
+            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Drop not found.' }) });
+          }
+          if (drop._pendingRegen) {
+            const gen = drop._pendingRegen.generator;
+            const label = gen === 'gpt26-flare' ? 'gpt-image-2.6 flare' : gen;
+            drop.pages = [
+              ...drop.pages,
+              {
+                pageNum: drop.pages.length + 1,
+                title: `Regen · ${label}`,
+                imageUrl: '/api/jobs/studio-test-comic/images/gpt26-flare/0',
+                prompt: drop._pendingRegen.prompt,
+                width: 420,
+                height: 600,
+                generator: gen,
+              },
+            ];
+            if (!drop.imageModels.includes(gen)) drop.imageModels.push(gen);
+            drop.localJobIds.push('regen-job-01');
+            delete drop._pendingRegen;
+          }
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, status: 'succeeded', jobId: regenPollMatch[2], dropId: drop.id, drop }),
+          });
+        }
         if (url.pathname === '/api/admin/studio/drops' && req.method() === 'GET') {
           const unreadCount = drops.filter((d) => !d.seenAtUtc).length;
           const lovedCount = drops.filter((d) => d.rating === 'love').length;
@@ -482,12 +544,20 @@ async function dispatchStageSwipe(page, direction) {
       assert.equal(pagePromptState.planOpen, false, `${run.name}: Page prompt keeps Planning reasoning closed.`);
       await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
 
+      // AI Art Studio rename & provenance pills (writer, image tool, generalized sources).
+      assert.ok((await page.title()).includes('AI Art Studio'), `${run.name}: page title says AI Art Studio.`);
+      const skyHeader = await page.locator('#drop-drop-sky-01 .studio-drop-meta').textContent();
+      assert.ok(skyHeader.includes('wrote: Gemini 4 Neon'), `${run.name}: shows canonical writer model label.`);
+      assert.ok(skyHeader.includes('img: Nano Banana 3'), `${run.name}: shows canonical image tool label.`);
+      assert.ok(skyHeader.includes('my writing (2024)'), `${run.name}: shows generalized source category badge.`);
+      assert.ok(skyHeader.includes('older prompt (2023)'), `${run.name}: shows older prompt source badge.`);
+
       // Multi-model single drop renders model-take switcher tabs + Explainer tab + Compare all grid + partial failure trace.
       const multiHeader = await page.locator('#drop-drop-multi-04 .studio-drop-meta').textContent();
       assert.ok(multiHeader.includes('single · 3 takes + explainer'), `${run.name}: multi-model single drop shows take count plus explainer.`);
-      await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Explainer (google3)' }).click();
+      await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Explainer (Nano Banana 3)' }).click();
       assert.equal(
-        await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Explainer (google3)' }).getAttribute('aria-pressed'),
+        await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Explainer (Nano Banana 3)' }).getAttribute('aria-pressed'),
         'true',
         `${run.name}: clicking Explainer tab switches active take.`
       );
@@ -497,11 +567,11 @@ async function dispatchStageSwipe(page, direction) {
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${run.name}: Compare all grid causes no sideways overflow.`);
       }
       await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Single view' }).click();
-      await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'gpt26-sunburst' }).click();
+      await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'gpt-image-2.6 sunburst' }).click();
       await page.locator('#drop-drop-multi-04 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
       await page.locator('#drop-drop-multi-04-final-prompts > summary').click();
       const multiFinalText = await page.locator('#drop-drop-multi-04-final-prompts').textContent();
-      assert.ok(multiFinalText.includes('gpt26-flare failed: safety filter'), `${run.name}: partial generator failure is visible in Final image prompt.`);
+      assert.ok(multiFinalText.includes('gpt-image-2.6 flare failed: safety filter'), `${run.name}: partial generator failure is visible in Final image prompt.`);
       assert.ok(multiFinalText.includes('Explainer edit prompt'), `${run.name}: Explainer edit prompt is shown in Final image prompt.`);
       await page.locator('#drop-drop-multi-04 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
 
@@ -550,12 +620,12 @@ async function dispatchStageSwipe(page, direction) {
         // Next crosses into the multi-model single drop's Take 1/4, then jumps to Explainer (7 / 7).
         await page.keyboard.press('ArrowRight');
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '4 / 7');
-        assert.equal(await page.locator('.miv-title').textContent(), 'The Afternoon Enters the Treasury — gpt26-sunburst');
+        assert.equal(await page.locator('.miv-title').textContent(), 'The Afternoon Enters the Treasury — gpt-image-2.6 sunburst');
         await page.keyboard.press('ArrowRight');
         await page.keyboard.press('ArrowRight');
         await page.keyboard.press('ArrowRight');
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '7 / 7');
-        assert.equal(await page.locator('.miv-title').textContent(), 'The Afternoon Enters the Treasury — Explainer (google3)');
+        assert.equal(await page.locator('.miv-title').textContent(), 'The Afternoon Enters the Treasury — Explainer (Nano Banana 3)');
 
         // Ctrl+ArrowLeft jumps cleanly back to the first drop's start.
         await page.keyboard.press('Control+ArrowLeft');
@@ -564,6 +634,15 @@ async function dispatchStageSwipe(page, direction) {
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 7');
         assert.equal(await page.locator('.miv-title').textContent(), 'Prior Use of the Sky');
 
+        // Viewer details show Written by, Image tool, and Sources.
+        const viewerMetaText = await page.locator('.miv-status').textContent();
+        assert.ok(viewerMetaText.includes('Written by'), `${run.name}: viewer details show Written by.`);
+        assert.ok(viewerMetaText.includes('Gemini 4 Neon'), `${run.name}: viewer details show writer model.`);
+        assert.ok(viewerMetaText.includes('Image tool'), `${run.name}: viewer details show Image tool.`);
+        assert.ok(viewerMetaText.includes('Nano Banana 3'), `${run.name}: viewer details show image tool name.`);
+        assert.ok(viewerMetaText.includes('Sources'), `${run.name}: viewer details show Sources.`);
+        assert.ok(viewerMetaText.includes('my writing (2024)'), `${run.name}: viewer details show structured source.`);
+
         // Love action inside viewer updates button state live.
         await page.locator('.miv-actions button', { hasText: 'Love' }).click();
         await page.waitForFunction(() =>
@@ -571,6 +650,18 @@ async function dispatchStageSwipe(page, direction) {
 
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
+
+        // Inline Regenerate drawer lets user choose a target model, edit the prompt, and append a new take.
+        await page.locator('#drop-drop-sky-01 .studio-actions button', { hasText: 'Regenerate' }).click();
+        await page.waitForSelector('[data-regen-drawer="drop-sky-01"]');
+        await page.locator('[data-regen-drawer="drop-sky-01"] select').first().selectOption('gpt26-flare');
+        await page.locator('[data-regen-drawer="drop-sky-01"] textarea').fill('Edited prompt for Flare regen.');
+        await page.locator('[data-regen-drawer="drop-sky-01"] button', { hasText: 'Generate' }).click();
+        await page.waitForFunction(() => {
+          const tabs = [...document.querySelectorAll('#drop-drop-sky-01 .studio-variant-tab')];
+          return tabs.some((t) => t.textContent.includes('Regen · gpt-image-2.6 flare'));
+        }, { timeout: 6000 });
+        await page.locator('[data-regen-drawer="drop-sky-01"] button', { hasText: 'Close' }).click();
 
         // Clicking "Open in composer" from a Studio drop loads its sourcePrompt into #prompt without error.
         await page.locator('#drop-drop-sky-01 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();

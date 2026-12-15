@@ -584,6 +584,13 @@ namespace MultiImageClient
                         inputUsdPerMTok = m.PricesAt(managerPricesAt).InputUsdPerMTok,
                         outputUsdPerMTok = m.PricesAt(managerPricesAt).OutputUsdPerMTok,
                     }),
+                    llmModels = LlmKitCatalog.Models.Select(m => new
+                    {
+                        id = m.Id,
+                        label = m.Label,
+                        provider = m.Provider,
+                        miicKey = m.MiicKey,
+                    }),
                     promptAssistantDefaults = new
                     {
                         advice = DirectedPromptRewrite.DefaultAdviceKey,
@@ -2856,7 +2863,7 @@ namespace MultiImageClient
 
             MapCommunityRoutes(app, settings, auth, jobs, runner, visibility, favorites, community, vibecoders, environments, accountActivity);
             MapPromptArchiveRoutes(app, settings, auth, promptArchive);
-            MapStudioRoutes(app, settings, auth, studioStore);
+            MapStudioRoutes(app, settings, auth, studioStore, jobs, runner, activeJobs, community, promptArchive, allowEmptyArchiveCreator);
             MapTelemetryRoutes(app, auth, telemetry);
 
             Logger.Log($"UI server starting on {url}  (build {UiBuildInfo.Describe}, wwwroot: {wwwroot})");

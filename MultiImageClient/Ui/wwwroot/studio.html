@@ -7,7 +7,7 @@
 <script src="environment.js"></script>
 <script src="personal-config.js?v=20261208-nb3-v13"></script>
 <script src="theme.js?v=20261128-dark-mode"></script>
-<title>Creative Studio — MultiImageClient</title>
+<title>AI Art Studio — MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="style.css?v=20261214-landscape-viewer">
 <link rel="stylesheet" href="viewer.css?v=20261214-landscape-viewer">
@@ -571,6 +571,39 @@
     border: 1px solid var(--line);
     border-radius: 6px;
   }
+  .studio-regen-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  .studio-regen-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .studio-select {
+    min-height: 36px;
+    padding: 5px 10px;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ink);
+    background: var(--paper);
+    border: 2px solid var(--line);
+    border-radius: 6px;
+  }
+  .studio-select:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .studio-pill.source-tag {
+    background: var(--paper);
+    border-color: var(--accent);
+  }
   .studio-empty {
     text-align: center;
     padding: 28px 16px;
@@ -620,7 +653,7 @@
 </head>
 <body class="studio-page">
 <header>
-  <h1><a href="./" class="header-home"><span id="environment-name">MultiImageClient</span></a><span class="studio-badge">Studio</span></h1>
+  <h1><a href="./" class="header-home"><span id="environment-name">MultiImageClient</span></a><span class="studio-badge">AI Art Studio</span></h1>
   <div class="studio-nav">
     <button id="dark-mode-toggle" type="button" class="studio-btn" aria-pressed="false">dark mode</button>
     <a href="./" class="studio-nav-link">composer</a>
@@ -636,7 +669,7 @@
     </summary>
     <div class="studio-idea-body">
       <textarea id="studio-idea-input" class="studio-textarea" maxlength="4000"
-        placeholder="Drop a fresh premise, comic arc, style request, historical rabbit hole, or general feedback for Overseer..."></textarea>
+        placeholder="Drop a fresh premise, comic arc, style request, historical rabbit hole, or general feedback for AI Art Studio..."></textarea>
       <div class="studio-idea-actions">
         <button id="studio-idea-send" type="button" class="studio-btn studio-btn-primary">Send idea</button>
         <button id="studio-ideas-toggle" type="button" class="studio-btn" aria-expanded="false" hidden>ideas</button>
@@ -646,7 +679,7 @@
     </div>
   </details>
 
-  <div class="studio-filter-bar" role="toolbar" aria-label="Filter studio drops">
+  <div class="studio-filter-bar" role="toolbar" aria-label="Filter AI Art Studio drops">
     <button id="filter-unread" type="button" class="studio-btn active" data-filter="unread">Unread</button>
     <button id="filter-all" type="button" class="studio-btn" data-filter="all">All</button>
     <button id="filter-loved" type="button" class="studio-btn" data-filter="loved">Loved</button>
@@ -663,6 +696,6 @@
 
 <script src="telemetry.js?v=20261126"></script>
 <script src="viewer.js?v=20261214-landscape-viewer"></script>
-<script src="studio.js?v=20261214-studio-explainer"></script>
+<script src="studio.js?v=20261215-ai-art-studio"></script>
 </body>
 </html>

@@ -32,11 +32,140 @@
     openNoteDrops: new Set(),
     openTraceIds: new Set(),
     openReplyDrops: new Set(),
+    openRegenDrops: new Set(),
+    regenDraftByDrop: new Map(), // dropId -> { generator, shape, prompt, sourcePageNum, running, statusText, statusKind, error }
+    imageGenerators: [],
+    generatorLabels: new Map(),
+    llmLabels: new Map(),
+    shapes: [
+      { key: "auto", label: "auto" },
+      { key: "square", label: "square 1:1" },
+      { key: "landscape", label: "landscape 3:2" },
+      { key: "portrait", label: "portrait 2:3" },
+      { key: "wide", label: "wide 16:9" },
+      { key: "tall", label: "tall 9:16" },
+    ],
     showAllIdeas: false,
     viewerNeedsFeedSync: false,
   };
   const markingSeenDrops = new Set();
+  const activeRegenPollers = new Map();
   let studioViewer = null;
+
+  const LEGACY_LLM_LABELS = {
+    "opus": "Claude Opus 5.5",
+    "sonnet": "Claude Sonnet 5.5",
+    "haiku": "Claude Haiku 5.5",
+    "gemini-4-neon-xhigh": "Gemini 4 Neon",
+    "gemini-4-neon-high": "Gemini 4 Neon",
+    "gpt-6-astra": "GPT-6 Astra",
+    "gpt-6.2-astra": "GPT-6.2 Astra",
+    "gpt-6.3-astra": "GPT-6.3 Astra",
+    "grok-4.7": "Grok 4.7",
+  };
+
+  function formatLlmLabel(idOrKey, explicitLabel = "") {
+    const clean = String(idOrKey || "").trim();
+    if (!clean) return String(explicitLabel || "").trim();
+    const mapped = state.llmLabels.get(clean) || state.llmLabels.get(clean.toLowerCase());
+    if (mapped) return mapped;
+    const trimmed = String(explicitLabel || "").trim();
+    if (trimmed) return trimmed;
+    const legacy = LEGACY_LLM_LABELS[clean.toLowerCase()];
+    if (legacy) return legacy;
+    return clean;
+  }
+
+  function formatGeneratorLabel(genKey) {
+    const clean = String(genKey || "").trim();
+    if (!clean) return "";
+    return state.generatorLabels.get(clean) || clean;
+  }
+
+  function isRegeneratedTake(page) {
+    return /^(?:page\s+\d+\s+)?regen\b/i.test(String(page?.title || "").trim());
+  }
+
+  function extractStructuredSources(drop) {
+    const trace = drop?.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+    if (Array.isArray(trace.sources) && trace.sources.length > 0) {
+      const normalized = [];
+      for (const s of trace.sources) {
+        if (!s || typeof s !== "object") continue;
+        const category = String(s.category || s.sourceType || s.type || "").trim();
+        const label = String(s.label || s.summary || "").trim();
+        const year = s.year != null && String(s.year).trim() !== "" ? String(s.year).trim() : "";
+        if (!category && !label) continue;
+        normalized.push({ category, label, year });
+      }
+      if (normalized.length > 0) return normalized;
+    }
+    return (Array.isArray(drop?.sparks) ? drop.sparks : [])
+      .map((s) => String(s || "").trim())
+      .filter(Boolean)
+      .map((label) => ({ category: "", label, year: "" }));
+  }
+
+  function formatSourceBadge(src) {
+    const cat = src.category ? (src.year ? `${src.category} (${src.year})` : src.category) : (src.year || "");
+    if (cat && src.label) return `${cat}: ${src.label}`;
+    return src.label || cat;
+  }
+
+  function summarizeSourceCategories(drop) {
+    const sources = extractStructuredSources(drop);
+    const seen = new Set();
+    const cats = [];
+    for (const s of sources) {
+      if (!s.category) continue;
+      const key = s.year && /prompt|writing|tweet|email|chat|youtube|note|recording|manifold/i.test(s.category)
+        ? `${s.category} (${s.year})`
+        : s.category;
+      if (!seen.has(key.toLowerCase())) {
+        seen.add(key.toLowerCase());
+        cats.push(key);
+      }
+    }
+    return cats;
+  }
+
+  async function loadStudioConfig() {
+    try {
+      const cfg = await apiGet("api/config");
+      if (!cfg || typeof cfg !== "object") return;
+      const gens = [];
+      for (const g of cfg.generators || []) {
+        if (!g || !g.key) continue;
+        const label = String(g.label || g.key).trim();
+        state.generatorLabels.set(g.key, label);
+        if (g.kind === "image" && g.available) {
+          gens.push({
+            key: g.key,
+            label,
+            maxPromptChars: typeof g.maxPromptChars === "number" ? g.maxPromptChars : null,
+          });
+        }
+      }
+      state.imageGenerators = gens;
+      for (const m of cfg.llmModels || []) {
+        if (!m || !m.label) continue;
+        if (m.id) state.llmLabels.set(String(m.id), String(m.label));
+        if (m.miicKey) state.llmLabels.set(String(m.miicKey), String(m.label));
+      }
+      for (const m of cfg.promptAssistantModels || []) {
+        if (!m || !m.label) continue;
+        if (m.model && !state.llmLabels.has(String(m.model))) state.llmLabels.set(String(m.model), String(m.label));
+        if (m.key && !state.llmLabels.has(String(m.key))) state.llmLabels.set(String(m.key), String(m.label));
+      }
+      if (Array.isArray(cfg.shapes) && cfg.shapes.length > 0) {
+        state.shapes = cfg.shapes
+          .filter((s) => s && s.key)
+          .map((s) => ({ key: String(s.key), label: String(s.label || s.key) }));
+      }
+    } catch {
+      // Non-fatal on initial config load; regenerate UI surfaces a clear inline error if unavailable.
+    }
+  }
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -112,7 +241,7 @@
 
   function showError(msg) {
     const box = $("studio-error");
-    $("studio-error-text").textContent = msg || "Failed to load studio.";
+    $("studio-error-text").textContent = msg || "Failed to load AI Art Studio.";
     box.hidden = false;
   }
 
@@ -239,13 +368,51 @@
 
   function formatTakeLabel(page, idx) {
     const gen = String(page?.generator || "").trim();
-    if (isExplainerTake(page)) {
-      return gen ? `Explainer (${gen})` : "Explainer";
-    }
-    if (gen) return gen;
+    const genLabel = formatGeneratorLabel(gen);
     const title = String(page?.title || "").trim();
+    if (isExplainerTake(page)) {
+      return genLabel ? `Explainer (${genLabel})` : "Explainer";
+    }
+    if (isRegeneratedTake(page)) {
+      return title || (genLabel ? `Regen · ${genLabel}` : `Regen ${idx + 1}`);
+    }
+    if (genLabel) return genLabel;
     if (title) return title;
     return `Take ${idx + 1}`;
+  }
+
+  function openRegenerateForDrop(drop, pageIdx = null) {
+    if (!drop) return;
+    const pages = Array.isArray(drop.pages) ? drop.pages : [];
+    const idx = pageIdx != null
+      ? Math.max(0, Math.min(pageIdx, Math.max(0, pages.length - 1)))
+      : (state.pageIndexByDrop.get(drop.id) || 0);
+    const activePage = pages[idx] || null;
+    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+    const defaultGen = activePage?.generator && state.imageGenerators.some((g) => g.key === activePage.generator)
+      ? activePage.generator
+      : (state.imageGenerators[0]?.key || activePage?.generator || drop.imageModels?.[0] || "google3");
+    const defaultPrompt = (activePage && !isExplainerTake(activePage) && activePage.prompt)
+      ? activePage.prompt
+      : (drop.sourcePrompt || activePage?.prompt || "");
+    const defaultShape = trace.shape && state.shapes.some((s) => s.key === trace.shape)
+      ? trace.shape
+      : "auto";
+    const sourcePageNum = drop.kind === "comic" && activePage ? (activePage.pageNum ?? (idx + 1)) : null;
+
+    state.regenDraftByDrop.set(drop.id, {
+      generator: defaultGen,
+      shape: defaultShape,
+      prompt: defaultPrompt,
+      sourcePageNum,
+      running: false,
+      statusText: "",
+      statusKind: "",
+      error: "",
+    });
+    state.openRegenDrops.add(drop.id);
+    renderDrops();
+    scrollToDrop(drop.id);
   }
 
   function formatViewerTitle(drop, page, pageIdx, totalPages) {
@@ -272,14 +439,24 @@
       if (pages.length === 0) continue;
       const total = pages.length;
       const multiTake = isSingleMultiTake(drop);
+      const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
       const statusBits = [drop.seenAtUtc ? "seen" : "unread"];
       if (drop.rating === "love") statusBits.push("loved");
       else if (drop.rating === "meh") statusBits.push("mehed");
 
+      const writerLabel = formatLlmLabel(drop.authorModel, trace.authorModelLabel);
+      const reviserLabel = drop.splitWriterModel
+        ? formatLlmLabel(drop.splitWriterModel, trace.splitWriterLabel)
+        : "";
+      const structuredSources = extractStructuredSources(drop);
+      const sourcesText = structuredSources.map(formatSourceBadge).filter(Boolean).join(" · ");
+
       pages.forEach((page, pageIdx) => {
         if (!page || !page.imageUrl) return;
         const takeKindLabel = total > 1
-          ? (multiTake ? (isExplainerTake(page) ? "Explainer" : `Take ${pageIdx + 1} of ${total}`) : `Page ${pageIdx + 1} of ${total}`)
+          ? (multiTake
+            ? (isExplainerTake(page) ? "Explainer" : isRegeneratedTake(page) ? "Regenerated" : `Take ${pageIdx + 1} of ${total}`)
+            : `Page ${pageIdx + 1} of ${total}`)
           : drop.kind;
         const subtitle = [
           drop.styleLabel,
@@ -287,12 +464,27 @@
           drop.mode,
           formatRelTime(drop.createdAtUtc),
         ].filter(Boolean).join(" · ");
+
+        const genKey = page.generator || (drop.imageModels?.length ? drop.imageModels.join(", ") : "");
+        const genDisplay = page.generator
+          ? formatGeneratorLabel(page.generator)
+          : (drop.imageModels?.length ? drop.imageModels.map(formatGeneratorLabel).join(", ") : "");
+        const toolRole = isExplainerTake(page)
+          ? " (explainer edit)"
+          : isRegeneratedTake(page)
+            ? " (regenerated)"
+            : "";
+        const imageToolValue = genDisplay
+          ? (genKey && genDisplay !== genKey ? `${genDisplay} (${genKey})${toolRole}` : `${genDisplay}${toolRole}`)
+          : "";
+
         const meta = [
-          { label: "Author", value: drop.authorModel || "" },
-          { label: "Generator", value: page.generator || (drop.imageModels?.length ? drop.imageModels.join(", ") : "") },
+          { label: "Written by", value: writerLabel },
+          { label: "Revised / split by", value: reviserLabel },
+          { label: "Image tool", value: imageToolValue },
+          { label: "Sources", value: sourcesText },
           { label: "Status", value: statusBits.join(" · ") },
           { label: "Artist note", value: drop.studioNote || "" },
-          { label: "Sparks", value: drop.sparks?.length ? drop.sparks.join(" · ") : "" },
         ];
         const actions = [
           {
@@ -318,6 +510,14 @@
           });
         }
         actions.push(
+          {
+            label: "Regenerate",
+            title: "Pick a target image model, optionally edit the prompt, and generate a new image",
+            run: () => {
+              studioViewer?.close();
+              openRegenerateForDrop(drop, pageIdx);
+            },
+          },
           {
             label: "Open in composer",
             title: "Load this drop's prompt in the composer",
@@ -433,21 +633,42 @@
     const pagesCount = pages.length;
     const multiTake = isSingleMultiTake(drop);
     const explainerCount = multiTake ? pages.filter(isExplainerTake).length : 0;
-    const baseTakeCount = pagesCount - explainerCount;
+    const regenCount = pages.filter(isRegeneratedTake).length;
+    const baseTakeCount = Math.max(0, pagesCount - explainerCount - (multiTake ? regenCount : 0));
+    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+    const writerLabel = formatLlmLabel(drop.authorModel, trace.authorModelLabel);
+    const reviserLabel = drop.splitWriterModel
+      ? formatLlmLabel(drop.splitWriterModel, trace.splitWriterLabel)
+      : "";
+    const imageToolLabels = (drop.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
+    const sourceCats = summarizeSourceCategories(drop);
+
     const meta = el("div", "studio-drop-meta");
-    const kindLabel = drop.kind === "comic"
-      ? `comic · ${pagesCount}p`
-      : (multiTake
-        ? (explainerCount > 0
-          ? `single · ${baseTakeCount} take${baseTakeCount === 1 ? "" : "s"} + explainer`
-          : `single · ${pagesCount} takes`)
-        : "single");
+    let kindLabel;
+    if (drop.kind === "comic") {
+      kindLabel = `comic · ${pagesCount}p`;
+    } else if (multiTake) {
+      const extras = [];
+      if (explainerCount > 0) extras.push("explainer");
+      if (regenCount > 0) extras.push(`${regenCount} regen`);
+      const countBase = Math.max(1, baseTakeCount);
+      const baseLabel = `${countBase} take${countBase === 1 ? "" : "s"}`;
+      kindLabel = extras.length > 0
+        ? `single · ${baseLabel} + ${extras.join(" + ")}`
+        : `single · ${pagesCount} takes`;
+    } else {
+      kindLabel = "single";
+    }
     meta.append(el("span", "studio-pill", kindLabel));
-    meta.append(el("span", "studio-pill", drop.mode));
-    meta.append(el("span", "studio-pill", drop.styleLabel));
-    meta.append(el("span", "studio-pill", drop.authorModel));
-    if (drop.imageModels?.length) {
-      meta.append(el("span", "studio-pill", drop.imageModels.join(", ")));
+    if (drop.mode) meta.append(el("span", "studio-pill", drop.mode));
+    if (drop.styleLabel) meta.append(el("span", "studio-pill", drop.styleLabel));
+    if (writerLabel) meta.append(el("span", "studio-pill", `wrote: ${writerLabel}`));
+    if (reviserLabel) meta.append(el("span", "studio-pill", `revised: ${reviserLabel}`));
+    if (imageToolLabels.length > 0) {
+      meta.append(el("span", "studio-pill", `img: ${imageToolLabels.join(", ")}`));
+    }
+    for (const srcCat of sourceCats.slice(0, 4)) {
+      meta.append(el("span", "studio-pill source-tag", srcCat));
     }
     meta.append(el("span", null, formatRelTime(drop.createdAtUtc)));
     head.append(titleRow, meta);
@@ -705,9 +926,25 @@
       renderDrops();
     });
 
-    actions.append(replyBtn, noteBtn);
+    const regenOpen = state.openRegenDrops.has(drop.id);
+    const regenBtn = el("button", `studio-btn${regenOpen ? " active" : ""}`, "Regenerate");
+    regenBtn.type = "button";
+    regenBtn.setAttribute("aria-expanded", String(regenOpen));
+    regenBtn.addEventListener("click", () => {
+      if (regenOpen) {
+        state.openRegenDrops.delete(drop.id);
+        renderDrops();
+      } else {
+        openRegenerateForDrop(drop);
+      }
+    });
+
+    actions.append(regenBtn, replyBtn, noteBtn);
     card.append(actions);
 
+    if (regenOpen) {
+      card.append(renderRegenerateDrawer(drop));
+    }
     if (replyOpen) {
       card.append(renderReplyDrawer(drop));
     }
@@ -716,6 +953,305 @@
     }
 
     return card;
+  }
+
+  function clearRegenPoller(dropId) {
+    const existing = activeRegenPollers.get(dropId);
+    if (existing) {
+      clearTimeout(existing);
+      activeRegenPollers.delete(dropId);
+    }
+  }
+
+  function updateRegenDraft(dropId, patch) {
+    const prev = state.regenDraftByDrop.get(dropId) || {};
+    state.regenDraftByDrop.set(dropId, { ...prev, ...patch });
+    renderDrops();
+  }
+
+  async function startRegenerate(drop) {
+    const draft = state.regenDraftByDrop.get(drop.id);
+    if (!draft || draft.running) return;
+    const generator = String(draft.generator || "").trim();
+    const prompt = String(draft.prompt || "").trim();
+    const shape = String(draft.shape || "auto").trim() || "auto";
+    if (!generator) {
+      updateRegenDraft(drop.id, { error: "Choose an image model first.", statusText: "", statusKind: "" });
+      return;
+    }
+    if (!prompt) {
+      updateRegenDraft(drop.id, { error: "Prompt cannot be empty.", statusText: "", statusKind: "" });
+      return;
+    }
+    const genMeta = state.imageGenerators.find((g) => g.key === generator);
+    if (genMeta?.maxPromptChars && [...prompt].length > genMeta.maxPromptChars) {
+      updateRegenDraft(drop.id, {
+        error: `Prompt is ${[...prompt].length.toLocaleString()} chars; ${genMeta.label} allows at most ${genMeta.maxPromptChars.toLocaleString()}.`,
+        statusText: "",
+        statusKind: "",
+      });
+      return;
+    }
+
+    clearRegenPoller(drop.id);
+    updateRegenDraft(drop.id, {
+      running: true,
+      error: "",
+      statusKind: "",
+      statusText: `Starting ${formatGeneratorLabel(generator)}...`,
+    });
+
+    try {
+      const res = await apiPost(`api/admin/studio/drops/${encodeURIComponent(drop.id)}/regenerate`, {
+        generator,
+        prompt,
+        shape,
+        sourcePageNum: draft.sourcePageNum || null,
+      });
+      if (!res) {
+        updateRegenDraft(drop.id, { running: false, statusText: "", statusKind: "" });
+        return;
+      }
+      updateRegenDraft(drop.id, {
+        running: true,
+        jobId: res.jobId,
+        error: "",
+        statusKind: "",
+        statusText: `Generating with ${res.generatorLabel || formatGeneratorLabel(generator)}...`,
+      });
+      pollRegenerate(drop.id, res.jobId, 0);
+    } catch (err) {
+      updateRegenDraft(drop.id, {
+        running: false,
+        error: err?.message || "Failed to start regeneration.",
+        statusText: "",
+        statusKind: "err",
+      });
+    }
+  }
+
+  function pollRegenerate(dropId, jobId, transientErrors) {
+    clearRegenPoller(dropId);
+    const timer = setTimeout(async () => {
+      activeRegenPollers.delete(dropId);
+      const draft = state.regenDraftByDrop.get(dropId);
+      if (!draft || !draft.running || draft.jobId !== jobId) return;
+      try {
+        const resp = await fetch(
+          `api/admin/studio/drops/${encodeURIComponent(dropId)}/regenerate/${encodeURIComponent(jobId)}`,
+          { cache: "no-store" }
+        );
+        if (resp.status === 401) { location.reload(); return; }
+        const parsed = await readApiResponse(resp);
+        if (!parsed.json) {
+          const nextErrs = transientErrors + 1;
+          if (nextErrs >= 10) {
+            updateRegenDraft(dropId, {
+              running: false,
+              error: `Lost connection while checking generation (${parsed.error}). Refresh to check if it finished.`,
+              statusText: "",
+              statusKind: "err",
+            });
+            return;
+          }
+          updateRegenDraft(dropId, {
+            statusText: `Reconnecting (${nextErrs}/10)...`,
+            statusKind: "",
+          });
+          pollRegenerate(dropId, jobId, nextErrs);
+          return;
+        }
+        const data = parsed.data;
+        if (!resp.ok && data.status !== "failed") {
+          updateRegenDraft(dropId, {
+            running: false,
+            error: data.error || `Status check failed (HTTP ${resp.status}).`,
+            statusText: "",
+            statusKind: "err",
+          });
+          return;
+        }
+        if (data.status === "succeeded" && data.drop) {
+          const idx = state.drops.findIndex((d) => d.id === dropId);
+          if (idx >= 0) {
+            state.drops[idx] = data.drop;
+          }
+          const newPageIdx = Math.max(0, (data.drop.pages?.length || 1) - 1);
+          state.pageIndexByDrop.set(dropId, newPageIdx);
+          state.viewModeByDrop.set(dropId, "page");
+          updateRegenDraft(dropId, {
+            running: false,
+            error: "",
+            statusKind: "ok",
+            statusText: `Added ${formatGeneratorLabel(draft.generator)} take.`,
+          });
+          if (studioViewer?.isOpen()) {
+            studioViewer.refresh();
+          }
+          return;
+        }
+        if (data.status === "failed") {
+          updateRegenDraft(dropId, {
+            running: false,
+            error: data.error || "Image generation failed.",
+            statusText: "",
+            statusKind: "err",
+          });
+          return;
+        }
+        // Still running
+        pollRegenerate(dropId, jobId, 0);
+      } catch {
+        const nextErrs = transientErrors + 1;
+        if (nextErrs >= 10) {
+          updateRegenDraft(dropId, {
+            running: false,
+            error: "Network error while checking generation. Refresh to check if it finished.",
+            statusText: "",
+            statusKind: "err",
+          });
+          return;
+        }
+        updateRegenDraft(dropId, {
+          statusText: `Reconnecting (${nextErrs}/10)...`,
+          statusKind: "",
+        });
+        pollRegenerate(dropId, jobId, nextErrs);
+      }
+    }, 1500);
+    activeRegenPollers.set(dropId, timer);
+  }
+
+  function renderRegenerateDrawer(drop) {
+    const drawer = el("div", "studio-drawer");
+    drawer.dataset.regenDrawer = drop.id;
+    let draft = state.regenDraftByDrop.get(drop.id);
+    if (!draft) {
+      openRegenerateForDrop(drop);
+      draft = state.regenDraftByDrop.get(drop.id);
+    }
+
+    const controls = el("div", "studio-regen-controls");
+
+    const modelWrap = el("label", "studio-regen-field");
+    modelWrap.append(el("span", null, "Image model"));
+    const modelSel = el("select", "studio-select");
+    modelSel.disabled = Boolean(draft.running);
+    const available = state.imageGenerators || [];
+    if (available.length > 0) {
+      for (const g of available) {
+        const opt = el("option", null, g.label);
+        opt.value = g.key;
+        if (g.key === draft.generator) opt.selected = true;
+        modelSel.append(opt);
+      }
+      if (!available.some((g) => g.key === draft.generator)) {
+        draft.generator = available[0].key;
+        modelSel.value = draft.generator;
+      }
+    } else {
+      const opt = el("option", null, "No image models loaded");
+      opt.value = "";
+      modelSel.append(opt);
+    }
+    modelSel.addEventListener("change", () => {
+      draft.generator = modelSel.value;
+      draft.error = "";
+      renderDrops();
+    });
+    modelWrap.append(modelSel);
+    controls.append(modelWrap);
+
+    const shapeWrap = el("label", "studio-regen-field");
+    shapeWrap.append(el("span", null, "Shape"));
+    const shapeSel = el("select", "studio-select");
+    shapeSel.disabled = Boolean(draft.running);
+    for (const s of state.shapes || []) {
+      const opt = el("option", null, s.label);
+      opt.value = s.key;
+      if (s.key === draft.shape) opt.selected = true;
+      shapeSel.append(opt);
+    }
+    shapeSel.addEventListener("change", () => {
+      draft.shape = shapeSel.value;
+    });
+    shapeWrap.append(shapeSel);
+    controls.append(shapeWrap);
+
+    if (drop.kind === "comic" && draft.sourcePageNum) {
+      controls.append(el("span", "studio-pill", `from page ${draft.sourcePageNum}`));
+    }
+    drawer.append(controls);
+
+    if (available.length === 0) {
+      const reloadRow = el("div", "studio-idea-actions");
+      reloadRow.append(el("span", "studio-status-inline err", "Could not load available image models."));
+      const retryCfg = el("button", "studio-btn", "Reload models");
+      retryCfg.type = "button";
+      retryCfg.addEventListener("click", async () => {
+        await loadStudioConfig();
+        renderDrops();
+      });
+      reloadRow.append(retryCfg);
+      drawer.append(reloadRow);
+    }
+
+    const ta = el("textarea", "studio-textarea");
+    ta.rows = 5;
+    ta.disabled = Boolean(draft.running);
+    ta.value = draft.prompt || "";
+    ta.placeholder = "Edit the prompt (optional) and click Generate to attach a new image take...";
+    const selectedGen = available.find((g) => g.key === draft.generator) || null;
+    const charHint = el("span", "studio-status-inline");
+    const updateCharHint = (val) => {
+      const len = [...String(val || "")].length;
+      if (selectedGen?.maxPromptChars) {
+        charHint.textContent = `${len.toLocaleString()} / ${selectedGen.maxPromptChars.toLocaleString()} chars`;
+        charHint.className = len > selectedGen.maxPromptChars ? "studio-status-inline err" : "studio-status-inline";
+      } else {
+        charHint.textContent = `${len.toLocaleString()} chars`;
+        charHint.className = "studio-status-inline";
+      }
+    };
+    updateCharHint(ta.value);
+    ta.addEventListener("input", () => {
+      draft.prompt = ta.value;
+      draft.error = "";
+      updateCharHint(ta.value);
+    });
+    drawer.append(ta);
+
+    const actionRow = el("div", "studio-idea-actions");
+    const genBtn = el("button", "studio-btn studio-btn-primary", draft.running ? "Generating..." : "Generate");
+    genBtn.type = "button";
+    genBtn.disabled = Boolean(draft.running) || available.length === 0;
+    genBtn.addEventListener("click", () => startRegenerate(drop));
+
+    const closeBtn = el("button", "studio-btn", "Close");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", () => {
+      state.openRegenDrops.delete(drop.id);
+      renderDrops();
+    });
+
+    actionRow.append(genBtn, closeBtn, charHint);
+
+    if (draft.error) {
+      const errSpan = el("span", "studio-status-inline err", draft.error);
+      actionRow.append(errSpan);
+      if (!draft.running) {
+        const retryBtn = el("button", "studio-btn", "Retry");
+        retryBtn.type = "button";
+        retryBtn.addEventListener("click", () => startRegenerate(drop));
+        actionRow.append(retryBtn);
+      }
+    } else if (draft.statusText) {
+      const stSpan = el("span", `studio-status-inline${draft.statusKind ? ` ${draft.statusKind}` : ""}`, draft.statusText);
+      actionRow.append(stSpan);
+    }
+
+    drawer.append(actionRow);
+    return drawer;
   }
 
   function renderReplyDrawer(drop) {
@@ -865,17 +1401,26 @@
 
   function formatFullChainText(drop) {
     const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
-    const parts = [`${drop.title} (${drop.kind} · ${drop.mode} · ${drop.styleLabel})`];
+    const headerBits = [drop.kind, drop.mode, drop.styleLabel].filter(Boolean).join(" · ");
+    const parts = [`${drop.title} (${headerBits})`];
+    const writerLabel = formatLlmLabel(drop.authorModel, trace.authorModelLabel);
+    const reviserLabel = drop.splitWriterModel
+      ? formatLlmLabel(drop.splitWriterModel, trace.splitWriterLabel)
+      : "";
+    const imageTools = (drop.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
     const metaBits = [
-      `author: ${drop.authorModel}`,
-      drop.splitWriterModel ? `split: ${drop.splitWriterModel}` : "",
-      drop.imageModels?.length ? `render: ${drop.imageModels.join(", ")}` : "",
+      writerLabel ? `written by: ${writerLabel}` : "",
+      reviserLabel ? `revised / split by: ${reviserLabel}` : "",
+      imageTools.length ? `image tool: ${imageTools.join(", ")}` : "",
       trace.triggeredBy ? `trigger: ${trace.triggeredBy}` : "",
       trace.ideationConversationId ? `session: ${trace.ideationConversationId}` : "",
     ].filter(Boolean);
     if (metaBits.length) parts.push(metaBits.join(" | "));
     if (drop.studioNote) parts.push(`Artist note:\n${drop.studioNote}`);
-    if (drop.sparks?.length) parts.push(`Sparks: ${drop.sparks.join(" · ")}`);
+    const structuredSources = extractStructuredSources(drop);
+    if (structuredSources.length) {
+      parts.push(`Sources: ${structuredSources.map(formatSourceBadge).filter(Boolean).join(" · ")}`);
+    }
     if (trace.planningNotes) parts.push(`Planning reasoning:\n${trace.planningNotes}`);
     if (Array.isArray(trace.ideationSteps) && trace.ideationSteps.length) {
       const stepLines = trace.ideationSteps.map((s, idx) => {
@@ -889,12 +1434,13 @@
     if (drop.sourcePrompt) parts.push(`${drop.kind === "comic" ? "Source premise" : "Prompt"}:\n${drop.sourcePrompt}`);
     if (trace.splitInstruction) parts.push(`PromptSplit instruction:\n${trace.splitInstruction}`);
     if (trace.splitPlan?.reason) {
-      parts.push(`PromptSplit reason (${trace.splitPlan.model || drop.splitWriterModel || ""}):\n${trace.splitPlan.reason}`);
+      const splitModelLabel = formatLlmLabel(trace.splitPlan.model || drop.splitWriterModel || "", trace.splitWriterLabel);
+      parts.push(`PromptSplit reason (${splitModelLabel}):\n${trace.splitPlan.reason}`);
     }
     if (drop.pages?.length) {
       if (isSingleMultiTake(drop)) {
         const models = drop.pages.map((p, i) => formatTakeLabel(p, i)).join(", ");
-        const mainTake = drop.pages.find((t) => !isExplainerTake(t)) || drop.pages[0];
+        const mainTake = drop.pages.find((t) => !isExplainerTake(t) && !isRegeneratedTake(t)) || drop.pages[0];
         const explainerTake = drop.pages.find(isExplainerTake);
         parts.push(`Final image prompt (${drop.pages.length} takes: ${models}):\n${mainTake?.prompt || ""}`);
         if (explainerTake?.prompt || trace.explainerPrompt) {
@@ -915,22 +1461,30 @@
     if (drop.studioNote) {
       drawer.append(el("p", "studio-note-body", drop.studioNote));
     }
-    if (drop.sparks?.length) {
+    const structuredSources = extractStructuredSources(drop);
+    if (structuredSources.length) {
       const sparksRow = el("div", "studio-drop-meta");
       sparksRow.style.marginBottom = "10px";
-      sparksRow.append(el("strong", null, "Sparks:"));
-      for (const s of drop.sparks) {
-        sparksRow.append(el("span", "studio-pill", s));
+      sparksRow.append(el("strong", null, "Sources:"));
+      for (const s of structuredSources) {
+        const pillClass = s.category ? "studio-pill source-tag" : "studio-pill";
+        sparksRow.append(el("span", pillClass, formatSourceBadge(s)));
       }
       drawer.append(sparksRow);
     }
 
+    const writerLabel = formatLlmLabel(drop.authorModel, trace.authorModelLabel);
+    const reviserLabel = drop.splitWriterModel
+      ? formatLlmLabel(drop.splitWriterModel, trace.splitWriterLabel)
+      : "";
+    const imageTools = (drop.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
+
     const details = el("div", "studio-drop-meta");
     details.style.marginBottom = "10px";
     if (trace.triggeredBy) details.append(el("span", "studio-pill", `trigger: ${trace.triggeredBy}`));
-    if (drop.authorModel) details.append(el("span", "studio-pill", `author: ${drop.authorModel}`));
-    if (drop.splitWriterModel) details.append(el("span", "studio-pill", `split: ${drop.splitWriterModel}`));
-    if (drop.imageModels?.length) details.append(el("span", "studio-pill", `img: ${drop.imageModels.join(", ")}`));
+    if (writerLabel) details.append(el("span", "studio-pill", `written by: ${writerLabel}`));
+    if (reviserLabel) details.append(el("span", "studio-pill", `revised / split by: ${reviserLabel}`));
+    if (imageTools.length) details.append(el("span", "studio-pill", `image tool: ${imageTools.join(", ")}`));
     if (typeof drop.estimatedCostUsd === "number") {
       details.append(el("span", "studio-pill", `est. $${drop.estimatedCostUsd.toFixed(3)}`));
     }
@@ -977,18 +1531,31 @@
       if (ctx.miicFavoritesCount) counts.push(`${ctx.miicFavoritesCount} fav`);
       if (ctx.xBookmarksCount) counts.push(`${ctx.xBookmarksCount} bmk`);
       if (ctx.xLikesCount) counts.push(`${ctx.xLikesCount} likes`);
+      if (ctx.ownTweetsCount) counts.push(`${ctx.ownTweetsCount} own tweets`);
       if (ctx.chatsCount) counts.push(`${ctx.chatsCount} chats`);
+      if (ctx.youtubeCount) counts.push(`${ctx.youtubeCount} yt`);
+      if (ctx.emailsCount) counts.push(`${ctx.emailsCount} email`);
       if (ctx.commitsCount) counts.push(`${ctx.commitsCount} commits`);
+      if (Array.isArray(ctx.sampledFamilies) && ctx.sampledFamilies.length) {
+        counts.push(`${ctx.sampledFamilies.length} families`);
+      }
       const ctxSec = buildTraceSection("Context fed into ideation", counts.join(" · ") || "sources", false, `drop-${drop.id}-context`);
       appendContextGroup(ctxSec.body, "Phone ideas / explicit seeds", ctx.phoneIdeas);
       appendContextGroup(ctxSec.body, "Recent drop replies", ctx.dropReplies);
       appendContextGroup(ctxSec.body, "Recent MultiImageClient prompts", ctx.miicRecentSamples, { dropId: drop.id, groupKey: "miicRecentSamples" });
-      appendContextGroup(ctxSec.body, "2022–2026 prompt archive samples", ctx.miicArchiveSamples, { dropId: drop.id, groupKey: "miicArchiveSamples" });
+      appendContextGroup(ctxSec.body, "Older prompt archive samples", ctx.miicArchiveSamples, { dropId: drop.id, groupKey: "miicArchiveSamples" });
       appendContextGroup(ctxSec.body, "Favorited MultiImageClient prompts", ctx.miicFavorites, { dropId: drop.id, groupKey: "miicFavorites" });
       appendContextGroup(ctxSec.body, "Recent MultiImageClient exchanges", ctx.miicExchanges, { dropId: drop.id, groupKey: "miicExchanges" });
       appendContextGroup(ctxSec.body, "MultiImageClient goal loops", ctx.miicGoalLoops, { dropId: drop.id, groupKey: "miicGoalLoops" });
+      appendContextGroup(ctxSec.body, "Your own tweets", ctx.ownTweets);
       appendContextGroup(ctxSec.body, "X bookmarks & likes", [...(ctx.xBookmarks || []), ...(ctx.xLikes || [])]);
-      appendContextGroup(ctxSec.body, "AI chats & voice/notes", [...(ctx.chats || []), ...(ctx.notes || [])]);
+      appendContextGroup(ctxSec.body, "AI chats (Claude / ChatGPT / Grok)", [...(ctx.chats || []), ...(ctx.chatgptChats || []), ...(ctx.grokChats || [])]);
+      appendContextGroup(ctxSec.body, "Your writing, voice notes & recordings", [...(ctx.notes || []), ...(ctx.recordings || [])]);
+      appendContextGroup(ctxSec.body, "YouTube watch, search, playlists & archive", ctx.youtube);
+      appendContextGroup(ctxSec.body, "Emails", ctx.emails);
+      appendContextGroup(ctxSec.body, "Rephoto pairs & landmarks", ctx.rephoto);
+      appendContextGroup(ctxSec.body, "Places, travel & Strava", [...(ctx.placesTravel || []), ...(ctx.strava || [])]);
+      appendContextGroup(ctxSec.body, "Matters, life events & Q&A", ctx.mattersEvents);
       appendContextGroup(ctxSec.body, "Manifold markets", ctx.manifoldMarkets);
       appendContextGroup(ctxSec.body, "Local project commits", ctx.gitCommits);
       drawer.append(ctxSec.details);
@@ -1011,7 +1578,8 @@
         splitSec.body.append(metaLine);
       }
       if (splitPlan?.reason) {
-        splitSec.body.append(el("strong", null, `PromptSplit reason (${splitPlan.model || drop.splitWriterModel || "splitter"}):`));
+        const splitModelLabel = formatLlmLabel(splitPlan.model || drop.splitWriterModel || "splitter", trace.splitWriterLabel);
+        splitSec.body.append(el("strong", null, `PromptSplit reason (${splitModelLabel}):`));
         splitSec.body.append(el("p", "studio-note-body", splitPlan.reason));
       }
       if (trace.splitInstruction) {
@@ -1028,7 +1596,7 @@
     const pagesCount = drop.pages?.length || 0;
     const renderSec = buildTraceSection(
       drop.kind === "comic" ? `Final image prompts (${pagesCount} pages)` : "Final image prompt",
-      drop.imageModels?.join(", ") || "",
+      imageTools.join(", ") || "",
       false,
       `drop-${drop.id}-final-prompts`
     );
@@ -1045,7 +1613,7 @@
           pMeta.append(el("span", "studio-pill", `${formatTakeLabel(take, idx)}${dims}`));
         });
       } else {
-        if (p?.generator) pMeta.append(el("span", "studio-pill", p.generator));
+        if (p?.generator) pMeta.append(el("span", "studio-pill", formatGeneratorLabel(p.generator)));
         if (p?.width && p?.height) pMeta.append(el("span", "studio-pill", `${p.width}×${p.height}`));
       }
       if (jobMeta?.detail) pMeta.append(el("span", "studio-pill", `detail: ${jobMeta.detail}`));
@@ -1055,11 +1623,11 @@
       if (failedModels.length) {
         const failList = el("ul", "studio-context-list");
         for (const fm of failedModels) {
-          failList.append(el("li", null, `${fm.generator || "model"} failed: ${fm.error || "no output"}`));
+          failList.append(el("li", null, `${formatGeneratorLabel(fm.generator) || "model"} failed: ${fm.error || "no output"}`));
         }
         renderSec.body.append(el("strong", null, "Partial generator errors"), failList);
       }
-      const mainTake = drop.pages?.find((t) => !isExplainerTake(t)) || drop.pages?.[0];
+      const mainTake = drop.pages?.find((t) => !isExplainerTake(t) && !isRegeneratedTake(t)) || drop.pages?.[0];
       const explainerTake = drop.pages?.find(isExplainerTake) || null;
       if (mainTake?.prompt || promptText) {
         renderSec.body.append(el("pre", "studio-prompt-pre", mainTake?.prompt || promptText));
@@ -1074,7 +1642,7 @@
         if (!p.prompt) return;
         const jobId = drop.localJobIds?.[idx];
         const sizeLabel = p.width && p.height ? `${p.width}×${p.height}` : "";
-        const badge = [p.generator, sizeLabel].filter(Boolean).join(" · ");
+        const badge = [formatGeneratorLabel(p.generator), sizeLabel].filter(Boolean).join(" · ");
         const pageSec = buildTraceSection(
           `Page ${p.pageNum ?? idx + 1}${p.title ? ` · ${p.title}` : ""}`,
           badge,
@@ -1153,10 +1721,10 @@
     const list = state.drops || [];
     if (list.length === 0) {
       const emptyMsg = state.filter === "unread"
-        ? "All caught up — no unread studio drops right now. Check All, or send a new idea above."
+        ? "All caught up — no unread AI Art Studio drops right now. Check All, or send a new idea above."
         : state.filter === "loved"
           ? "No loved drops yet."
-          : "No studio drops yet.";
+          : "No AI Art Studio drops yet.";
       feed.replaceChildren(el("div", "studio-empty", emptyMsg));
       return;
     }
@@ -1233,6 +1801,9 @@
     $("studio-ideas-toggle").addEventListener("click", () => {
       state.showAllIdeas = !state.showAllIdeas;
       renderIdeas();
+    });
+    loadStudioConfig().then(() => {
+      if (state.drops.length > 0) renderDrops();
     });
     loadDrops();
   }
