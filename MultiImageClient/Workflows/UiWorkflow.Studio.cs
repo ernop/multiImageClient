@@ -23,7 +23,7 @@ namespace MultiImageClient
 
         private sealed record StudioRatingRequest(string? Rating);
         private sealed record StudioTextBodyRequest(string? Body);
-        private sealed record StudioAckRequest(IReadOnlyList<long>? IdeaIds, IReadOnlyList<long>? ReplyIds, string? DropId);
+        private sealed record StudioAckRequest(IReadOnlyList<long>? IdeaIds, IReadOnlyList<long>? ReplyIds, string? CreationId);
         private sealed record StudioRegenerateRequest(
             string? Prompt,
             string? Generator,
@@ -132,7 +132,7 @@ namespace MultiImageClient
             UiPromptArchive? promptArchive = null,
             bool allowEmptyArchiveCreator = false)
         {
-            app.MapGet("/api/admin/studio/drops", (
+            app.MapGet("/api/admin/studio/creations", (
                 HttpContext ctx,
                 string? filter,
                 int? limit,
@@ -143,14 +143,14 @@ namespace MultiImageClient
                     return RejectStudio(ctx, 403, "forbidden", "Admin access required.");
                 try
                 {
-                    var page = studio.ListDrops(
+                    var page = studio.ListCreations(
                         filter: string.IsNullOrWhiteSpace(filter) ? "all" : filter,
                         limit: limit ?? 25,
                         beforeCreatedUtc: before);
                     var ideas = studio.ListIdeas(25);
                     return Results.Json(new
                     {
-                        drops = page.Drops,
+                        creations = page.Creations,
                         unreadCount = page.UnreadCount,
                         totalCount = page.TotalCount,
                         lovedCount = page.LovedCount,
@@ -167,17 +167,17 @@ namespace MultiImageClient
                 }
             });
 
-            app.MapGet("/api/admin/studio/drops/{id}", (HttpContext ctx, string id) =>
+            app.MapGet("/api/admin/studio/creations/{id}", (HttpContext ctx, string id) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
                 if (!IsPromptArchiveAdmin(ctx, auth))
                     return RejectStudio(ctx, 403, "forbidden", "Admin access required.");
                 try
                 {
-                    var drop = studio.GetDrop(id);
-                    if (drop == null)
-                        return RejectStudio(ctx, 404, "drop_not_found", "Drop not found.");
-                    return Results.Json(new { drop });
+                    var creation = studio.GetCreation(id);
+                    if (creation == null)
+                        return RejectStudio(ctx, 404, "creation_not_found", "Image creation not found.");
+                    return Results.Json(new { creation });
                 }
                 catch (InvalidDataException ex)
                 {
@@ -189,24 +189,24 @@ namespace MultiImageClient
                 }
             });
 
-            app.MapPost("/api/admin/studio/drops", async (HttpContext ctx) =>
+            app.MapPost("/api/admin/studio/creations", async (HttpContext ctx) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
                 if (!IsPromptArchiveAdmin(ctx, auth))
                     return RejectStudio(ctx, 403, "forbidden", "Admin access required.");
                 if (!HasStudioWritePrivilege(ctx))
                     return RejectStudio(ctx, 403, "missing_manage_header", "Write requests require X-Mic-Manage: 1 or bearer token.");
-                var (ok, input, err) = await ReadStudioJsonAsync<StudioDropUpsert>(ctx);
+                var (ok, input, err) = await ReadStudioJsonAsync<StudioCreationUpsert>(ctx);
                 if (!ok || input == null) return err!;
                 try
                 {
-                    var unreadCount = studio.UpsertDrop(input);
-                    Logger.Log($"UI studio: published drop '{input.Id}' ({input.Kind}, {input.Pages.Count} page(s))");
+                    var unreadCount = studio.UpsertCreation(input);
+                    Logger.Log($"UI studio: published image creation '{input.Id}' ({input.Kind}, {input.Pages.Count} page(s))");
                     return Results.Json(new { ok = true, id = input.Id.Trim(), unreadCount });
                 }
                 catch (InvalidDataException ex)
                 {
-                    return RejectStudio(ctx, 400, "invalid_drop", ex.Message);
+                    return RejectStudio(ctx, 400, "invalid_creation", ex.Message);
                 }
                 catch (Exception ex)
                 {
@@ -214,7 +214,7 @@ namespace MultiImageClient
                 }
             });
 
-            app.MapPost("/api/admin/studio/drops/{id}/seen", (HttpContext ctx, string id) =>
+            app.MapPost("/api/admin/studio/creations/{id}/seen", (HttpContext ctx, string id) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
                 if (!IsPromptArchiveAdmin(ctx, auth))
@@ -225,7 +225,7 @@ namespace MultiImageClient
                 {
                     var (found, seenAtUtc, unreadCount) = studio.MarkSeen(id);
                     if (!found)
-                        return RejectStudio(ctx, 404, "drop_not_found", "Drop not found.");
+                        return RejectStudio(ctx, 404, "creation_not_found", "Image creation not found.");
                     return Results.Json(new { ok = true, id, seenAtUtc, unreadCount });
                 }
                 catch (InvalidDataException ex)
@@ -238,7 +238,7 @@ namespace MultiImageClient
                 }
             });
 
-            app.MapPost("/api/admin/studio/drops/{id}/rating", async (HttpContext ctx, string id) =>
+            app.MapPost("/api/admin/studio/creations/{id}/rating", async (HttpContext ctx, string id) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
                 if (!IsPromptArchiveAdmin(ctx, auth))
@@ -251,7 +251,7 @@ namespace MultiImageClient
                 {
                     var (found, rating, updatedAt) = studio.SetRating(id, req.Rating);
                     if (!found)
-                        return RejectStudio(ctx, 404, "drop_not_found", "Drop not found.");
+                        return RejectStudio(ctx, 404, "creation_not_found", "Image creation not found.");
                     return Results.Json(new { ok = true, id, rating, ratingUpdatedAtUtc = updatedAt, unreadCount = studio.GetUnreadCount() });
                 }
                 catch (InvalidDataException ex)
@@ -264,7 +264,7 @@ namespace MultiImageClient
                 }
             });
 
-            app.MapPost("/api/admin/studio/drops/{id}/reply", async (HttpContext ctx, string id) =>
+            app.MapPost("/api/admin/studio/creations/{id}/reply", async (HttpContext ctx, string id) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
                 if (!IsPromptArchiveAdmin(ctx, auth))
@@ -277,7 +277,7 @@ namespace MultiImageClient
                 {
                     var reply = studio.AddReply(id, req.Body);
                     if (reply == null)
-                        return RejectStudio(ctx, 404, "drop_not_found", "Drop not found.");
+                        return RejectStudio(ctx, 404, "creation_not_found", "Image creation not found.");
                     return Results.Json(new { ok = true, reply, unreadCount = studio.GetUnreadCount() });
                 }
                 catch (InvalidDataException ex)
@@ -367,7 +367,7 @@ namespace MultiImageClient
                 if (!ok || req == null) return err!;
                 try
                 {
-                    var (ackedIdeas, ackedReplies) = studio.AckFeedback(req.IdeaIds, req.ReplyIds, req.DropId);
+                    var (ackedIdeas, ackedReplies) = studio.AckFeedback(req.IdeaIds, req.ReplyIds, req.CreationId);
                     return Results.Json(new { ok = true, ackedIdeas, ackedReplies });
                 }
                 catch (InvalidDataException ex)
@@ -380,7 +380,7 @@ namespace MultiImageClient
                 }
             });
 
-            app.MapPost("/api/admin/studio/drops/{id}/regenerate", async (HttpContext ctx, string id) =>
+            app.MapPost("/api/admin/studio/creations/{id}/regenerate", async (HttpContext ctx, string id) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
                 if (!IsPromptArchiveAdmin(ctx, auth))
@@ -396,17 +396,17 @@ namespace MultiImageClient
                 var (ok, req, err) = await ReadStudioJsonAsync<StudioRegenerateRequest>(ctx);
                 if (!ok || req == null) return err!;
 
-                StudioDrop? drop;
+                StudioCreation? creation;
                 try
                 {
-                    drop = studio.GetDrop(id);
+                    creation = studio.GetCreation(id);
                 }
                 catch (InvalidDataException ex)
                 {
                     return RejectStudio(ctx, 400, "invalid_id", ex.Message);
                 }
-                if (drop == null)
-                    return RejectStudio(ctx, 404, "drop_not_found", "Drop not found.");
+                if (creation == null)
+                    return RejectStudio(ctx, 404, "creation_not_found", "Image creation not found.");
 
                 var generator = (req.Generator ?? "").Trim();
                 if (generator.Length == 0)
@@ -502,7 +502,7 @@ namespace MultiImageClient
                 });
 
                 var sourcePageNum = req.SourcePageNum is > 0 and <= 24 ? req.SourcePageNum : null;
-                var targetDropId = drop.Id;
+                var targetCreationId = creation.Id;
                 var genDisplayName = GeneratorPresentation.UiDisplayName(generator);
                 activeJobs[job.Id] = Task.Run(async () =>
                 {
@@ -535,17 +535,17 @@ namespace MultiImageClient
                                 costUsd = Math.Round(parsedResult.CostUsd, 4),
                                 ok = true,
                             };
-                            studio.AppendRegeneratedPage(targetDropId, newPage, job.Id, parsedResult.CostUsd, renderJobMeta);
-                            Logger.Log($"UI studio regen: attached job '{job.Id}' ({generator}) to drop '{targetDropId}'.");
+                            studio.AppendRegeneratedPage(targetCreationId, newPage, job.Id, parsedResult.CostUsd, renderJobMeta);
+                            Logger.Log($"UI studio regen: attached job '{job.Id}' ({generator}) to creation '{targetCreationId}'.");
                         }
                         else
                         {
-                            Logger.Log($"UI studio regen: job '{job.Id}' ({generator}) for drop '{targetDropId}' failed: {SanitizeSingleLineLogField(parsedResult.Error, 200)}");
+                            Logger.Log($"UI studio regen: job '{job.Id}' ({generator}) for creation '{targetCreationId}' failed: {SanitizeSingleLineLogField(parsedResult.Error, 200)}");
                         }
                     }
                     catch (Exception ex)
                     {
-                        Logger.Log($"UI studio regen: job '{job.Id}' for drop '{targetDropId}' threw: {ex}");
+                        Logger.Log($"UI studio regen: job '{job.Id}' for creation '{targetCreationId}' threw: {ex}");
                     }
                     finally
                     {
@@ -554,19 +554,19 @@ namespace MultiImageClient
                     }
                 });
 
-                Logger.Log($"UI studio regen: started job '{job.Id}' ({generator}, shape={shape}) for drop '{targetDropId}'.");
+                Logger.Log($"UI studio regen: started job '{job.Id}' ({generator}, shape={shape}) for creation '{targetCreationId}'.");
                 return Results.Json(new
                 {
                     ok = true,
                     status = "running",
                     jobId = job.Id,
-                    dropId = targetDropId,
+                    creationId = targetCreationId,
                     generator,
                     generatorLabel = genDisplayName,
                 }, statusCode: 202);
             });
 
-            app.MapGet("/api/admin/studio/drops/{id}/regenerate/{jobId}", (HttpContext ctx, string id, string jobId) =>
+            app.MapGet("/api/admin/studio/creations/{id}/regenerate/{jobId}", (HttpContext ctx, string id, string jobId) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
                 if (!IsPromptArchiveAdmin(ctx, auth))
@@ -574,31 +574,31 @@ namespace MultiImageClient
                 if (jobs == null)
                     return RejectStudio(ctx, 503, "regen_unavailable", "Image runner is not configured on this instance.");
 
-                StudioDrop? drop;
+                StudioCreation? creation;
                 try
                 {
-                    drop = studio.GetDrop(id);
+                    creation = studio.GetCreation(id);
                 }
                 catch (InvalidDataException ex)
                 {
                     return RejectStudio(ctx, 400, "invalid_id", ex.Message);
                 }
-                if (drop == null)
-                    return RejectStudio(ctx, 404, "drop_not_found", "Drop not found.");
+                if (creation == null)
+                    return RejectStudio(ctx, 404, "creation_not_found", "Image creation not found.");
 
                 var cleanJobId = (jobId ?? "").Trim();
                 if (cleanJobId.Length == 0 || cleanJobId.Length > 64)
                     return RejectStudio(ctx, 400, "invalid_job_id", "Invalid job id.");
 
-                if (drop.LocalJobIds.Contains(cleanJobId, StringComparer.Ordinal))
+                if (creation.LocalJobIds.Contains(cleanJobId, StringComparer.Ordinal))
                 {
                     return Results.Json(new
                     {
                         ok = true,
                         status = "succeeded",
                         jobId = cleanJobId,
-                        dropId = drop.Id,
-                        drop,
+                        creationId = creation.Id,
+                        creation,
                     });
                 }
 
@@ -614,7 +614,7 @@ namespace MultiImageClient
                         ok = true,
                         status = "running",
                         jobId = cleanJobId,
-                        dropId = drop.Id,
+                        creationId = creation.Id,
                     });
                 }
 
@@ -623,7 +623,7 @@ namespace MultiImageClient
                 if (result.Ok && !string.IsNullOrWhiteSpace(result.ImageUrl))
                 {
                     // Re-read once in case the background continuation just committed.
-                    var refreshed = studio.GetDrop(id);
+                    var refreshed = studio.GetCreation(id);
                     if (refreshed != null && refreshed.LocalJobIds.Contains(cleanJobId, StringComparer.Ordinal))
                     {
                         return Results.Json(new
@@ -631,8 +631,8 @@ namespace MultiImageClient
                             ok = true,
                             status = "succeeded",
                             jobId = cleanJobId,
-                            dropId = refreshed.Id,
-                            drop = refreshed,
+                            creationId = refreshed.Id,
+                            creation = refreshed,
                         });
                     }
                 }
@@ -645,10 +645,10 @@ namespace MultiImageClient
                     ok = false,
                     status = "failed",
                     jobId = cleanJobId,
-                    dropId = drop.Id,
+                    creationId = creation.Id,
                     code = "regen_failed",
                     error = errorText,
-                    drop,
+                    creation,
                 });
             });
         }

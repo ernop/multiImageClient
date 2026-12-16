@@ -1,10 +1,10 @@
 # Private Admin-Only Overseer AI Art Studio
 
-Date: 2026-12-10 (updated 2026-12-15)
+Date: 2026-12-10 (updated 2026-12-16)
 
 ## Goal
 
-Provide an owner-only (`ernie`) mobile-friendly subpage (`studio.html`) inside MultiImageClient (shared across local, AVE, and Vibecoders) where Overseer's periodic **AI Art Studio** publishes single images (with optional explainer edits) and multi-page comics, displays canonical `llm-kit` writer/reviser/image-tool provenance and generalized source badges, lets Ernest regenerate any drop inline with a chosen image model and optional prompt edit, and lets him submit new seed ideas, ratings, and replies on the go without notifications.
+Provide an owner-only (`ernie`) mobile-friendly subpage (`studio.html`) inside MultiImageClient (shared across local, AVE, and Vibecoders) where Overseer's periodic **AI Art Studio** publishes single images (with optional descriptor edits) and multi-page comics, displays canonical `llm-kit` writer/reviser/image-tool provenance and generalized source badges, lets Ernest regenerate any image creation inline with a chosen image model and optional prompt edit, and lets him submit new seed ideas, ratings, and replies on the go without notifications.
 
 ## Security and Storage Contract
 
@@ -13,36 +13,36 @@ Provide an owner-only (`ernie`) mobile-friendly subpage (`studio.html`) inside M
 | Admin-only isolation | Accessible only to `ernie` (`UiLoginLinks.OwnerLogin`) on authenticated instances, and locally when `UiAuth` is not enforced. Non-admin users receive HTTP `403` on `/studio.html` and every `/api/admin/studio/*` endpoint, `studio: null` in `/api/config`, and hidden `#studio-link`. |
 | Scoped automation bearer token | `Settings.UiStudioSyncToken` authorizes Bearer access strictly on `/api/admin/studio/*` using `CryptographicOperations.FixedTimeEquals`. Invalid Bearer headers fail closed with HTTP `401` (`invalid_studio_token`) without falling through to cookies. Bearer tokens never grant access to HTML pages or any non-studio endpoint. |
 | Browser CSRF guard | Cookie-authenticated write endpoints under `/api/admin/studio/*` require `X-Mic-Manage: 1` (failing closed with HTTP `403` `missing_manage_header`). |
-| Disk-backed storage (resident memory rule) | Zero drops, replies, or ideas remain cached in process memory. Storage lives in SQLite (`studio.sqlite3` or `Settings.UiStudioDbPath`, `PRAGMA journal_mode = DELETE`) with schema version `3` verified/migrated on open, persisting optional `planningTrace` JSON (`<= 512k` chars), optional `mode`, and `status` (`published` / `rejected` / `failed`) + `errorMessage` so rejected/failed attempts remain inspectable alongside prompts. On `tpbeta`, AVE and Vibecoders share `/var/lib/multiimageclient-studio/studio.sqlite3` via Linux group `mic-studio` and POSIX default ACLs. |
-| Fail-closed validation | Wrong `schema_version`, invalid drop IDs, out-of-range limits (`> 50`) or page counts (`1..24`), non-`https://` / non-`/api/jobs/` image URLs, empty bodies, invalid `planningTrace`, and oversized payloads (`> 1 MiB`) fail closed with structured `{ error, code }` JSON and log diagnostics via `Logger.Log` without echoing secrets or prompt text. |
+| Disk-backed storage (resident memory rule) | Zero image creations, replies, or ideas remain cached in process memory. Storage lives in SQLite (`studio.sqlite3` or `Settings.UiStudioDbPath`, `PRAGMA journal_mode = DELETE`) with schema version `4` (`studio_creations`, `studio_creation_replies`, `studio_ideas`) verified on open, persisting optional `planningTrace` JSON (`<= 512k` chars), optional `mode`, and `status` (`published` / `rejected` / `failed`) + `errorMessage` so rejected/failed attempts remain inspectable alongside prompts. On `tpbeta`, AVE and Vibecoders share `/var/lib/multiimageclient-studio/studio.sqlite3` via Linux group `mic-studio` and POSIX default ACLs. |
+| Fail-closed validation | Wrong `schema_version`, invalid creation IDs, out-of-range limits (`> 50`) or page counts (`1..24`), non-`https://` / non-`/api/jobs/` image URLs, empty bodies, invalid `planningTrace`, and oversized payloads (`> 1 MiB`) fail closed with structured `{ error, code }` JSON and log diagnostics via `Logger.Log` without echoing secrets or prompt text. |
 
 ## HTTP API (`Cache-Control: no-store`)
 
-- `GET /api/admin/studio/drops?filter=unread|all|loved&limit=25&before=...`
-- `GET /api/admin/studio/drops/{id}`
-- `POST /api/admin/studio/drops` — idempotently upserts a drop while preserving existing `seen_at_utc` and `rating`.
-- `POST /api/admin/studio/drops/{id}/seen` — idempotently marks seen and returns updated `unreadCount`.
-- `POST /api/admin/studio/drops/{id}/rating` — sets `""`, `"love"`, or `"meh"`.
-- `POST /api/admin/studio/drops/{id}/reply` — appends a text reply on a drop.
-- `POST /api/admin/studio/drops/{id}/regenerate` — starts a connection-independent `UiJobRunner` regeneration (HTTP `202` `{ jobId }`) for a chosen image model, shape, and optional edited prompt, and atomically appends the finished image take to the drop via `UiStudioStore.AppendRegeneratedPage`.
-- `GET /api/admin/studio/drops/{id}/regenerate/{jobId}` — polls disk-backed job and drop status (`running` / `succeeded` / `failed`).
+- `GET /api/admin/studio/creations?filter=unread|all|loved&limit=25&before=...`
+- `GET /api/admin/studio/creations/{id}`
+- `POST /api/admin/studio/creations` — idempotently upserts an image creation while preserving existing `seen_at_utc` and `rating`.
+- `POST /api/admin/studio/creations/{id}/seen` — idempotently marks seen and returns updated `unreadCount`.
+- `POST /api/admin/studio/creations/{id}/rating` — sets `""`, `"love"`, or `"meh"`.
+- `POST /api/admin/studio/creations/{id}/reply` — appends a text reply on an image creation.
+- `POST /api/admin/studio/creations/{id}/regenerate` — starts a connection-independent `UiJobRunner` regeneration (HTTP `202` `{ jobId }`) for a chosen image model, shape, and optional edited prompt, and atomically appends the finished image take to the creation via `UiStudioStore.AppendRegeneratedPage`.
+- `GET /api/admin/studio/creations/{id}/regenerate/{jobId}` — polls disk-backed job and creation status (`running` / `succeeded` / `failed`).
 - `GET /api/admin/studio/ideas` / `POST /api/admin/studio/ideas` — lists or queues a new owner idea/feedback entry (`status = 'queued' | 'consumed'`).
-- `GET /api/admin/studio/feedback?unconsumed=1&limit=25` / `POST /api/admin/studio/feedback/ack` — Overseer polling and atomic acknowledgment after publishing a drop.
+- `GET /api/admin/studio/feedback?unconsumed=1&limit=25` / `POST /api/admin/studio/feedback/ack` — Overseer polling and atomic acknowledgment after publishing an image creation.
 
-## Provenance, Rename, and Inline Regeneration — 2026-12-15
+## Provenance, Rename, and Inline Regeneration — 2026-12-15 / 2026-12-16
 
-- Renamed UI labels, headings, composer/archive navigation, and docs from **Creative Studio** / **Studio** to **AI Art Studio** (`ai art studio` in lowercase header nav); kept `/studio.html` and `/api/admin/studio/*` routes stable.
-- `/api/config` exposes canonical `llmModels` from synced `llm-kit-models.json`. Drop cards, the **Prompt & reasoning** drawer, and `MultiImageViewer` details show canonical human names for **Written by**, **Revised / split by** (when `PromptSplit` ran), **Image tool**, and generalized **Sources** badges (`my writing`, `older prompt (YYYY)`, `tweet (bookmark)`, `email`, etc.).
-- Every drop card and viewer item includes an inline **Regenerate** panel (model + shape + editable prompt + reset/retry) backed by `POST/GET /api/admin/studio/drops/{id}/regenerate` with safe `readApiResponse` parsing and inline retry recovery; regenerating inside `MultiImageViewer` keeps the viewer open and automatically steps to the newly generated take on completion.
-- Inside `MultiImageViewer` (`viewer.js`, `viewer.css`, `studio.js`), the details sidebar places the 1-line exhibition `teaser` subtitle (from `planningTrace.teaser`, also displayed under the title on drop cards), **Artist note** callout, canonical provenance table (**Written by**, **Revised / split by**, **Image tool** with exact endpoint key/role/detail, **Sources**, **Status & cost**), and three collapsed-by-default deep-dive accordions (**Prompt transformation**, **What made up the contents**, and **Synthesis & process** with thinking trace, ideation token usage, render jobs, and **Copy full chain**) above the prompt text, sharing one unified set of Studio accordion/inspector/regenerate components with feed cards and clearing all extra panels atomically on item switch.
+- Renamed UI labels, headings, composer/archive navigation, and docs to **AI Art Studio** (`ai art studio` in lowercase header nav), and standardized all API routes, SQLite schema v4 tables, internal identifiers, and UI copy on **image creations** (`studio_creations`, `/api/admin/studio/creations*`, `?studioCreation=<id>`).
+- `/api/config` exposes canonical `llmModels` from synced `llm-kit-models.json`. Creation cards, the **Prompt & reasoning** drawer, and `MultiImageViewer` details show canonical human names for **Written by**, **Revised / split by** (when `PromptSplit` ran), **Image tool**, and generalized **Sources** badges (`my writing`, `older prompt (YYYY)`, `tweet (bookmark)`, `email`, etc.).
+- Every creation card and viewer item includes an inline **Regenerate** panel (model + shape + editable prompt + reset/retry) backed by `POST/GET /api/admin/studio/creations/{id}/regenerate` with safe `readApiResponse` parsing and inline retry recovery; regenerating inside `MultiImageViewer` keeps the viewer open and automatically steps to the newly generated take on completion.
+- Inside `MultiImageViewer` (`viewer.js`, `viewer.css`, `studio.js`), the details sidebar places the 1-line exhibition `teaser` subtitle (from `planningTrace.teaser`, also displayed under the title on creation cards), **Artist note** callout, canonical provenance table (**Written by**, **Revised / split by**, **Image tool** with exact endpoint key/role/detail, **Sources**, **Status & cost**), and three collapsed-by-default deep-dive accordions (**Prompt transformation**, **What made up the contents**, and **Synthesis & process** with thinking trace, ideation token usage, render jobs, and **Copy full chain**) above the prompt text, sharing one unified set of Studio accordion/inspector/regenerate components with feed cards and clearing all extra panels atomically on item switch.
 
 ## Image Viewer and Mobile Layout — 2026-12-14
 
 - Studio uses the shared `MultiImageViewer` (`viewer.js`, `viewer.css`) instead of a separate lightbox, matching the main composer viewer's fullscreen and navigation behavior.
-- Walking order spans every rendered page of every visible drop in feed order (`groupId = drop.id`), supporting swipe stepping, keyboard arrows, `Ctrl+Left/Right` and `Ctrl+Wheel` drop jumps, `PageUp`/`PageDown`, `Ctrl+PageUp`/`Ctrl+PageDown` halfway jumps, `Home`/`End`, wheel stepping, mouse side buttons, `f` fullscreen, `?` shortcut help, phone Back-button exit, and atomic preview-first preloading.
-- On portrait and landscape phones (`PhoneLayoutQuery`), tapping any Studio image opens directly into edge-to-edge `#000` `.mobile-fullscreen` with safe-area padding, subtle top-right frosted `details` and `×` controls that hide on stage tap, sticky `fullscreen`/`close ×` controls in details mode, deduplicated drop/page titles, live Love/Meh/Mark seen actions, and inline retry/details recovery on load failure.
+- Walking order spans every rendered page of every visible image creation in feed order (`groupId = creation.id`), supporting swipe stepping, keyboard arrows, `Ctrl+Left/Right` and `Ctrl+Wheel` creation jumps, `PageUp`/`PageDown`, `Ctrl+PageUp`/`Ctrl+PageDown` halfway jumps, `Home`/`End`, wheel stepping, mouse side buttons, `f` fullscreen, `?` shortcut help, phone Back-button exit, and atomic preview-first preloading.
+- On portrait and landscape phones (`PhoneLayoutQuery`), tapping any Studio image opens directly into edge-to-edge `#000` `.mobile-fullscreen` with safe-area padding, subtle top-right frosted `details` and `×` controls that hide on stage tap, sticky `fullscreen`/`close ×` controls in details mode, deduplicated creation/page titles, live Love/Meh/Mark seen actions, and inline retry/details recovery on load failure.
 - On phones, Studio's `<header>` uses a single 46 px horizontally scrolling row matching the composer header.
-- To keep the initial page short and artwork-first, the top **New idea or direction** panel (`#studio-idea-panel`) starts collapsed (showing a summary badge with the queued count), every drop's **Prompt & reasoning** drawer (including rejected/failed drops, whose compact rejection reason box stays bounded to `8em`) starts closed, and every nested `<details class="studio-trace-section">` inside **Prompt & reasoning** starts collapsed until expanded (while a comic card's **Page prompt** button opens only `Final image prompts` and the active page).
+- To keep the initial page short and artwork-first, the top **New idea or direction** panel (`#studio-idea-panel`) starts collapsed (showing a summary badge with the queued count), every creation's **Prompt & reasoning** drawer (including rejected/failed creations, whose compact rejection reason box stays bounded to `8em`) starts closed, and every nested `<details class="studio-trace-section">` inside **Prompt & reasoning** starts collapsed until expanded (while a comic card's **Page prompt** button opens only `Final image prompts` and the active page).
 
 ## Files
 

@@ -260,17 +260,17 @@
     color: var(--err-ink);
     font-weight: 700;
   }
-  .studio-drop {
+  .studio-creation {
     background: var(--card);
     border: 2px solid var(--line);
     border-radius: 10px;
     margin-bottom: 16px;
     overflow: hidden;
   }
-  .studio-drop.is-unread {
+  .studio-creation.is-unread {
     border-color: var(--accent);
   }
-  .studio-drop.is-rejected {
+  .studio-creation.is-rejected {
     border-color: var(--err);
   }
   .studio-pill.rejected {
@@ -301,20 +301,20 @@
     border-radius: 6px;
     color: var(--ink);
   }
-  .studio-drop-head {
+  .studio-creation-head {
     padding: 12px;
     border-bottom: 1px solid var(--line-subtle);
     display: flex;
     flex-direction: column;
     gap: 6px;
   }
-  .studio-drop-title-row {
+  .studio-creation-title-row {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: 8px;
   }
-  .studio-drop-title {
+  .studio-creation-title {
     margin: 0;
     font-size: 18px;
     font-weight: 800;
@@ -329,7 +329,7 @@
   .miv-status .studio-teaser {
     font-size: 13px;
   }
-  .studio-drop-meta {
+  .studio-creation-meta {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
@@ -718,7 +718,7 @@
   .miv-status .studio-context-list li { margin: 5px 0; font-size: 12px; }
   .miv-status .studio-trace-step { margin: 2px 0; padding: 6px 7px; }
   .miv-status .studio-thinking-pre { font-size: 12px; line-height: 1.45; }
-  .miv-status .studio-drop-meta { gap: 4px; font-size: 12px; }
+  .miv-status .studio-creation-meta { gap: 4px; font-size: 12px; }
   .studio-empty {
     text-align: center;
     padding: 28px 16px;
@@ -788,7 +788,7 @@
     </summary>
     <div class="studio-idea-body">
       <textarea id="studio-idea-input" class="studio-textarea" maxlength="4000"
-        placeholder="Drop a fresh premise, comic arc, style request, historical rabbit hole, or general feedback for AI Art Studio..."></textarea>
+        placeholder="Share a fresh premise, comic arc, style request, historical rabbit hole, or general feedback for AI Art Studio..."></textarea>
       <div class="studio-idea-actions">
         <button id="studio-idea-send" type="button" class="studio-btn studio-btn-primary">Send idea</button>
         <button id="studio-ideas-toggle" type="button" class="studio-btn" aria-expanded="false" hidden>ideas</button>
@@ -798,7 +798,7 @@
     </div>
   </details>
 
-  <div class="studio-filter-bar" role="toolbar" aria-label="Filter AI Art Studio drops">
+  <div class="studio-filter-bar" role="toolbar" aria-label="Filter AI Art Studio image creations">
     <button id="filter-unread" type="button" class="studio-btn active" data-filter="unread">Unread</button>
     <button id="filter-all" type="button" class="studio-btn" data-filter="all">All</button>
     <button id="filter-loved" type="button" class="studio-btn" data-filter="loved">Loved</button>
@@ -815,6 +815,6 @@
 
 <script src="telemetry.js?v=20261126"></script>
 <script src="viewer.js?v=20261215-viewer-provenance"></script>
-<script src="studio.js?v=20261215-teaser"></script>
+<script src="studio.js?v=20261216-creations"></script>
 </body>
 </html>

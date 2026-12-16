@@ -422,7 +422,8 @@ public sealed class PromptSplitTests
         Assert.Contains("or when the user's instruction asks you to develop or expand the source across a target number of pages", PromptSplit.SystemPrompt);
         Assert.Contains("Unless the user's instruction asks for a specific page count or story expansion, use the fewest images", PromptSplit.SystemPrompt);
         Assert.Contains("When the user's instruction does ask you to develop a story", PromptSplit.SystemPrompt);
-        Assert.Contains("while preserving every detail from the source.", PromptSplit.SystemPrompt);
+        Assert.Contains("while preserving every detail and the exact tone/logic of the source", PromptSplit.SystemPrompt);
+        Assert.Contains("never inject unsolicited moral lessons, sentimental reversals", PromptSplit.SystemPrompt);
 
         Assert.Equal(2, PromptSplit.BuiltinPresets.Count);
         Assert.Equal("default", PromptSplit.BuiltinPresets[0].Id);

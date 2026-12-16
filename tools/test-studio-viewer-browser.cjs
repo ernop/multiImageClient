@@ -70,10 +70,10 @@ const pngComic2 = makePng(420, 600, (x, y, w, h) => [
   Math.round(80 + 110 * (y / h)),
 ]);
 
-function makeSampleDrops() {
+function makeSampleCreations() {
   return [
     {
-      id: 'drop-sky-01',
+      id: 'st-sky-01',
       createdAtUtc: '2026-12-14T13:00:00Z',
       title: 'Prior Use of the Sky',
       kind: 'single',
@@ -130,7 +130,7 @@ function makeSampleDrops() {
       errorMessage: '',
     },
     {
-      id: 'drop-comic-02',
+      id: 'st-comic-02',
       createdAtUtc: '2026-12-14T12:00:00Z',
       title: 'Night Ferry to Alameda',
       kind: 'comic',
@@ -190,7 +190,7 @@ function makeSampleDrops() {
       errorMessage: '',
     },
     {
-      id: 'drop-rejected-03',
+      id: 'st-rejected-03',
       createdAtUtc: '2026-12-14T11:00:00Z',
       title: 'Rejected Test Concept',
       kind: 'single',
@@ -215,7 +215,7 @@ function makeSampleDrops() {
       errorMessage: 'Upstream provider rejected request.',
     },
     {
-      id: 'drop-multi-04',
+      id: 'st-multi-04',
       createdAtUtc: '2026-12-14T10:00:00Z',
       title: 'The Afternoon Enters the Treasury',
       kind: 'single',
@@ -321,7 +321,7 @@ async function dispatchStageSwipe(page, direction) {
   try {
     for (const run of runs) {
       const context = await browser.newContext(run.options);
-      const drops = makeSampleDrops();
+      const creations = makeSampleCreations();
       // On phone runs, fail page 2 initially so swiping to it exercises inline retry recovery.
       let failComicPage2 = run.phone;
       const seenPosts = [];
@@ -331,14 +331,14 @@ async function dispatchStageSwipe(page, direction) {
         const req = route.request();
         const url = new URL(req.url());
         if (url.origin !== new URL(base).origin) return route.abort();
-        const regenStartMatch = /^\/api\/admin\/studio\/drops\/([^/]+)\/regenerate$/.exec(url.pathname);
+        const regenStartMatch = /^\/api\/admin\/studio\/creations\/([^/]+)\/regenerate$/.exec(url.pathname);
         if (regenStartMatch && req.method() === 'POST') {
-          const drop = drops.find((d) => d.id === decodeURIComponent(regenStartMatch[1]));
+          const creation = creations.find((d) => d.id === decodeURIComponent(regenStartMatch[1]));
           const body = JSON.parse(req.postData() || '{}');
-          if (!drop) {
-            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Drop not found.' }) });
+          if (!creation) {
+            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Image creation not found.' }) });
           }
-          drop._pendingRegen = {
+          creation._pendingRegen = {
             jobId: 'regen-job-01',
             generator: body.generator,
             prompt: body.prompt,
@@ -350,56 +350,56 @@ async function dispatchStageSwipe(page, direction) {
               ok: true,
               status: 'running',
               jobId: 'regen-job-01',
-              dropId: drop.id,
+              creationId: creation.id,
               generator: body.generator,
               generatorLabel: body.generator === 'gpt26-flare' ? 'gpt-image-2.6 flare' : body.generator,
             }),
           });
         }
-        const regenPollMatch = /^\/api\/admin\/studio\/drops\/([^/]+)\/regenerate\/([^/]+)$/.exec(url.pathname);
+        const regenPollMatch = /^\/api\/admin\/studio\/creations\/([^/]+)\/regenerate\/([^/]+)$/.exec(url.pathname);
         if (regenPollMatch && req.method() === 'GET') {
-          const drop = drops.find((d) => d.id === decodeURIComponent(regenPollMatch[1]));
-          if (!drop) {
-            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Drop not found.' }) });
+          const creation = creations.find((d) => d.id === decodeURIComponent(regenPollMatch[1]));
+          if (!creation) {
+            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Image creation not found.' }) });
           }
-          if (drop._pendingRegen) {
-            const gen = drop._pendingRegen.generator;
+          if (creation._pendingRegen) {
+            const gen = creation._pendingRegen.generator;
             const label = gen === 'gpt26-flare' ? 'gpt-image-2.6 flare' : gen;
-            drop.pages = [
-              ...drop.pages,
+            creation.pages = [
+              ...creation.pages,
               {
-                pageNum: drop.pages.length + 1,
+                pageNum: creation.pages.length + 1,
                 title: `Regen · ${label}`,
                 imageUrl: '/api/jobs/studio-test-comic/images/gpt26-flare/0',
-                prompt: drop._pendingRegen.prompt,
+                prompt: creation._pendingRegen.prompt,
                 width: 420,
                 height: 600,
                 generator: gen,
               },
             ];
-            if (!drop.imageModels.includes(gen)) drop.imageModels.push(gen);
-            drop.localJobIds.push('regen-job-01');
-            delete drop._pendingRegen;
+            if (!creation.imageModels.includes(gen)) creation.imageModels.push(gen);
+            creation.localJobIds.push('regen-job-01');
+            delete creation._pendingRegen;
           }
           return route.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({ ok: true, status: 'succeeded', jobId: regenPollMatch[2], dropId: drop.id, drop }),
+            body: JSON.stringify({ ok: true, status: 'succeeded', jobId: regenPollMatch[2], creationId: creation.id, creation }),
           });
         }
-        if (url.pathname === '/api/admin/studio/drops' && req.method() === 'GET') {
-          const unreadCount = drops.filter((d) => !d.seenAtUtc).length;
-          const lovedCount = drops.filter((d) => d.rating === 'love').length;
+        if (url.pathname === '/api/admin/studio/creations' && req.method() === 'GET') {
+          const unreadCount = creations.filter((d) => !d.seenAtUtc).length;
+          const lovedCount = creations.filter((d) => d.rating === 'love').length;
           return route.fulfill({
             status: 200,
             contentType: 'application/json',
             body: JSON.stringify({
-              drops,
+              creations,
               unreadCount,
-              totalCount: drops.length,
+              totalCount: creations.length,
               lovedCount,
               ideas: [
-                { id: 1, createdAtUtc: '2026-12-14T13:30:00Z', body: 'Try an architectural cutaway of a foghorn station.', status: 'queued', consumedByDropId: null },
+                { id: 1, createdAtUtc: '2026-12-14T13:30:00Z', body: 'Try an architectural cutaway of a foghorn station.', status: 'queued', consumedByCreationId: null },
               ],
             }),
           });
@@ -433,40 +433,40 @@ async function dispatchStageSwipe(page, direction) {
             }),
           });
         }
-        const dropGetMatch = /^\/api\/admin\/studio\/drops\/([^/]+)$/.exec(url.pathname);
-        if (dropGetMatch && req.method() === 'GET') {
-          const drop = drops.find((d) => d.id === decodeURIComponent(dropGetMatch[1]));
-          if (!drop) {
-            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Drop not found.', code: 'drop_not_found' }) });
+        const creationGetMatch = /^\/api\/admin\/studio\/creations\/([^/]+)$/.exec(url.pathname);
+        if (creationGetMatch && req.method() === 'GET') {
+          const creation = creations.find((d) => d.id === decodeURIComponent(creationGetMatch[1]));
+          if (!creation) {
+            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Image creation not found.', code: 'creation_not_found' }) });
           }
-          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ drop }) });
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ creation }) });
         }
-        const seenMatch = /^\/api\/admin\/studio\/drops\/([^/]+)\/seen$/.exec(url.pathname);
+        const seenMatch = /^\/api\/admin\/studio\/creations\/([^/]+)\/seen$/.exec(url.pathname);
         if (seenMatch && req.method() === 'POST') {
-          const drop = drops.find((d) => d.id === decodeURIComponent(seenMatch[1]));
-          if (drop && !drop.seenAtUtc) drop.seenAtUtc = '2026-12-14T14:00:00Z';
-          seenPosts.push(drop?.id || seenMatch[1]);
-          const unreadCount = drops.filter((d) => !d.seenAtUtc).length;
+          const creation = creations.find((d) => d.id === decodeURIComponent(seenMatch[1]));
+          if (creation && !creation.seenAtUtc) creation.seenAtUtc = '2026-12-14T14:00:00Z';
+          seenPosts.push(creation?.id || seenMatch[1]);
+          const unreadCount = creations.filter((d) => !d.seenAtUtc).length;
           return route.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({ ok: true, id: drop?.id, seenAtUtc: drop?.seenAtUtc, unreadCount }),
+            body: JSON.stringify({ ok: true, id: creation?.id, seenAtUtc: creation?.seenAtUtc, unreadCount }),
           });
         }
-        const rateMatch = /^\/api\/admin\/studio\/drops\/([^/]+)\/rating$/.exec(url.pathname);
+        const rateMatch = /^\/api\/admin\/studio\/creations\/([^/]+)\/rating$/.exec(url.pathname);
         if (rateMatch && req.method() === 'POST') {
-          const drop = drops.find((d) => d.id === decodeURIComponent(rateMatch[1]));
+          const creation = creations.find((d) => d.id === decodeURIComponent(rateMatch[1]));
           const body = JSON.parse(req.postData() || '{}');
-          if (drop) {
-            drop.rating = body.rating || '';
-            if (!drop.seenAtUtc) drop.seenAtUtc = '2026-12-14T14:00:00Z';
+          if (creation) {
+            creation.rating = body.rating || '';
+            if (!creation.seenAtUtc) creation.seenAtUtc = '2026-12-14T14:00:00Z';
           }
-          ratingPosts.push({ id: drop?.id, rating: drop?.rating });
-          const unreadCount = drops.filter((d) => !d.seenAtUtc).length;
+          ratingPosts.push({ id: creation?.id, rating: creation?.rating });
+          const unreadCount = creations.filter((d) => !d.seenAtUtc).length;
           return route.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({ ok: true, id: drop?.id, rating: drop?.rating, unreadCount }),
+            body: JSON.stringify({ ok: true, id: creation?.id, rating: creation?.rating, unreadCount }),
           });
         }
         if (url.pathname === '/api/jobs/studio-test-sky/images/google3/0') {
@@ -490,28 +490,28 @@ async function dispatchStageSwipe(page, direction) {
       page.on('pageerror', (err) => errors.push(err.message));
 
       await page.goto(new URL('studio.html', base).href);
-      await page.waitForSelector('#drop-drop-sky-01 .studio-media-img');
+      await page.waitForSelector('#creation-st-sky-01 .studio-media-img');
 
       // Legacy #studio-lightbox must be gone.
       assert.equal(await page.locator('#studio-lightbox').count(), 0, `${run.name}: legacy #studio-lightbox removed.`);
 
       // Default collapsed sections keep the initial page short: idea panel closed with queued badge,
-      // and zero drawers open by default (including on rejected drops).
+      // and zero drawers open by default (including on rejected creations).
       const initialCollapsed = await page.evaluate(() => ({
         ideaPanelOpen: document.getElementById('studio-idea-panel').open,
         ideaBadge: document.getElementById('studio-ideas-summary-badge').textContent,
         openDrawers: document.querySelectorAll('.studio-drawer').length,
-        rejectedHasBox: Boolean(document.querySelector('#drop-drop-rejected-03 .studio-rejection-box')),
+        rejectedHasBox: Boolean(document.querySelector('#creation-st-rejected-03 .studio-rejection-box')),
       }));
       assert.equal(initialCollapsed.ideaPanelOpen, false, `${run.name}: New idea panel starts collapsed.`);
       assert.equal(initialCollapsed.ideaBadge, '1 queued', `${run.name}: collapsed New idea summary shows queued count.`);
-      assert.equal(initialCollapsed.openDrawers, 0, `${run.name}: no Prompt & reasoning drawer opens by default (including rejected drops).`);
-      assert.equal(initialCollapsed.rejectedHasBox, true, `${run.name}: rejected drop keeps compact rejection box visible.`);
+      assert.equal(initialCollapsed.openDrawers, 0, `${run.name}: no Prompt & reasoning drawer opens by default (including rejected creations).`);
+      assert.equal(initialCollapsed.rejectedHasBox, true, `${run.name}: rejected creation keeps compact rejection box visible.`);
 
-      // Opening Prompt & reasoning on the comic drop leaves all nested trace/prompt accordions closed by default.
-      await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+      // Opening Prompt & reasoning on the comic creation leaves all nested trace/prompt accordions closed by default.
+      await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
       const traceStates = await page.evaluate(() => {
-        const secs = [...document.querySelectorAll('#drop-drop-comic-02 details.studio-trace-section')];
+        const secs = [...document.querySelectorAll('#creation-st-comic-02 details.studio-trace-section')];
         return { total: secs.length, openCount: secs.filter((d) => d.open).length };
       });
       assert.ok(traceStates.total >= 4, `${run.name}: comic reasoning drawer renders trace/prompt accordions.`);
@@ -519,7 +519,7 @@ async function dispatchStageSwipe(page, direction) {
 
       // Long context summary badge wraps cleanly without overlapping the summary title on mobile.
       const ctxSummaryLayout = await page.evaluate(() => {
-        const sum = document.querySelector('#drop-drop-comic-02-context > summary');
+        const sum = document.querySelector('#creation-st-comic-02-context > summary');
         const title = sum.querySelector('.studio-trace-summary-title').getBoundingClientRect();
         const pill = sum.querySelector('.studio-pill').getBoundingClientRect();
         const sumRect = sum.getBoundingClientRect();
@@ -536,65 +536,65 @@ async function dispatchStageSwipe(page, direction) {
       assert.ok(ctxSummaryLayout.titleWidth >= 140, `${run.name}: Context summary title stays wide enough to read.`);
 
       // Expanding Context fed into ideation renders favorites, multi-line prompts, rerun actions, and archive lookup on truncated items.
-      await page.locator('#drop-drop-comic-02-context > summary').click();
-      const ctxText = await page.locator('#drop-drop-comic-02-context').textContent();
+      await page.locator('#creation-st-comic-02-context > summary').click();
+      const ctxText = await page.locator('#creation-st-comic-02-context').textContent();
       assert.ok(ctxText.includes('Favorited MultiImageClient prompts'), `${run.name}: renders favorited prompts group.`);
       assert.ok(ctxText.includes('with second line preserved intact.'), `${run.name}: renders full multi-line prompt text.`);
-      const rerunHref = await page.locator('#drop-drop-comic-02-context a', { hasText: 'Rerun in composer' }).nth(1).getAttribute('href');
-      assert.equal(rerunHref, './?studioDrop=drop-comic-02&ctxGroup=miicArchiveSamples&ctxIndex=0', `${run.name}: archive prompt links to composer rerun.`);
-      const findHref = await page.locator('#drop-drop-comic-02-context a', { hasText: 'Find full prompt in archive' }).first().getAttribute('href');
+      const rerunHref = await page.locator('#creation-st-comic-02-context a', { hasText: 'Rerun in composer' }).nth(1).getAttribute('href');
+      assert.equal(rerunHref, './?studioCreation=st-comic-02&ctxGroup=miicArchiveSamples&ctxIndex=0', `${run.name}: archive prompt links to composer rerun.`);
+      const findHref = await page.locator('#creation-st-comic-02-context a', { hasText: 'Find full prompt in archive' }).first().getAttribute('href');
       assert.ok(findHref && findHref.startsWith('prompt-archive.html?q='), `${run.name}: truncated older trace item links to Prompt Archive search.`);
       if (run.phone) {
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${run.name}: expanded context actions stay within viewport width.`);
       }
 
       // Close drawer, then click "Page prompt" -> opens Final image prompts + ONLY the active page's prompt.
-      await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
-      await page.locator('#drop-drop-comic-02 .studio-comic-bar button', { hasText: 'Page prompt' }).click();
+      await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+      await page.locator('#creation-st-comic-02 .studio-comic-bar button', { hasText: 'Page prompt' }).click();
       const pagePromptState = await page.evaluate(() => ({
-        finalOpen: Boolean(document.getElementById('drop-drop-comic-02-final-prompts')?.open),
-        p1Open: Boolean(document.getElementById('drop-drop-comic-02-prompt-p1')?.open),
-        p2Open: Boolean(document.getElementById('drop-drop-comic-02-prompt-p2')?.open),
-        processOpen: Boolean(document.getElementById('drop-drop-comic-02-process')?.open),
+        finalOpen: Boolean(document.getElementById('creation-st-comic-02-final-prompts')?.open),
+        p1Open: Boolean(document.getElementById('creation-st-comic-02-prompt-p1')?.open),
+        p2Open: Boolean(document.getElementById('creation-st-comic-02-prompt-p2')?.open),
+        processOpen: Boolean(document.getElementById('creation-st-comic-02-process')?.open),
       }));
       assert.equal(pagePromptState.finalOpen, true, `${run.name}: Page prompt opens Final image prompts.`);
       assert.equal(pagePromptState.p1Open, true, `${run.name}: Page prompt opens the active page.`);
       assert.equal(pagePromptState.p2Open, false, `${run.name}: Page prompt keeps non-active pages closed.`);
       assert.equal(pagePromptState.processOpen, false, `${run.name}: Page prompt keeps Synthesis & process closed.`);
-      await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+      await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
 
       // AI Art Studio rename, teaser subtitle & provenance pills (writer, image tool, generalized sources).
       assert.ok((await page.title()).includes('AI Art Studio'), `${run.name}: page title says AI Art Studio.`);
-      const skyTeaser = await page.locator('#drop-drop-sky-01 .studio-teaser').textContent();
-      assert.equal(skyTeaser, 'Plate I: The Moon files an adverse-possession brief.', `${run.name}: drop card shows 1-line teaser subtitle.`);
-      const skyHeader = await page.locator('#drop-drop-sky-01 .studio-drop-meta').textContent();
+      const skyTeaser = await page.locator('#creation-st-sky-01 .studio-teaser').textContent();
+      assert.equal(skyTeaser, 'Plate I: The Moon files an adverse-possession brief.', `${run.name}: creation card shows 1-line teaser subtitle.`);
+      const skyHeader = await page.locator('#creation-st-sky-01 .studio-creation-meta').textContent();
       assert.ok(skyHeader.includes('wrote: Gemini 4 Neon'), `${run.name}: shows canonical writer model label.`);
       assert.ok(skyHeader.includes('img: Nano Banana 3'), `${run.name}: shows canonical image tool label.`);
       assert.ok(skyHeader.includes('my writing (2024)'), `${run.name}: shows generalized source category badge.`);
       assert.ok(skyHeader.includes('older prompt (2023)'), `${run.name}: shows older prompt source badge.`);
 
-      // Multi-model single drop renders model-take switcher tabs + Explainer tab + Compare all grid + partial failure trace.
-      const multiHeader = await page.locator('#drop-drop-multi-04 .studio-drop-meta').textContent();
-      assert.ok(multiHeader.includes('single · 3 takes + explainer'), `${run.name}: multi-model single drop shows take count plus explainer.`);
-      await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Explainer (Nano Banana 3)' }).click();
+      // Multi-model single creation renders model-take switcher tabs + Explainer tab + Compare all grid + partial failure trace.
+      const multiHeader = await page.locator('#creation-st-multi-04 .studio-creation-meta').textContent();
+      assert.ok(multiHeader.includes('single · 3 takes + explainer'), `${run.name}: multi-model single creation shows take count plus explainer.`);
+      await page.locator('#creation-st-multi-04 .studio-variant-tab', { hasText: 'Explainer (Nano Banana 3)' }).click();
       assert.equal(
-        await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Explainer (Nano Banana 3)' }).getAttribute('aria-pressed'),
+        await page.locator('#creation-st-multi-04 .studio-variant-tab', { hasText: 'Explainer (Nano Banana 3)' }).getAttribute('aria-pressed'),
         'true',
         `${run.name}: clicking Explainer tab switches active take.`
       );
-      await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Compare all' }).click();
-      assert.equal(await page.locator('#drop-drop-multi-04 .studio-variants-grid .studio-page-frame').count(), 4, `${run.name}: Compare all renders all 3 model takes plus explainer.`);
+      await page.locator('#creation-st-multi-04 .studio-variant-tab', { hasText: 'Compare all' }).click();
+      assert.equal(await page.locator('#creation-st-multi-04 .studio-variants-grid .studio-page-frame').count(), 4, `${run.name}: Compare all renders all 3 model takes plus explainer.`);
       if (run.phone) {
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${run.name}: Compare all grid causes no sideways overflow.`);
       }
-      await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'Single view' }).click();
-      await page.locator('#drop-drop-multi-04 .studio-variant-tab', { hasText: 'gpt-image-2.6 sunburst' }).click();
-      await page.locator('#drop-drop-multi-04 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
-      await page.locator('#drop-drop-multi-04-final-prompts > summary').click();
-      const multiFinalText = await page.locator('#drop-drop-multi-04-final-prompts').textContent();
+      await page.locator('#creation-st-multi-04 .studio-variant-tab', { hasText: 'Single view' }).click();
+      await page.locator('#creation-st-multi-04 .studio-variant-tab', { hasText: 'gpt-image-2.6 sunburst' }).click();
+      await page.locator('#creation-st-multi-04 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+      await page.locator('#creation-st-multi-04-final-prompts > summary').click();
+      const multiFinalText = await page.locator('#creation-st-multi-04-final-prompts').textContent();
       assert.ok(multiFinalText.includes('gpt-image-2.6 flare failed: safety filter'), `${run.name}: partial generator failure is visible in Final image prompt.`);
       assert.ok(multiFinalText.includes('Explainer edit prompt'), `${run.name}: Explainer edit prompt is shown in Final image prompt.`);
-      await page.locator('#drop-drop-multi-04 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+      await page.locator('#creation-st-multi-04 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
 
       if (run.phone) {
         const headerMetrics = await page.evaluate(() => ({
@@ -605,15 +605,15 @@ async function dispatchStageSwipe(page, direction) {
         assert.equal(headerMetrics.overflow, false, `${run.name}: Studio page has no sideways overflow.`);
       }
 
-      // Click first drop's image to open shared MultiImageViewer.
-      await page.locator('#drop-drop-sky-01 .studio-media-img').click();
+      // Click first creation's image to open shared MultiImageViewer.
+      await page.locator('#creation-st-sky-01 .studio-media-img').click();
       await page.waitForFunction(() => !document.querySelector('.miv-overlay').hidden);
       await page.waitForFunction(() =>
         document.querySelector('.miv-dims').textContent.includes('600×400'));
 
       // Deduplicated title: must NOT repeat "Prior Use of the Sky — Prior Use of the Sky".
       const title1 = await page.locator('.miv-title').textContent();
-      assert.equal(title1, 'Prior Use of the Sky', `${run.name}: identical drop/page title is deduplicated.`);
+      assert.equal(title1, 'Prior Use of the Sky', `${run.name}: identical creation/page title is deduplicated.`);
 
       if (!run.phone) {
         const desktop = await page.evaluate(() => ({
@@ -629,7 +629,7 @@ async function dispatchStageSwipe(page, direction) {
         assert.equal(desktop.stageBg, 'rgb(0, 0, 0)');
         assert.equal(desktop.place, '1 / 7');
 
-        // ArrowRight crosses from single drop into comic drop page 1, then page 2.
+        // ArrowRight crosses from single creation into comic creation page 1, then page 2.
         await page.keyboard.press('ArrowRight');
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 7');
         assert.ok((await page.locator('.miv-title').textContent()).includes('Night Ferry to Alameda'));
@@ -638,7 +638,7 @@ async function dispatchStageSwipe(page, direction) {
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '3 / 7');
         assert.ok((await page.locator('.miv-title').textContent()).includes('Mid-Channel'));
 
-        // Next crosses into the multi-model single drop's Take 1/4, then jumps to Explainer (7 / 7).
+        // Next crosses into the multi-model single creation's Take 1/4, then jumps to Explainer (7 / 7).
         await page.keyboard.press('ArrowRight');
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '4 / 7');
         assert.equal(await page.locator('.miv-title').textContent(), 'The Afternoon Enters the Treasury — gpt-image-2.6 sunburst');
@@ -648,7 +648,7 @@ async function dispatchStageSwipe(page, direction) {
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '7 / 7');
         assert.equal(await page.locator('.miv-title').textContent(), 'The Afternoon Enters the Treasury — Explainer (Nano Banana 3)');
 
-        // Ctrl+ArrowLeft jumps cleanly back to the first drop's start.
+        // Ctrl+ArrowLeft jumps cleanly back to the first creation's start.
         await page.keyboard.press('Control+ArrowLeft');
         await page.keyboard.press('Control+ArrowLeft');
         await page.keyboard.press('Control+ArrowLeft');
@@ -705,7 +705,7 @@ async function dispatchStageSwipe(page, direction) {
         assert.ok(processText.includes('studio-test-sky'), `${run.name}: Synthesis accordion shows render job ID.`);
         assert.equal(processText.includes('Total cost'), false, `${run.name}: Synthesis accordion does not duplicate top provenance table.`);
 
-        // Atomic step check: stepping to comic drop clears previous drop's open accordions and shows comic's reviser/split plan.
+        // Atomic step check: stepping to comic creation clears previous creation's open accordions and shows comic's reviser/split plan.
         await page.keyboard.press('ArrowRight');
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 7');
         const comicViewerState = await page.evaluate(() => ({
@@ -718,7 +718,7 @@ async function dispatchStageSwipe(page, direction) {
         const comicTransformText = await page.locator('.miv-status details[data-viewer-section="transform"]').textContent();
         assert.ok(comicTransformText.includes('Two beats fit boarding and mid-channel.'), `${run.name}: comic Prompt transformation shows PromptSplit decision.`);
 
-        // Step back to first drop and test inline Regenerate right inside the viewer!
+        // Step back to first creation and test inline Regenerate right inside the viewer!
         await page.keyboard.press('ArrowLeft');
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 7');
 
@@ -728,10 +728,10 @@ async function dispatchStageSwipe(page, direction) {
           [...document.querySelectorAll('.miv-actions button')].some((b) => b.textContent === 'Loved'));
 
         await page.locator('.miv-actions button', { hasText: 'Regenerate' }).click();
-        await page.waitForSelector('[data-viewer-regen="drop-sky-01"]');
+        await page.waitForSelector('[data-viewer-regen="st-sky-01"]');
         assert.equal(await page.evaluate(() => document.querySelector('.miv-overlay').hidden), false, `${run.name}: clicking Regenerate inside viewer keeps viewer open.`);
-        await page.locator('[data-viewer-regen="drop-sky-01"] [data-regen-model="drop-sky-01"]').selectOption('gpt26-flare');
-        const viewerPromptBox = page.locator('[data-viewer-regen="drop-sky-01"] [data-regen-prompt="drop-sky-01"]');
+        await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-model="st-sky-01"]').selectOption('gpt26-flare');
+        const viewerPromptBox = page.locator('[data-viewer-regen="st-sky-01"] [data-regen-prompt="st-sky-01"]');
         await viewerPromptBox.fill('Viewer regen prompt');
         // Typing space/f/? and ArrowRight in the prompt box must NOT navigate away or close the viewer.
         await viewerPromptBox.type(' with f? test');
@@ -739,7 +739,7 @@ async function dispatchStageSwipe(page, direction) {
         assert.equal(await page.locator('.miv-place').textContent(), '1 / 7', `${run.name}: typing/arrows in viewer regen prompt does not step items.`);
         assert.equal(await page.evaluate(() => document.querySelector('.miv-help').hidden), true, `${run.name}: typing ? in viewer regen prompt does not open help.`);
 
-        await page.locator('[data-viewer-regen="drop-sky-01"] button', { hasText: 'Generate' }).click();
+        await page.locator('[data-viewer-regen="st-sky-01"] button', { hasText: 'Generate' }).click();
         await page.waitForFunction(() =>
           document.querySelector('.miv-place').textContent === '2 / 8' &&
           document.querySelector('.miv-title').textContent.includes('Regen · gpt-image-2.6 flare'),
@@ -753,36 +753,36 @@ async function dispatchStageSwipe(page, direction) {
 
         // Feed card synced with the take generated inside the viewer, and feed Regenerate drawer shares the same form component.
         assert.equal(
-          await page.evaluate(() => [...document.querySelectorAll('#drop-drop-sky-01 .studio-variant-tab')].some((t) => t.textContent.includes('Regen · gpt-image-2.6 flare'))),
+          await page.evaluate(() => [...document.querySelectorAll('#creation-st-sky-01 .studio-variant-tab')].some((t) => t.textContent.includes('Regen · gpt-image-2.6 flare'))),
           true,
           `${run.name}: feed card reflects take generated inside viewer.`
         );
-        await page.locator('#drop-drop-sky-01 .studio-actions button', { hasText: 'Regenerate' }).click();
-        await page.waitForSelector('[data-regen-drawer="drop-sky-01"]');
-        assert.equal(await page.locator('[data-regen-drawer="drop-sky-01"] button', { hasText: 'Reset prompt' }).count(), 1, `${run.name}: feed card and viewer share the same Regenerate component.`);
-        await page.locator('[data-regen-drawer="drop-sky-01"] button', { hasText: 'Close' }).click();
+        await page.locator('#creation-st-sky-01 .studio-actions button', { hasText: 'Regenerate' }).click();
+        await page.waitForSelector('[data-regen-drawer="st-sky-01"]');
+        assert.equal(await page.locator('[data-regen-drawer="st-sky-01"] button', { hasText: 'Reset prompt' }).count(), 1, `${run.name}: feed card and viewer share the same Regenerate component.`);
+        await page.locator('[data-regen-drawer="st-sky-01"] button', { hasText: 'Close' }).click();
 
-        // Clicking "Open in composer" from a Studio drop loads its sourcePrompt into #prompt without error.
-        await page.locator('#drop-drop-sky-01 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+        // Clicking "Open in composer" from a Studio creation loads its sourcePrompt into #prompt without error.
+        await page.locator('#creation-st-sky-01 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
         await Promise.all([
           page.waitForURL((u) => !u.pathname.endsWith('studio.html')),
-          page.locator('#drop-drop-sky-01 a', { hasText: 'Open in composer' }).click(),
+          page.locator('#creation-st-sky-01 a', { hasText: 'Open in composer' }).click(),
         ]);
         await page.waitForFunction((expected) => {
           const box = document.getElementById('prompt');
           return Boolean(box && box.value === expected);
-        }, drops[0].sourcePrompt, { timeout: 10000 });
+        }, creations[0].sourcePrompt, { timeout: 10000 });
         assert.equal((await page.locator('#send-error').textContent()).trim(), '', `${run.name}: Open in composer must not show an error.`);
-        assert.equal(new URL(page.url()).searchParams.has('studioDrop'), false, `${run.name}: studioDrop query param is cleared after loading.`);
+        assert.equal(new URL(page.url()).searchParams.has('studioCreation'), false, `${run.name}: studioCreation query param is cleared after loading.`);
 
         // Rerunning an old archive prompt from Studio Context loads the raw prompt text without the [year · source] prefix.
         await page.goto(new URL('studio.html', base).href);
-        await page.waitForSelector('#drop-drop-comic-02 .studio-actions button');
-        await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
-        await page.locator('#drop-drop-comic-02-context > summary').click();
+        await page.waitForSelector('#creation-st-comic-02 .studio-actions button');
+        await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+        await page.locator('#creation-st-comic-02-context > summary').click();
         await Promise.all([
           page.waitForURL((u) => !u.pathname.endsWith('studio.html')),
-          page.locator('#drop-drop-comic-02-context a[href*="ctxGroup=miicArchiveSamples"]').first().click(),
+          page.locator('#creation-st-comic-02-context a[href*="ctxGroup=miicArchiveSamples"]').first().click(),
         ]);
         const expectedArchivePrompt = 'A vast, dark seascape filled with blues and purples, depicting the Kraken sleeping deep below the surface.';
         await page.waitForFunction((expected) => {
@@ -794,12 +794,12 @@ async function dispatchStageSwipe(page, direction) {
 
         // Clicking "Find full prompt in archive" on a truncated pre-fix item opens prompt-archive.html and runs search.
         await page.goto(new URL('studio.html', base).href);
-        await page.waitForSelector('#drop-drop-comic-02 .studio-actions button');
-        await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
-        await page.locator('#drop-drop-comic-02-context > summary').click();
+        await page.waitForSelector('#creation-st-comic-02 .studio-actions button');
+        await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+        await page.locator('#creation-st-comic-02-context > summary').click();
         await Promise.all([
           page.waitForURL((u) => u.pathname.endsWith('prompt-archive.html')),
-          page.locator('#drop-drop-comic-02-context a', { hasText: 'Find full prompt in archive' }).first().click(),
+          page.locator('#creation-st-comic-02-context a', { hasText: 'Find full prompt in archive' }).first().click(),
         ]);
         await page.waitForSelector('.pa-card');
         assert.ok((await page.locator('#pa-query').inputValue()).includes('astrolabe'), `${run.name}: prompt-archive.html fills search box from ?q=.`);
@@ -860,7 +860,7 @@ async function dispatchStageSwipe(page, direction) {
       await page.locator('.miv-stage').click({ position: { x: 100, y: 120 } });
       await page.waitForFunction(() => !document.querySelector('.miv-overlay').classList.contains('mobile-chrome-hidden'));
 
-      // Swipe left crosses from single-image drop 1 into multi-page comic drop 2 page 1!
+      // Swipe left crosses from single-image creation 1 into multi-page comic creation 2 page 1!
       await dispatchStageSwipe(page, 'left');
       await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 7');
       assert.equal(
@@ -916,10 +916,10 @@ async function dispatchStageSwipe(page, direction) {
 
       // Tap Regenerate inside mobile viewer details -> stays open inline without sideways overflow.
       await page.locator('.miv-actions button', { hasText: 'Regenerate' }).click();
-      await page.waitForSelector('[data-viewer-regen="drop-comic-02"]');
+      await page.waitForSelector('[data-viewer-regen="st-comic-02"]');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${run.name}: in-viewer Regenerate causes no horizontal overflow.`);
-      await page.locator('[data-viewer-regen="drop-comic-02"] button', { hasText: 'Close' }).click();
-      await page.waitForFunction(() => !document.querySelector('[data-viewer-regen="drop-comic-02"]'));
+      await page.locator('[data-viewer-regen="st-comic-02"] button', { hasText: 'Close' }).click();
+      await page.waitForFunction(() => !document.querySelector('[data-viewer-regen="st-comic-02"]'));
 
       // Return to fullscreen via sticky fullscreen button, then test load error + retry recovery on page 2.
       await page.locator('.miv-enter-fullscreen').click();
@@ -940,10 +940,10 @@ async function dispatchStageSwipe(page, direction) {
       await page.goBack();
       await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
       // Comic card synced to page 2 after viewing page 2 and closing.
-      assert.ok((await page.locator('#drop-drop-comic-02 .studio-comic-bar').textContent()).includes('Page 2 of 2'));
+      assert.ok((await page.locator('#creation-st-comic-02 .studio-comic-bar').textContent()).includes('Page 2 of 2'));
 
       assert.deepEqual(errors, []);
-      console.log(`PASS ${run.name}: Studio mobile fullscreen, cross-drop swipe, landscape details fit, live rating, error retry, Back exit.`);
+      console.log(`PASS ${run.name}: Studio mobile fullscreen, cross-creation swipe, landscape details fit, live rating, error retry, Back exit.`);
       await context.close();
     }
   } finally {

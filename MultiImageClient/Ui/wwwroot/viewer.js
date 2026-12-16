@@ -4,7 +4,7 @@
 // viewer owns its overlay DOM, keyboard/wheel/mouse/touch navigation,
 // uncluttered mobile fullscreen mode, Back-button exit, preview-first atomic
 // painting, bounded preloading, and adaptive window fitting. It knows nothing
-// about jobs, loops, drops, or any page's layout.
+// about jobs, loops, image creations, or any page's layout.
 //
 //   const viewer = MultiImageViewer.create({
 //     items: () => [{ id, groupId, url, thumbUrl, width, height, title,

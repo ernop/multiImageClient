@@ -22,18 +22,18 @@
 
   const state = {
     filter: "unread",
-    drops: [],
+    creations: [],
     ideas: [],
     unreadCount: 0,
     totalCount: 0,
     lovedCount: 0,
-    pageIndexByDrop: new Map(),
-    viewModeByDrop: new Map(), // "page" | "all"
-    openNoteDrops: new Set(),
+    pageIndexByCreation: new Map(),
+    viewModeByCreation: new Map(), // "page" | "all"
+    openNoteCreations: new Set(),
     openTraceIds: new Set(),
-    openReplyDrops: new Set(),
-    openRegenDrops: new Set(),
-    regenDraftByDrop: new Map(), // dropId -> { generator, shape, prompt, defaultPrompt, sourcePageNum, sourceItemId, running, statusText, statusKind, error }
+    openReplyCreations: new Set(),
+    openRegenCreations: new Set(),
+    regenDraftByCreation: new Map(), // creationId -> { generator, shape, prompt, defaultPrompt, sourcePageNum, sourceItemId, running, statusText, statusKind, error }
     viewerRegenItemId: null,
     viewerOpenSections: new Set(),
     imageGenerators: [],
@@ -50,7 +50,7 @@
     showAllIdeas: false,
     viewerNeedsFeedSync: false,
   };
-  const markingSeenDrops = new Set();
+  const markingSeenCreations = new Set();
   const activeRegenPollers = new Map();
   let studioViewer = null;
 
@@ -88,8 +88,8 @@
     return /^(?:page\s+\d+\s+)?regen\b/i.test(String(page?.title || "").trim());
   }
 
-  function extractStructuredSources(drop) {
-    const trace = drop?.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+  function extractStructuredSources(creation) {
+    const trace = creation?.planningTrace && typeof creation.planningTrace === "object" ? creation.planningTrace : {};
     if (Array.isArray(trace.sources) && trace.sources.length > 0) {
       const normalized = [];
       for (const s of trace.sources) {
@@ -102,7 +102,7 @@
       }
       if (normalized.length > 0) return normalized;
     }
-    return (Array.isArray(drop?.sparks) ? drop.sparks : [])
+    return (Array.isArray(creation?.sparks) ? creation.sparks : [])
       .map((s) => String(s || "").trim())
       .filter(Boolean)
       .map((label) => ({ category: "", label, year: "" }));
@@ -114,8 +114,8 @@
     return src.label || cat;
   }
 
-  function summarizeSourceCategories(drop) {
-    const sources = extractStructuredSources(drop);
+  function summarizeSourceCategories(creation) {
+    const sources = extractStructuredSources(creation);
     const seen = new Set();
     const cats = [];
     for (const s of sources) {
@@ -309,12 +309,12 @@
       body.style.flex = "1";
       body.textContent = idea.body;
       row.append(badge, body);
-      if (idea.consumedByDropId) {
+      if (idea.consumedByCreationId) {
         const jump = el("button", "studio-btn", "view");
         jump.type = "button";
         jump.style.minHeight = "28px";
         jump.style.padding = "2px 8px";
-        jump.addEventListener("click", () => scrollToDrop(idea.consumedByDropId));
+        jump.addEventListener("click", () => scrollToCreation(idea.consumedByCreationId));
         row.append(jump);
       }
       return row;
@@ -322,29 +322,29 @@
     listEl.replaceChildren(...rows);
   }
 
-  async function scrollToDrop(dropId) {
-    let target = document.getElementById(`drop-${dropId}`);
+  async function scrollToCreation(creationId) {
+    let target = document.getElementById(`creation-${creationId}`);
     if (!target && state.filter !== "all") {
       state.filter = "all";
-      await loadDrops();
-      target = document.getElementById(`drop-${dropId}`);
+      await loadCreations();
+      target = document.getElementById(`creation-${creationId}`);
     }
     if (target) {
       target.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   }
 
-  async function markDropSeen(drop, { rerenderFeed = true } = {}) {
-    if (!drop || drop.seenAtUtc || markingSeenDrops.has(drop.id)) return;
-    markingSeenDrops.add(drop.id);
+  async function markCreationSeen(creation, { rerenderFeed = true } = {}) {
+    if (!creation || creation.seenAtUtc || markingSeenCreations.has(creation.id)) return;
+    markingSeenCreations.add(creation.id);
     try {
-      const res = await apiPost(`api/admin/studio/drops/${encodeURIComponent(drop.id)}/seen`);
+      const res = await apiPost(`api/admin/studio/creations/${encodeURIComponent(creation.id)}/seen`);
       if (!res) return;
-      drop.seenAtUtc = res.seenAtUtc || new Date().toISOString();
+      creation.seenAtUtc = res.seenAtUtc || new Date().toISOString();
       state.unreadCount = typeof res.unreadCount === "number" ? res.unreadCount : Math.max(0, state.unreadCount - 1);
       updateFilterLabels();
       if (rerenderFeed && !studioViewer?.isOpen()) {
-        renderDrops();
+        renderCreations();
       } else {
         state.viewerNeedsFeedSync = true;
       }
@@ -352,16 +352,16 @@
         studioViewer.refresh();
       }
     } finally {
-      markingSeenDrops.delete(drop.id);
+      markingSeenCreations.delete(creation.id);
     }
   }
 
-  function studioItemId(dropId, pageIndex) {
-    return `${dropId}::${pageIndex}`;
+  function studioItemId(creationId, pageIndex) {
+    return `${creationId}::${pageIndex}`;
   }
 
-  function isSingleMultiTake(drop) {
-    return Boolean(drop && drop.kind !== "comic" && Array.isArray(drop.pages) && drop.pages.length > 1);
+  function isSingleMultiTake(creation) {
+    return Boolean(creation && creation.kind !== "comic" && Array.isArray(creation.pages) && creation.pages.length > 1);
   }
 
   function isExplainerTake(page) {
@@ -392,8 +392,8 @@
     return label || raw;
   }
 
-  function findRenderJobForPage(drop, page, pageIdx) {
-    const trace = drop?.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+  function findRenderJobForPage(creation, page, pageIdx) {
+    const trace = creation?.planningTrace && typeof creation.planningTrace === "object" ? creation.planningTrace : {};
     const jobs = Array.isArray(trace.renderJobs) ? trace.renderJobs : [];
     const okJobs = jobs.filter((j) => j && j.ok !== false);
     if (okJobs.length === 0) return null;
@@ -409,16 +409,16 @@
       const reg = okJobs.find((j) => j.role === "regen" && (!gen || j.generator === gen));
       if (reg) return reg;
     }
-    if ((drop.pages?.length || 0) === 1 && okJobs.length === 1) return okJobs[0];
+    if ((creation.pages?.length || 0) === 1 && okJobs.length === 1) return okJobs[0];
     return okJobs.find((j) => gen && j.generator === gen) || okJobs.find((j) => Number(j.pageNum) === Number(pageNum)) || null;
   }
 
-  function describePageEndpoint(drop, page, pageIdx) {
-    const rj = findRenderJobForPage(drop, page, pageIdx);
-    const genKey = String(page?.generator || rj?.generator || (drop.imageModels?.length === 1 ? drop.imageModels[0] : "") || "").trim();
+  function describePageEndpoint(creation, page, pageIdx) {
+    const rj = findRenderJobForPage(creation, page, pageIdx);
+    const genKey = String(page?.generator || rj?.generator || (creation.imageModels?.length === 1 ? creation.imageModels[0] : "") || "").trim();
     const genDisplay = genKey
       ? formatGeneratorLabel(genKey)
-      : (drop.imageModels?.length ? drop.imageModels.map(formatGeneratorLabel).join(", ") : "");
+      : (creation.imageModels?.length ? creation.imageModels.map(formatGeneratorLabel).join(", ") : "");
     const role = (isExplainerTake(page) || rj?.role === "explainer")
       ? "explainer edit"
       : (isRegeneratedTake(page) || rj?.role === "regen")
@@ -426,7 +426,7 @@
         : "primary";
     const detail = rj?.detail ? String(rj.detail).trim() : "";
     const jobId = String(
-      rj?.jobId || (drop.kind === "comic" ? drop.localJobIds?.[pageIdx] : (pageIdx === 0 ? drop.localJobIds?.[0] : "")) || ""
+      rj?.jobId || (creation.kind === "comic" ? creation.localJobIds?.[pageIdx] : (pageIdx === 0 ? creation.localJobIds?.[0] : "")) || ""
     ).trim();
     const qualifiers = [role, detail].filter(Boolean).join(", ");
     let label = "";
@@ -440,14 +440,14 @@
     return { genKey, genDisplay, role, detail, jobId, rj, label };
   }
 
-  function ensureRegenDraft(drop, pageIdx = null, { forceReset = false } = {}) {
-    if (!drop) return null;
-    const pages = Array.isArray(drop.pages) ? drop.pages : [];
+  function ensureRegenDraft(creation, pageIdx = null, { forceReset = false } = {}) {
+    if (!creation) return null;
+    const pages = Array.isArray(creation.pages) ? creation.pages : [];
     const idx = pageIdx != null
       ? Math.max(0, Math.min(pageIdx, Math.max(0, pages.length - 1)))
-      : (state.pageIndexByDrop.get(drop.id) || 0);
-    const itemId = studioItemId(drop.id, idx);
-    const existing = state.regenDraftByDrop.get(drop.id);
+      : (state.pageIndexByCreation.get(creation.id) || 0);
+    const itemId = studioItemId(creation.id, idx);
+    const existing = state.regenDraftByCreation.get(creation.id);
     if (existing && existing.running) {
       return existing;
     }
@@ -455,17 +455,17 @@
       return existing;
     }
     const activePage = pages[idx] || null;
-    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+    const trace = creation.planningTrace && typeof creation.planningTrace === "object" ? creation.planningTrace : {};
     const defaultGen = activePage?.generator && state.imageGenerators.some((g) => g.key === activePage.generator)
       ? activePage.generator
-      : (state.imageGenerators[0]?.key || activePage?.generator || drop.imageModels?.[0] || "google3");
+      : (state.imageGenerators[0]?.key || activePage?.generator || creation.imageModels?.[0] || "google3");
     const defaultPrompt = (activePage && !isExplainerTake(activePage) && activePage.prompt)
       ? activePage.prompt
-      : (drop.sourcePrompt || activePage?.prompt || "");
+      : (creation.sourcePrompt || activePage?.prompt || "");
     const defaultShape = trace.shape && state.shapes.some((s) => s.key === trace.shape)
       ? trace.shape
       : "auto";
-    const sourcePageNum = drop.kind === "comic" && activePage ? (activePage.pageNum ?? (idx + 1)) : null;
+    const sourcePageNum = creation.kind === "comic" && activePage ? (activePage.pageNum ?? (idx + 1)) : null;
 
     const draft = {
       generator: defaultGen,
@@ -479,7 +479,7 @@
       statusKind: "",
       error: "",
     };
-    state.regenDraftByDrop.set(drop.id, draft);
+    state.regenDraftByCreation.set(creation.id, draft);
     return draft;
   }
 
@@ -511,12 +511,12 @@
     return noteBox;
   }
 
-  function renderRegenerateForm(drop, { pageIdx = null, inViewer = false, onClose } = {}) {
+  function renderRegenerateForm(creation, { pageIdx = null, inViewer = false, onClose } = {}) {
     const root = el("div", inViewer ? "studio-regen-form is-compact" : "studio-drawer studio-regen-form");
-    if (inViewer) root.dataset.viewerRegen = drop.id;
-    else root.dataset.regenDrawer = drop.id;
+    if (inViewer) root.dataset.viewerRegen = creation.id;
+    else root.dataset.regenDrawer = creation.id;
 
-    const draft = ensureRegenDraft(drop, pageIdx, { forceReset: false });
+    const draft = ensureRegenDraft(creation, pageIdx, { forceReset: false });
     if (!draft) return root;
 
     const controls = el("div", "studio-regen-controls");
@@ -525,7 +525,7 @@
     const modelWrap = el("label", "studio-regen-field");
     modelWrap.append(el("span", null, "Target image model"));
     const modelSel = el("select", "studio-select");
-    modelSel.dataset.regenModel = drop.id;
+    modelSel.dataset.regenModel = creation.id;
     modelSel.disabled = Boolean(draft.running);
     if (available.length > 0) {
       for (const g of available) {
@@ -549,7 +549,7 @@
     const shapeWrap = el("label", "studio-regen-field");
     shapeWrap.append(el("span", null, "Shape"));
     const shapeSel = el("select", "studio-select");
-    shapeSel.dataset.regenShape = drop.id;
+    shapeSel.dataset.regenShape = creation.id;
     shapeSel.disabled = Boolean(draft.running);
     for (const s of state.shapes || []) {
       const opt = el("option", null, s.label);
@@ -563,7 +563,7 @@
     shapeWrap.append(shapeSel);
     controls.append(shapeWrap);
 
-    if (drop.kind === "comic" && draft.sourcePageNum) {
+    if (creation.kind === "comic" && draft.sourcePageNum) {
       controls.append(el("span", "studio-pill", `from page ${draft.sourcePageNum}`));
     }
     root.append(controls);
@@ -576,14 +576,14 @@
       retryCfg.addEventListener("click", async () => {
         await loadStudioConfig();
         if (studioViewer?.isOpen()) studioViewer.refresh();
-        else renderDrops();
+        else renderCreations();
       });
       reloadRow.append(retryCfg);
       root.append(reloadRow);
     }
 
     const ta = el("textarea", "studio-textarea");
-    ta.dataset.regenPrompt = drop.id;
+    ta.dataset.regenPrompt = creation.id;
     ta.rows = 5;
     ta.disabled = Boolean(draft.running);
     ta.value = draft.prompt || "";
@@ -612,7 +612,7 @@
         if (!draft.running) {
           const retryBtn = el("button", "studio-btn", "Retry");
           retryBtn.type = "button";
-          retryBtn.addEventListener("click", () => startRegenerate(drop));
+          retryBtn.addEventListener("click", () => startRegenerate(creation));
           feedbackRow.append(retryBtn);
         }
       } else if (draft.statusText) {
@@ -639,7 +639,7 @@
     const genBtn = el("button", "studio-btn studio-btn-primary", draft.running ? "Generating..." : "Generate");
     genBtn.type = "button";
     genBtn.disabled = Boolean(draft.running) || available.length === 0;
-    genBtn.addEventListener("click", () => startRegenerate(drop));
+    genBtn.addEventListener("click", () => startRegenerate(creation));
 
     const resetBtn = el("button", "studio-btn", "Reset prompt");
     resetBtn.type = "button";
@@ -664,7 +664,7 @@
   function countContextItems(ctx) {
     if (!ctx || typeof ctx !== "object") return 0;
     const arrayKeys = [
-      "phoneIdeas", "dropReplies", "miicRecentSamples", "miicArchiveSamples",
+      "phoneIdeas", "creationReplies", "miicRecentSamples", "miicArchiveSamples",
       "miicFavorites", "miicExchanges", "miicGoalLoops", "ownTweets",
       "xBookmarks", "xLikes", "chats", "chatgptChats", "grokChats",
       "notes", "recordings", "youtube", "emails", "rephoto",
@@ -677,16 +677,16 @@
     return total;
   }
 
-  function appendPromptTransformationSection(container, drop, { page = null, pageIdx = 0, endpointInfo = null, id = "", openSet = state.openTraceIds, sectionKey = "" } = {}) {
-    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+  function appendPromptTransformationSection(container, creation, { page = null, pageIdx = 0, endpointInfo = null, id = "", openSet = state.openTraceIds, sectionKey = "" } = {}) {
+    const trace = creation.planningTrace && typeof creation.planningTrace === "object" ? creation.planningTrace : {};
     const splitPlan = trace.splitPlan && typeof trace.splitPlan === "object" ? trace.splitPlan : null;
-    const reviserRaw = drop.splitWriterModel || splitPlan?.model || "";
+    const reviserRaw = creation.splitWriterModel || splitPlan?.model || "";
     const reviserFull = reviserRaw ? formatModelWithRaw(reviserRaw, trace.splitWriterLabel) : "";
-    const activePage = page || drop.pages?.[pageIdx] || null;
+    const activePage = page || creation.pages?.[pageIdx] || null;
     const pagePrompt = String(activePage?.prompt || "").trim();
-    const sourcePrompt = String(drop.sourcePrompt || "").trim();
+    const sourcePrompt = String(creation.sourcePrompt || "").trim();
     const styleNote = String(trace.styleNote || "").trim();
-    const explainerTake = drop.pages?.find(isExplainerTake) || null;
+    const explainerTake = creation.pages?.find(isExplainerTake) || null;
     const explainerText = explainerTake?.prompt || trace.explainerPrompt || "";
 
     let badge = "";
@@ -696,8 +696,8 @@
       badge = "explainer edit";
     } else if (splitPlan?.imageCount) {
       badge = `split ${splitPlan.imageCount}p · ${splitPlan.suggestedShape || trace.shape || "auto"}`;
-    } else if (drop.kind === "comic") {
-      badge = `comic · ${drop.pages?.length || 0}p`;
+    } else if (creation.kind === "comic") {
+      badge = `comic · ${creation.pages?.length || 0}p`;
     } else if (explainerText) {
       badge = `direct + explainer${trace.shape ? ` · ${trace.shape}` : ""}`;
     } else {
@@ -724,7 +724,7 @@
       const ep = endpointInfo?.label || formatGeneratorLabel(page.generator) || "image endpoint";
       addStage("Manual regeneration", `Remade via ${ep} with an edited prompt (shown below).`);
       if (sourcePrompt) addStage("Original ideation prompt", "", sourcePrompt);
-    } else if (drop.kind === "comic" || splitPlan || trace.splitInstruction || reviserFull) {
+    } else if (creation.kind === "comic" || splitPlan || trace.splitInstruction || reviserFull) {
       if (sourcePrompt) addStage("Source premise", "", sourcePrompt);
       if (styleNote) addStage("Style note", styleNote);
       const splitBits = [];
@@ -750,8 +750,8 @@
     container.append(sec.details);
   }
 
-  function appendContentsSection(container, drop, { id = "", openSet = state.openTraceIds, sectionKey = "" } = {}) {
-    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+  function appendContentsSection(container, creation, { id = "", openSet = state.openTraceIds, sectionKey = "" } = {}) {
+    const trace = creation.planningTrace && typeof creation.planningTrace === "object" ? creation.planningTrace : {};
     const ctx = trace.contextSummary && typeof trace.contextSummary === "object" ? trace.contextSummary : null;
     const familiesCount = Array.isArray(ctx?.sampledFamilies) ? ctx.sampledFamilies.length : 0;
     const ctxCount = countContextItems(ctx);
@@ -765,24 +765,24 @@
     }
     const sec = buildAccordion("What made up the contents", badgeBits.join(" · ") || "sources", { id, openSet, sectionKey });
     if (ctx) {
-      appendAllContextGroups(sec.body, drop, ctx);
+      appendAllContextGroups(sec.body, creation, ctx);
     }
     if (sec.body.childNodes.length === 0) {
-      sec.body.append(el("div", null, "No sampled context recorded for this drop."));
+      sec.body.append(el("div", null, "No sampled context recorded for this image creation."));
     }
     container.append(sec.details);
   }
 
-  function appendSynthesisSection(container, drop, { endpointInfo = null, id = "", openSet = state.openTraceIds, sectionKey = "", omitMetaFields = false, includeCopyChain = false } = {}) {
-    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+  function appendSynthesisSection(container, creation, { endpointInfo = null, id = "", openSet = state.openTraceIds, sectionKey = "", omitMetaFields = false, includeCopyChain = false } = {}) {
+    const trace = creation.planningTrace && typeof creation.planningTrace === "object" ? creation.planningTrace : {};
     const splitPlan = trace.splitPlan && typeof trace.splitPlan === "object" ? trace.splitPlan : null;
     const steps = Array.isArray(trace.ideationSteps) ? trace.ideationSteps : [];
     const badgeBits = [];
     if (trace.triggeredBy) badgeBits.push(trace.triggeredBy);
     if (trace.ideationClient) badgeBits.push(trace.ideationClient);
     if (steps.length > 0) badgeBits.push(`${steps.length} step${steps.length === 1 ? "" : "s"}`);
-    if (!omitMetaFields && typeof drop.estimatedCostUsd === "number") {
-      badgeBits.push(`$${drop.estimatedCostUsd.toFixed(3)}`);
+    if (!omitMetaFields && typeof creation.estimatedCostUsd === "number") {
+      badgeBits.push(`$${creation.estimatedCostUsd.toFixed(3)}`);
     }
     const sec = buildAccordion("Synthesis & process", badgeBits.join(" · ") || "trace", { id, openSet, sectionKey });
 
@@ -794,10 +794,10 @@
     addKv("Trigger", trace.triggeredBy || "");
     addKv("Engine", [trace.ideationClient, trace.authorProvider].filter(Boolean).join(" · "));
     if (!omitMetaFields) {
-      addKv("Writer", formatModelWithRaw(drop.authorModel, trace.authorModelLabel));
-      const rev = drop.splitWriterModel || splitPlan?.model || "";
+      addKv("Writer", formatModelWithRaw(creation.authorModel, trace.authorModelLabel));
+      const rev = creation.splitWriterModel || splitPlan?.model || "";
       if (rev) addKv("Reviser", formatModelWithRaw(rev, trace.splitWriterLabel));
-      if (typeof drop.estimatedCostUsd === "number") addKv("Total cost", `$${drop.estimatedCostUsd.toFixed(3)}`);
+      if (typeof creation.estimatedCostUsd === "number") addKv("Total cost", `$${creation.estimatedCostUsd.toFixed(3)}`);
     }
     if (endpointInfo?.jobId) addKv("Job ID", endpointInfo.jobId);
     if (trace.ideationTokens && typeof trace.ideationTokens === "object") {
@@ -824,7 +824,7 @@
       sec.body.append(el("strong", null, `Model thinking & research (${steps.length} step${steps.length === 1 ? "" : "s"})`));
       steps.forEach((step, idx) => {
         const card = el("div", "studio-trace-step");
-        const header = el("div", "studio-drop-meta");
+        const header = el("div", "studio-creation-meta");
         header.append(el("strong", null, `Step ${step.stepIndex ?? idx}`));
         if (Array.isArray(step.toolCalls)) {
           for (const tc of step.toolCalls) {
@@ -841,7 +841,7 @@
     const renderJobs = Array.isArray(trace.renderJobs) ? trace.renderJobs : [];
     if (renderJobs.length > 0) {
       sec.body.append(el("strong", null, `Render jobs (${renderJobs.length})`));
-      const jobList = el("div", "studio-drop-meta");
+      const jobList = el("div", "studio-creation-meta");
       for (const rj of renderJobs) {
         if (!rj) continue;
         const gLabel = formatGeneratorLabel(rj.generator);
@@ -861,10 +861,10 @@
         }
       }
       sec.body.append(jobList);
-    } else if (drop.localJobIds?.length) {
+    } else if (creation.localJobIds?.length) {
       sec.body.append(el("strong", null, "Job IDs"));
-      const jobList = el("div", "studio-drop-meta");
-      for (const jid of drop.localJobIds) jobList.append(el("span", "studio-pill", jid));
+      const jobList = el("div", "studio-creation-meta");
+      for (const jid of creation.localJobIds) jobList.append(el("span", "studio-pill", jid));
       sec.body.append(jobList);
     }
 
@@ -875,7 +875,7 @@
       const copyMsg = el("span", "studio-status-inline");
       copyChainBtn.addEventListener("click", async () => {
         try {
-          await navigator.clipboard.writeText(formatFullChainText(drop));
+          await navigator.clipboard.writeText(formatFullChainText(creation));
           copyMsg.className = "studio-status-inline ok";
           copyMsg.textContent = "Copied chain";
         } catch (err) {
@@ -890,82 +890,82 @@
     container.append(sec.details);
   }
 
-  function openRegenerateForDrop(drop, pageIdx = null) {
-    if (!drop) return;
-    ensureRegenDraft(drop, pageIdx, { forceReset: true });
-    state.openRegenDrops.add(drop.id);
-    renderDrops();
-    scrollToDrop(drop.id);
+  function openRegenerateForCreation(creation, pageIdx = null) {
+    if (!creation) return;
+    ensureRegenDraft(creation, pageIdx, { forceReset: true });
+    state.openRegenCreations.add(creation.id);
+    renderCreations();
+    scrollToCreation(creation.id);
   }
 
-  function toggleViewerRegenerate(drop, pageIdx, itemId) {
-    if (!drop) return;
+  function toggleViewerRegenerate(creation, pageIdx, itemId) {
+    if (!creation) return;
     if (state.viewerRegenItemId === itemId) {
       state.viewerRegenItemId = null;
       studioViewer?.refresh();
       return;
     }
-    ensureRegenDraft(drop, pageIdx, { forceReset: false });
+    ensureRegenDraft(creation, pageIdx, { forceReset: false });
     state.viewerRegenItemId = itemId;
     studioViewer?.refresh();
   }
 
-  function formatViewerTitle(drop, page, pageIdx, totalPages) {
-    const dropTitle = String(drop.title || "").trim();
+  function formatViewerTitle(creation, page, pageIdx, totalPages) {
+    const creationTitle = String(creation.title || "").trim();
     const pageTitle = String(page.title || "").trim();
-    const distinctPageTitle = pageTitle && pageTitle.toLowerCase() !== dropTitle.toLowerCase()
+    const distinctPageTitle = pageTitle && pageTitle.toLowerCase() !== creationTitle.toLowerCase()
       ? pageTitle
       : "";
     if (totalPages > 1) {
-      if (drop.kind !== "comic") {
-        return `${dropTitle} — ${formatTakeLabel(page, pageIdx)}`;
+      if (creation.kind !== "comic") {
+        return `${creationTitle} — ${formatTakeLabel(page, pageIdx)}`;
       }
       return distinctPageTitle
-        ? `${dropTitle} — Page ${pageIdx + 1}/${totalPages}: ${distinctPageTitle}`
-        : `${dropTitle} — Page ${pageIdx + 1} of ${totalPages}`;
+        ? `${creationTitle} — Page ${pageIdx + 1}/${totalPages}: ${distinctPageTitle}`
+        : `${creationTitle} — Page ${pageIdx + 1} of ${totalPages}`;
     }
-    return distinctPageTitle ? `${dropTitle} — ${distinctPageTitle}` : dropTitle;
+    return distinctPageTitle ? `${creationTitle} — ${distinctPageTitle}` : creationTitle;
   }
 
   function buildStudioViewerItems() {
     const items = [];
-    for (const drop of state.drops || []) {
-      const pages = Array.isArray(drop.pages) ? drop.pages : [];
+    for (const creation of state.creations || []) {
+      const pages = Array.isArray(creation.pages) ? creation.pages : [];
       if (pages.length === 0) continue;
       const total = pages.length;
-      const multiTake = isSingleMultiTake(drop);
-      const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
-      const statusBits = [drop.seenAtUtc ? "seen" : "unread"];
-      if (drop.rating === "love") statusBits.push("loved");
-      else if (drop.rating === "meh") statusBits.push("mehed");
-      if (typeof drop.estimatedCostUsd === "number") {
-        statusBits.push(`est. $${drop.estimatedCostUsd.toFixed(3)}`);
+      const multiTake = isSingleMultiTake(creation);
+      const trace = creation.planningTrace && typeof creation.planningTrace === "object" ? creation.planningTrace : {};
+      const statusBits = [creation.seenAtUtc ? "seen" : "unread"];
+      if (creation.rating === "love") statusBits.push("loved");
+      else if (creation.rating === "meh") statusBits.push("mehed");
+      if (typeof creation.estimatedCostUsd === "number") {
+        statusBits.push(`est. $${creation.estimatedCostUsd.toFixed(3)}`);
       }
 
-      const writerFull = formatModelWithRaw(drop.authorModel, trace.authorModelLabel);
+      const writerFull = formatModelWithRaw(creation.authorModel, trace.authorModelLabel);
       const splitPlan = trace.splitPlan && typeof trace.splitPlan === "object" ? trace.splitPlan : null;
-      const reviserRaw = drop.splitWriterModel || splitPlan?.model || "";
+      const reviserRaw = creation.splitWriterModel || splitPlan?.model || "";
       const reviserFull = reviserRaw ? formatModelWithRaw(reviserRaw, trace.splitWriterLabel) : "";
-      const structuredSources = extractStructuredSources(drop);
+      const structuredSources = extractStructuredSources(creation);
       const sourcesText = structuredSources.map(formatSourceBadge).filter(Boolean).join(" · ");
-      const regenDraft = state.regenDraftByDrop.get(drop.id) || null;
+      const regenDraft = state.regenDraftByCreation.get(creation.id) || null;
 
       pages.forEach((page, pageIdx) => {
         if (!page || !page.imageUrl) return;
-        const itemId = studioItemId(drop.id, pageIdx);
+        const itemId = studioItemId(creation.id, pageIdx);
         const takeKindLabel = total > 1
           ? (multiTake
             ? (isExplainerTake(page) ? "Explainer" : isRegeneratedTake(page) ? "Regenerated" : `Take ${pageIdx + 1} of ${total}`)
             : `Page ${pageIdx + 1} of ${total}`)
-          : drop.kind;
+          : creation.kind;
         const subtitle = [
-          drop.styleLabel,
+          creation.styleLabel,
           takeKindLabel,
-          drop.mode,
-          formatRelTime(drop.createdAtUtc),
+          creation.mode,
+          formatRelTime(creation.createdAtUtc),
         ].filter(Boolean).join(" · ");
 
-        const endpointInfo = describePageEndpoint(drop, page, pageIdx);
+        const endpointInfo = describePageEndpoint(creation, page, pageIdx);
         const regenRunningHere = Boolean(regenDraft?.running && regenDraft.sourceItemId === itemId);
         const regenOpenHere = state.viewerRegenItemId === itemId || regenRunningHere;
 
@@ -978,25 +978,25 @@
         ];
         const actions = [
           {
-            label: drop.rating === "love" ? "Loved" : "Love",
-            title: drop.rating === "love" ? "Remove love rating" : "Love this drop",
-            pressed: drop.rating === "love",
-            variant: drop.rating === "love" ? "loved" : "",
-            run: () => { setRating(drop, drop.rating === "love" ? "" : "love"); },
+            label: creation.rating === "love" ? "Loved" : "Love",
+            title: creation.rating === "love" ? "Remove love rating" : "Love this image creation",
+            pressed: creation.rating === "love",
+            variant: creation.rating === "love" ? "loved" : "",
+            run: () => { setRating(creation, creation.rating === "love" ? "" : "love"); },
           },
           {
-            label: drop.rating === "meh" ? "Mehed" : "Meh",
-            title: drop.rating === "meh" ? "Remove meh rating" : "Mark this drop meh",
-            pressed: drop.rating === "meh",
-            variant: drop.rating === "meh" ? "mehed" : "",
-            run: () => { setRating(drop, drop.rating === "meh" ? "" : "meh"); },
+            label: creation.rating === "meh" ? "Mehed" : "Meh",
+            title: creation.rating === "meh" ? "Remove meh rating" : "Mark this image creation meh",
+            pressed: creation.rating === "meh",
+            variant: creation.rating === "meh" ? "mehed" : "",
+            run: () => { setRating(creation, creation.rating === "meh" ? "" : "meh"); },
           },
         ];
-        if (!drop.seenAtUtc) {
+        if (!creation.seenAtUtc) {
           actions.push({
             label: "Mark seen",
-            title: "Mark this drop as seen",
-            run: () => { markDropSeen(drop, { rerenderFeed: false }).catch((err) => showError(err.message)); },
+            title: "Mark this image creation as seen",
+            run: () => { markCreationSeen(creation, { rerenderFeed: false }).catch((err) => showError(err.message)); },
           });
         }
         actions.push(
@@ -1005,12 +1005,12 @@
             title: "Pick a target image model, optionally edit the prompt, and generate a new image right here",
             pressed: regenOpenHere,
             variant: regenOpenHere ? "primary" : "",
-            run: () => { toggleViewerRegenerate(drop, pageIdx, itemId); },
+            run: () => { toggleViewerRegenerate(creation, pageIdx, itemId); },
           },
           {
             label: "Open in composer",
-            title: "Load this drop's prompt in the composer",
-            run: () => { location.href = `./?studioDrop=${encodeURIComponent(drop.id)}`; },
+            title: "Load this image creation's prompt in the composer",
+            run: () => { location.href = `./?studioCreation=${encodeURIComponent(creation.id)}`; },
           },
           {
             label: "Open original",
@@ -1019,30 +1019,30 @@
           },
           {
             label: "Jump to card",
-            title: "Close the viewer and scroll to this drop in the feed",
+            title: "Close the viewer and scroll to this image creation in the feed",
             run: () => {
               studioViewer?.close();
-              scrollToDrop(drop.id);
+              scrollToCreation(creation.id);
             },
           },
         );
         items.push({
           id: itemId,
-          groupId: drop.id,
-          dropId: drop.id,
+          groupId: creation.id,
+          creationId: creation.id,
           pageIndex: pageIdx,
           url: page.imageUrl,
           thumbUrl: studioThumbUrl(page.imageUrl),
           width: Number(page.width) || 0,
           height: Number(page.height) || 0,
-          title: formatViewerTitle(drop, page, pageIdx, total),
+          title: formatViewerTitle(creation, page, pageIdx, total),
           subtitle,
-          prompt: page.prompt || drop.sourcePrompt || "",
+          prompt: page.prompt || creation.sourcePrompt || "",
           meta,
           actions,
           renderTopExtra: (slotEl) => {
             if (regenOpenHere) {
-              slotEl.append(renderRegenerateForm(drop, {
+              slotEl.append(renderRegenerateForm(creation, {
                 pageIdx,
                 inViewer: true,
                 onClose: () => {
@@ -1055,12 +1055,12 @@
             if (teaser) {
               slotEl.append(el("div", "studio-teaser", teaser));
             }
-            if (drop.studioNote) {
-              slotEl.append(renderNoteCallout(drop.studioNote));
+            if (creation.studioNote) {
+              slotEl.append(renderNoteCallout(creation.studioNote));
             }
           },
           renderMidExtra: (slotEl) => {
-            appendPromptTransformationSection(slotEl, drop, {
+            appendPromptTransformationSection(slotEl, creation, {
               page,
               pageIdx,
               endpointInfo,
@@ -1068,12 +1068,12 @@
               openSet: state.viewerOpenSections,
               sectionKey: "transform",
             });
-            appendContentsSection(slotEl, drop, {
+            appendContentsSection(slotEl, creation, {
               id: `${itemId}::contents`,
               openSet: state.viewerOpenSections,
               sectionKey: "contents",
             });
-            appendSynthesisSection(slotEl, drop, {
+            appendSynthesisSection(slotEl, creation, {
               endpointInfo,
               id: `${itemId}::process`,
               openSet: state.viewerOpenSections,
@@ -1081,12 +1081,12 @@
               omitMetaFields: true,
               includeCopyChain: true,
             });
-            if (page.prompt || drop.sourcePrompt) {
+            if (page.prompt || creation.sourcePrompt) {
               const promptHeading = isExplainerTake(page)
                 ? "Explainer edit prompt"
                 : isRegeneratedTake(page)
                   ? "Regenerated prompt"
-                  : drop.kind === "comic"
+                  : creation.kind === "comic"
                     ? `Page ${page.pageNum ?? pageIdx + 1} prompt`
                     : "Final image prompt";
               slotEl.append(el("div", "studio-prompt-label", promptHeading));
@@ -1104,7 +1104,7 @@
       state.viewerOpenSections.clear();
       if (state.viewerNeedsFeedSync) {
         state.viewerNeedsFeedSync = false;
-        renderDrops();
+        renderCreations();
       }
       return;
     }
@@ -1116,22 +1116,22 @@
     for (const key of [...state.viewerOpenSections]) {
       if (!key.startsWith(keepPrefix)) state.viewerOpenSections.delete(key);
     }
-    if (state.pageIndexByDrop.get(item.dropId) !== item.pageIndex) {
-      state.pageIndexByDrop.set(item.dropId, item.pageIndex);
+    if (state.pageIndexByCreation.get(item.creationId) !== item.pageIndex) {
+      state.pageIndexByCreation.set(item.creationId, item.pageIndex);
       state.viewerNeedsFeedSync = true;
     }
-    const drop = (state.drops || []).find((d) => d.id === item.dropId);
-    if (drop && !drop.seenAtUtc && drop.pages?.length && item.pageIndex === drop.pages.length - 1) {
-      markDropSeen(drop, { rerenderFeed: false }).catch((err) => showError(err.message));
+    const creation = (state.creations || []).find((d) => d.id === item.creationId);
+    if (creation && !creation.seenAtUtc && creation.pages?.length && item.pageIndex === creation.pages.length - 1) {
+      markCreationSeen(creation, { rerenderFeed: false }).catch((err) => showError(err.message));
     }
   }
 
-  function openStudioViewer(dropId, pageIndex) {
+  function openStudioViewer(creationId, pageIndex) {
     if (!studioViewer) return;
-    const drop = state.drops.find((d) => d.id === dropId);
-    if (!drop || !drop.pages?.length) return;
-    const clamped = Math.max(0, Math.min(pageIndex, drop.pages.length - 1));
-    studioViewer.open(studioItemId(drop.id, clamped));
+    const creation = state.creations.find((d) => d.id === creationId);
+    if (!creation || !creation.pages?.length) return;
+    const clamped = Math.max(0, Math.min(pageIndex, creation.pages.length - 1));
+    studioViewer.open(studioItemId(creation.id, clamped));
   }
 
   function attachViewerHoverPrefetch(imgEl, imageUrl) {
@@ -1164,38 +1164,38 @@
     }, { passive: true });
   }
 
-  function renderDropCard(drop) {
-    const isRejected = drop.status === "rejected" || drop.status === "failed";
-    const card = el("article", `studio-drop${drop.seenAtUtc ? "" : " is-unread"}${isRejected ? " is-rejected" : ""}`);
-    card.id = `drop-${drop.id}`;
+  function renderCreationCard(creation) {
+    const isRejected = creation.status === "rejected" || creation.status === "failed";
+    const card = el("article", `studio-creation${creation.seenAtUtc ? "" : " is-unread"}${isRejected ? " is-rejected" : ""}`);
+    card.id = `creation-${creation.id}`;
 
-    const head = el("div", "studio-drop-head");
-    const titleRow = el("div", "studio-drop-title-row");
-    const titleEl = el("h2", "studio-drop-title", drop.title);
+    const head = el("div", "studio-creation-head");
+    const titleRow = el("div", "studio-creation-title-row");
+    const titleEl = el("h2", "studio-creation-title", creation.title);
     titleRow.append(titleEl);
     if (isRejected) {
-      titleRow.append(el("span", "studio-pill rejected", drop.status === "rejected" ? "rejected" : "failed"));
-    } else if (!drop.seenAtUtc) {
+      titleRow.append(el("span", "studio-pill rejected", creation.status === "rejected" ? "rejected" : "failed"));
+    } else if (!creation.seenAtUtc) {
       titleRow.append(el("span", "studio-pill unread", "new"));
     }
 
-    const pages = Array.isArray(drop.pages) ? drop.pages : [];
+    const pages = Array.isArray(creation.pages) ? creation.pages : [];
     const pagesCount = pages.length;
-    const multiTake = isSingleMultiTake(drop);
+    const multiTake = isSingleMultiTake(creation);
     const explainerCount = multiTake ? pages.filter(isExplainerTake).length : 0;
     const regenCount = pages.filter(isRegeneratedTake).length;
     const baseTakeCount = Math.max(0, pagesCount - explainerCount - (multiTake ? regenCount : 0));
-    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
-    const writerLabel = formatLlmLabel(drop.authorModel, trace.authorModelLabel);
-    const reviserLabel = drop.splitWriterModel
-      ? formatLlmLabel(drop.splitWriterModel, trace.splitWriterLabel)
+    const trace = creation.planningTrace && typeof creation.planningTrace === "object" ? creation.planningTrace : {};
+    const writerLabel = formatLlmLabel(creation.authorModel, trace.authorModelLabel);
+    const reviserLabel = creation.splitWriterModel
+      ? formatLlmLabel(creation.splitWriterModel, trace.splitWriterLabel)
       : "";
-    const imageToolLabels = (drop.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
-    const sourceCats = summarizeSourceCategories(drop);
+    const imageToolLabels = (creation.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
+    const sourceCats = summarizeSourceCategories(creation);
 
-    const meta = el("div", "studio-drop-meta");
+    const meta = el("div", "studio-creation-meta");
     let kindLabel;
-    if (drop.kind === "comic") {
+    if (creation.kind === "comic") {
       kindLabel = `comic · ${pagesCount}p`;
     } else if (multiTake) {
       const extras = [];
@@ -1210,8 +1210,8 @@
       kindLabel = "single";
     }
     meta.append(el("span", "studio-pill", kindLabel));
-    if (drop.mode) meta.append(el("span", "studio-pill", drop.mode));
-    if (drop.styleLabel) meta.append(el("span", "studio-pill", drop.styleLabel));
+    if (creation.mode) meta.append(el("span", "studio-pill", creation.mode));
+    if (creation.styleLabel) meta.append(el("span", "studio-pill", creation.styleLabel));
     if (writerLabel) meta.append(el("span", "studio-pill", `wrote: ${writerLabel}`));
     if (reviserLabel) meta.append(el("span", "studio-pill", `revised: ${reviserLabel}`));
     if (imageToolLabels.length > 0) {
@@ -1220,7 +1220,7 @@
     for (const srcCat of sourceCats.slice(0, 4)) {
       meta.append(el("span", "studio-pill source-tag", srcCat));
     }
-    meta.append(el("span", null, formatRelTime(drop.createdAtUtc)));
+    meta.append(el("span", null, formatRelTime(creation.createdAtUtc)));
     head.append(titleRow);
     const teaser = String(trace.teaser || "").trim();
     if (teaser) head.append(el("div", "studio-teaser", teaser));
@@ -1229,13 +1229,13 @@
 
     if (isRejected) {
       const box = el("div", "studio-rejection-box");
-      box.append(el("strong", null, drop.status === "rejected" ? "Image generation rejected — prompt & reasoning preserved" : "Image generation failed — prompt & reasoning preserved"));
-      box.append(el("pre", "studio-rejection-reason", drop.errorMessage || "Generator returned no output."));
+      box.append(el("strong", null, creation.status === "rejected" ? "Image generation rejected — prompt & reasoning preserved" : "Image generation failed — prompt & reasoning preserved"));
+      box.append(el("pre", "studio-rejection-reason", creation.errorMessage || "Generator returned no output."));
       card.append(box);
     }
 
     const isMultiPage = pagesCount > 1;
-    const viewMode = state.viewModeByDrop.get(drop.id) || "page";
+    const viewMode = state.viewModeByCreation.get(creation.id) || "page";
 
     if (pagesCount === 0) {
       // Rejected or failed before producing any images
@@ -1243,14 +1243,14 @@
       const p = pages[0];
       const img = el("img", "studio-media-img");
       img.src = apiUrl(p.imageUrl);
-      img.alt = drop.title;
+      img.alt = creation.title;
       img.loading = "lazy";
-      img.addEventListener("click", () => openStudioViewer(drop.id, 0));
+      img.addEventListener("click", () => openStudioViewer(creation.id, 0));
       attachViewerHoverPrefetch(img, p.imageUrl);
       card.append(img);
     } else if (multiTake) {
-      const currentIdx = Math.max(0, Math.min(state.pageIndexByDrop.get(drop.id) || 0, pagesCount - 1));
-      state.pageIndexByDrop.set(drop.id, currentIdx);
+      const currentIdx = Math.max(0, Math.min(state.pageIndexByCreation.get(creation.id) || 0, pagesCount - 1));
+      state.pageIndexByCreation.set(creation.id, currentIdx);
       const currentTake = pages[currentIdx];
 
       const variantBar = el("div", "studio-variant-bar");
@@ -1262,10 +1262,10 @@
         tabBtn.type = "button";
         tabBtn.setAttribute("aria-pressed", String(viewMode !== "all" && idx === currentIdx));
         tabBtn.addEventListener("click", () => {
-          state.viewModeByDrop.set(drop.id, "page");
-          state.pageIndexByDrop.set(drop.id, idx);
-          renderDrops();
-          if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
+          state.viewModeByCreation.set(creation.id, "page");
+          state.pageIndexByCreation.set(creation.id, idx);
+          renderCreations();
+          if (!creation.seenAtUtc) markCreationSeen(creation).catch((err) => showError(err.message));
         });
         tabs.append(tabBtn);
       });
@@ -1275,10 +1275,10 @@
       compareBtn.setAttribute("aria-pressed", String(viewMode === "all"));
       compareBtn.addEventListener("click", () => {
         const nextMode = viewMode === "all" ? "page" : "all";
-        state.viewModeByDrop.set(drop.id, nextMode);
-        renderDrops();
-        if (nextMode === "all" && !drop.seenAtUtc) {
-          markDropSeen(drop).catch((err) => showError(err.message));
+        state.viewModeByCreation.set(creation.id, nextMode);
+        renderCreations();
+        if (nextMode === "all" && !creation.seenAtUtc) {
+          markCreationSeen(creation).catch((err) => showError(err.message));
         }
       });
       variantBar.append(tabs, compareBtn);
@@ -1292,9 +1292,9 @@
           frame.append(el("div", "studio-page-caption", `${idx + 1}/${pagesCount} · ${formatTakeLabel(take, idx)}${dims}`));
           const img = el("img", "studio-media-img");
           img.src = apiUrl(take.imageUrl);
-          img.alt = `${drop.title} — ${formatTakeLabel(take, idx)}`;
+          img.alt = `${creation.title} — ${formatTakeLabel(take, idx)}`;
           img.loading = "lazy";
-          img.addEventListener("click", () => openStudioViewer(drop.id, idx));
+          img.addEventListener("click", () => openStudioViewer(creation.id, idx));
           attachViewerHoverPrefetch(img, take.imageUrl);
           frame.append(img);
           grid.append(frame);
@@ -1304,14 +1304,14 @@
         const stage = el("div", "studio-comic-stage");
         const img = el("img", "studio-media-img");
         img.src = apiUrl(currentTake.imageUrl);
-        img.alt = `${drop.title} — ${formatTakeLabel(currentTake, currentIdx)}`;
-        img.addEventListener("click", () => openStudioViewer(drop.id, currentIdx));
+        img.alt = `${creation.title} — ${formatTakeLabel(currentTake, currentIdx)}`;
+        img.addEventListener("click", () => openStudioViewer(creation.id, currentIdx));
         attachViewerHoverPrefetch(img, currentTake.imageUrl);
         const stepTake = (delta) => {
           const next = (currentIdx + delta + pagesCount) % pagesCount;
-          state.pageIndexByDrop.set(drop.id, next);
-          renderDrops();
-          if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
+          state.pageIndexByCreation.set(creation.id, next);
+          renderCreations();
+          if (!creation.seenAtUtc) markCreationSeen(creation).catch((err) => showError(err.message));
         };
         bindSwipe(stage, () => stepTake(1), () => stepTake(-1));
         stage.append(img);
@@ -1322,8 +1322,8 @@
         }
       }
     } else {
-      const currentIdx = Math.max(0, Math.min(state.pageIndexByDrop.get(drop.id) || 0, pagesCount - 1));
-      state.pageIndexByDrop.set(drop.id, currentIdx);
+      const currentIdx = Math.max(0, Math.min(state.pageIndexByCreation.get(creation.id) || 0, pagesCount - 1));
+      state.pageIndexByCreation.set(creation.id, currentIdx);
 
       const comicBar = el("div", "studio-comic-bar");
       const currentPage = pages[currentIdx];
@@ -1343,13 +1343,13 @@
         pagePromptBtn.style.minHeight = "32px";
         pagePromptBtn.style.padding = "4px 10px";
         pagePromptBtn.addEventListener("click", () => {
-          const finalId = `drop-${drop.id}-final-prompts`;
-          const pageId = `drop-${drop.id}-prompt-p${currentPage.pageNum ?? currentIdx + 1}`;
-          state.openNoteDrops.add(drop.id);
+          const finalId = `creation-${creation.id}-final-prompts`;
+          const pageId = `creation-${creation.id}-prompt-p${currentPage.pageNum ?? currentIdx + 1}`;
+          state.openNoteCreations.add(creation.id);
           state.openTraceIds.add(finalId);
           state.openTraceIds.add(pageId);
-          if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
-          renderDrops();
+          if (!creation.seenAtUtc) markCreationSeen(creation).catch((err) => showError(err.message));
+          renderCreations();
           const target = document.getElementById(pageId);
           if (target) {
             target.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -1364,10 +1364,10 @@
       modeToggle.style.padding = "4px 10px";
       modeToggle.addEventListener("click", () => {
         const nextMode = viewMode === "all" ? "page" : "all";
-        state.viewModeByDrop.set(drop.id, nextMode);
-        renderDrops();
-        if (nextMode === "all" && !drop.seenAtUtc) {
-          markDropSeen(drop).catch((err) => showError(err.message));
+        state.viewModeByCreation.set(creation.id, nextMode);
+        renderCreations();
+        if (nextMode === "all" && !creation.seenAtUtc) {
+          markCreationSeen(creation).catch((err) => showError(err.message));
         }
       });
       barActions.append(modeToggle);
@@ -1376,14 +1376,14 @@
 
       if (viewMode === "all") {
         const allWrap = el("div", "studio-all-pages");
-        drop.pages.forEach((p, idx) => {
+        creation.pages.forEach((p, idx) => {
           const frame = el("div", "studio-page-frame");
           frame.append(el("div", "studio-page-caption", `Page ${idx + 1}${p.title ? ` · ${p.title}` : ""}`));
           const img = el("img", "studio-media-img");
           img.src = apiUrl(p.imageUrl);
-          img.alt = p.title || `${drop.title} page ${idx + 1}`;
+          img.alt = p.title || `${creation.title} page ${idx + 1}`;
           img.loading = "lazy";
-          img.addEventListener("click", () => openStudioViewer(drop.id, idx));
+          img.addEventListener("click", () => openStudioViewer(creation.id, idx));
           attachViewerHoverPrefetch(img, p.imageUrl);
           frame.append(img);
           allWrap.append(frame);
@@ -1393,16 +1393,16 @@
         const stage = el("div", "studio-comic-stage");
         const img = el("img", "studio-media-img");
         img.src = apiUrl(currentPage.imageUrl);
-        img.alt = currentPage.title || `${drop.title} page ${currentIdx + 1}`;
-        img.addEventListener("click", () => openStudioViewer(drop.id, currentIdx));
+        img.alt = currentPage.title || `${creation.title} page ${currentIdx + 1}`;
+        img.addEventListener("click", () => openStudioViewer(creation.id, currentIdx));
         attachViewerHoverPrefetch(img, currentPage.imageUrl);
         const stepPage = (delta) => {
           const next = currentIdx + delta;
           if (next < 0 || next >= pagesCount) return;
-          state.pageIndexByDrop.set(drop.id, next);
-          renderDrops();
-          if (next === pagesCount - 1 && !drop.seenAtUtc) {
-            markDropSeen(drop).catch((err) => showError(err.message));
+          state.pageIndexByCreation.set(creation.id, next);
+          renderCreations();
+          if (next === pagesCount - 1 && !creation.seenAtUtc) {
+            markCreationSeen(creation).catch((err) => showError(err.message));
           }
         };
         bindSwipe(stage, () => stepPage(1), () => stepPage(-1));
@@ -1425,70 +1425,70 @@
 
         if (currentIdx + 1 < pagesCount) {
           const pre = new Image();
-          pre.src = apiUrl(drop.pages[currentIdx + 1].imageUrl);
+          pre.src = apiUrl(creation.pages[currentIdx + 1].imageUrl);
         }
       }
     }
 
     const actions = el("div", "studio-actions");
-    const loveBtn = el("button", `studio-btn${drop.rating === "love" ? " loved" : ""}`, drop.rating === "love" ? "Loved" : "Love");
+    const loveBtn = el("button", `studio-btn${creation.rating === "love" ? " loved" : ""}`, creation.rating === "love" ? "Loved" : "Love");
     loveBtn.type = "button";
-    loveBtn.setAttribute("aria-pressed", String(drop.rating === "love"));
-    loveBtn.addEventListener("click", () => setRating(drop, drop.rating === "love" ? "" : "love"));
+    loveBtn.setAttribute("aria-pressed", String(creation.rating === "love"));
+    loveBtn.addEventListener("click", () => setRating(creation, creation.rating === "love" ? "" : "love"));
 
-    const mehBtn = el("button", `studio-btn${drop.rating === "meh" ? " mehed" : ""}`, drop.rating === "meh" ? "Mehed" : "Meh");
+    const mehBtn = el("button", `studio-btn${creation.rating === "meh" ? " mehed" : ""}`, creation.rating === "meh" ? "Mehed" : "Meh");
     mehBtn.type = "button";
-    mehBtn.setAttribute("aria-pressed", String(drop.rating === "meh"));
-    mehBtn.addEventListener("click", () => setRating(drop, drop.rating === "meh" ? "" : "meh"));
+    mehBtn.setAttribute("aria-pressed", String(creation.rating === "meh"));
+    mehBtn.addEventListener("click", () => setRating(creation, creation.rating === "meh" ? "" : "meh"));
 
     actions.append(loveBtn, mehBtn);
 
-    if (!drop.seenAtUtc) {
+    if (!creation.seenAtUtc) {
       const seenBtn = el("button", "studio-btn", "Mark seen");
       seenBtn.type = "button";
-      seenBtn.addEventListener("click", () => markDropSeen(drop).catch((err) => showError(err.message)));
+      seenBtn.addEventListener("click", () => markCreationSeen(creation).catch((err) => showError(err.message)));
       actions.append(seenBtn);
     }
 
-    const replyCount = drop.replies?.length || 0;
-    const replyOpen = state.openReplyDrops.has(drop.id);
+    const replyCount = creation.replies?.length || 0;
+    const replyOpen = state.openReplyCreations.has(creation.id);
     const replyBtn = el("button", `studio-btn${replyOpen ? " active" : ""}`, replyCount > 0 ? `Reply (${replyCount})` : "Reply");
     replyBtn.type = "button";
     replyBtn.setAttribute("aria-expanded", String(replyOpen));
     replyBtn.addEventListener("click", () => {
-      if (replyOpen) state.openReplyDrops.delete(drop.id);
-      else state.openReplyDrops.add(drop.id);
-      renderDrops();
+      if (replyOpen) state.openReplyCreations.delete(creation.id);
+      else state.openReplyCreations.add(creation.id);
+      renderCreations();
     });
 
-    const noteOpen = state.openNoteDrops.has(drop.id);
+    const noteOpen = state.openNoteCreations.has(creation.id);
     const noteBtn = el("button", `studio-btn${noteOpen ? " active" : ""}`, "Prompt & reasoning");
     noteBtn.type = "button";
     noteBtn.setAttribute("aria-expanded", String(noteOpen));
     noteBtn.addEventListener("click", () => {
       if (noteOpen) {
-        state.openNoteDrops.delete(drop.id);
-        const prefix = `drop-${drop.id}-`;
+        state.openNoteCreations.delete(creation.id);
+        const prefix = `creation-${creation.id}-`;
         for (const id of [...state.openTraceIds]) {
           if (id.startsWith(prefix)) state.openTraceIds.delete(id);
         }
       } else {
-        state.openNoteDrops.add(drop.id);
-        if (!drop.seenAtUtc) markDropSeen(drop).catch((err) => showError(err.message));
+        state.openNoteCreations.add(creation.id);
+        if (!creation.seenAtUtc) markCreationSeen(creation).catch((err) => showError(err.message));
       }
-      renderDrops();
+      renderCreations();
     });
 
-    const regenOpen = state.openRegenDrops.has(drop.id);
+    const regenOpen = state.openRegenCreations.has(creation.id);
     const regenBtn = el("button", `studio-btn${regenOpen ? " active" : ""}`, "Regenerate");
     regenBtn.type = "button";
     regenBtn.setAttribute("aria-expanded", String(regenOpen));
     regenBtn.addEventListener("click", () => {
       if (regenOpen) {
-        state.openRegenDrops.delete(drop.id);
-        renderDrops();
+        state.openRegenCreations.delete(creation.id);
+        renderCreations();
       } else {
-        openRegenerateForDrop(drop);
+        openRegenerateForCreation(creation);
       }
     });
 
@@ -1496,64 +1496,64 @@
     card.append(actions);
 
     if (regenOpen) {
-      card.append(renderRegenerateForm(drop, {
+      card.append(renderRegenerateForm(creation, {
         inViewer: false,
         onClose: () => {
-          state.openRegenDrops.delete(drop.id);
-          renderDrops();
+          state.openRegenCreations.delete(creation.id);
+          renderCreations();
         },
       }));
     }
     if (replyOpen) {
-      card.append(renderReplyDrawer(drop));
+      card.append(renderReplyDrawer(creation));
     }
     if (noteOpen) {
-      card.append(renderReasoningDrawer(drop));
+      card.append(renderReasoningDrawer(creation));
     }
 
     return card;
   }
 
-  function clearRegenPoller(dropId) {
-    const existing = activeRegenPollers.get(dropId);
+  function clearRegenPoller(creationId) {
+    const existing = activeRegenPollers.get(creationId);
     if (existing) {
       clearTimeout(existing);
-      activeRegenPollers.delete(dropId);
+      activeRegenPollers.delete(creationId);
     }
   }
 
-  function updateRegenDraft(dropId, patch, { syncUi = true } = {}) {
-    const prev = state.regenDraftByDrop.get(dropId) || {};
-    state.regenDraftByDrop.set(dropId, { ...prev, ...patch });
+  function updateRegenDraft(creationId, patch, { syncUi = true } = {}) {
+    const prev = state.regenDraftByCreation.get(creationId) || {};
+    state.regenDraftByCreation.set(creationId, { ...prev, ...patch });
     if (!syncUi) return;
     if (studioViewer?.isOpen()) {
       state.viewerNeedsFeedSync = true;
       const curId = String(studioViewer.currentId() || "");
-      if (curId.startsWith(`${dropId}::`)) {
+      if (curId.startsWith(`${creationId}::`)) {
         studioViewer.refresh();
       }
     } else {
-      renderDrops();
+      renderCreations();
     }
   }
 
-  async function startRegenerate(drop) {
-    const draft = state.regenDraftByDrop.get(drop.id);
+  async function startRegenerate(creation) {
+    const draft = state.regenDraftByCreation.get(creation.id);
     if (!draft || draft.running) return;
     const generator = String(draft.generator || "").trim();
     const prompt = String(draft.prompt || "").trim();
     const shape = String(draft.shape || "auto").trim() || "auto";
     if (!generator) {
-      updateRegenDraft(drop.id, { error: "Choose an image model first.", statusText: "", statusKind: "" });
+      updateRegenDraft(creation.id, { error: "Choose an image model first.", statusText: "", statusKind: "" });
       return;
     }
     if (!prompt) {
-      updateRegenDraft(drop.id, { error: "Prompt cannot be empty.", statusText: "", statusKind: "" });
+      updateRegenDraft(creation.id, { error: "Prompt cannot be empty.", statusText: "", statusKind: "" });
       return;
     }
     const genMeta = state.imageGenerators.find((g) => g.key === generator);
     if (genMeta?.maxPromptChars && [...prompt].length > genMeta.maxPromptChars) {
-      updateRegenDraft(drop.id, {
+      updateRegenDraft(creation.id, {
         error: `Prompt is ${[...prompt].length.toLocaleString()} chars; ${genMeta.label} allows at most ${genMeta.maxPromptChars.toLocaleString()}.`,
         statusText: "",
         statusKind: "",
@@ -1561,8 +1561,8 @@
       return;
     }
 
-    clearRegenPoller(drop.id);
-    updateRegenDraft(drop.id, {
+    clearRegenPoller(creation.id);
+    updateRegenDraft(creation.id, {
       running: true,
       error: "",
       statusKind: "",
@@ -1570,26 +1570,26 @@
     });
 
     try {
-      const res = await apiPost(`api/admin/studio/drops/${encodeURIComponent(drop.id)}/regenerate`, {
+      const res = await apiPost(`api/admin/studio/creations/${encodeURIComponent(creation.id)}/regenerate`, {
         generator,
         prompt,
         shape,
         sourcePageNum: draft.sourcePageNum || null,
       });
       if (!res) {
-        updateRegenDraft(drop.id, { running: false, statusText: "", statusKind: "" });
+        updateRegenDraft(creation.id, { running: false, statusText: "", statusKind: "" });
         return;
       }
-      updateRegenDraft(drop.id, {
+      updateRegenDraft(creation.id, {
         running: true,
         jobId: res.jobId,
         error: "",
         statusKind: "",
         statusText: `Generating with ${res.generatorLabel || formatGeneratorLabel(generator)}...`,
       });
-      pollRegenerate(drop.id, res.jobId, 0);
+      pollRegenerate(creation.id, res.jobId, 0);
     } catch (err) {
-      updateRegenDraft(drop.id, {
+      updateRegenDraft(creation.id, {
         running: false,
         error: err?.message || "Failed to start regeneration.",
         statusText: "",
@@ -1598,15 +1598,15 @@
     }
   }
 
-  function pollRegenerate(dropId, jobId, transientErrors) {
-    clearRegenPoller(dropId);
+  function pollRegenerate(creationId, jobId, transientErrors) {
+    clearRegenPoller(creationId);
     const timer = setTimeout(async () => {
-      activeRegenPollers.delete(dropId);
-      const draft = state.regenDraftByDrop.get(dropId);
+      activeRegenPollers.delete(creationId);
+      const draft = state.regenDraftByCreation.get(creationId);
       if (!draft || !draft.running || draft.jobId !== jobId) return;
       try {
         const resp = await fetch(
-          `api/admin/studio/drops/${encodeURIComponent(dropId)}/regenerate/${encodeURIComponent(jobId)}`,
+          `api/admin/studio/creations/${encodeURIComponent(creationId)}/regenerate/${encodeURIComponent(jobId)}`,
           { cache: "no-store" }
         );
         if (resp.status === 401) { location.reload(); return; }
@@ -1614,7 +1614,7 @@
         if (!parsed.json) {
           const nextErrs = transientErrors + 1;
           if (nextErrs >= 10) {
-            updateRegenDraft(dropId, {
+            updateRegenDraft(creationId, {
               running: false,
               error: `Lost connection while checking generation (${parsed.error}). Refresh to check if it finished.`,
               statusText: "",
@@ -1622,16 +1622,16 @@
             });
             return;
           }
-          updateRegenDraft(dropId, {
+          updateRegenDraft(creationId, {
             statusText: `Reconnecting (${nextErrs}/10)...`,
             statusKind: "",
           });
-          pollRegenerate(dropId, jobId, nextErrs);
+          pollRegenerate(creationId, jobId, nextErrs);
           return;
         }
         const data = parsed.data;
         if (!resp.ok && data.status !== "failed") {
-          updateRegenDraft(dropId, {
+          updateRegenDraft(creationId, {
             running: false,
             error: data.error || `Status check failed (HTTP ${resp.status}).`,
             statusText: "",
@@ -1639,15 +1639,15 @@
           });
           return;
         }
-        if (data.status === "succeeded" && data.drop) {
-          const idx = state.drops.findIndex((d) => d.id === dropId);
+        if (data.status === "succeeded" && data.creation) {
+          const idx = state.creations.findIndex((d) => d.id === creationId);
           if (idx >= 0) {
-            state.drops[idx] = data.drop;
+            state.creations[idx] = data.creation;
           }
-          const newPageIdx = Math.max(0, (data.drop.pages?.length || 1) - 1);
-          state.pageIndexByDrop.set(dropId, newPageIdx);
-          state.viewModeByDrop.set(dropId, "page");
-          updateRegenDraft(dropId, {
+          const newPageIdx = Math.max(0, (data.creation.pages?.length || 1) - 1);
+          state.pageIndexByCreation.set(creationId, newPageIdx);
+          state.viewModeByCreation.set(creationId, "page");
+          updateRegenDraft(creationId, {
             running: false,
             error: "",
             statusKind: "ok",
@@ -1656,19 +1656,19 @@
           if (studioViewer?.isOpen()) {
             state.viewerNeedsFeedSync = true;
             const curId = String(studioViewer.currentId() || "");
-            if (curId.startsWith(`${dropId}::`)) {
+            if (curId.startsWith(`${creationId}::`)) {
               state.viewerRegenItemId = null;
-              studioViewer.open(studioItemId(dropId, newPageIdx));
+              studioViewer.open(studioItemId(creationId, newPageIdx));
             } else {
               studioViewer.refresh();
             }
           } else {
-            renderDrops();
+            renderCreations();
           }
           return;
         }
         if (data.status === "failed") {
-          updateRegenDraft(dropId, {
+          updateRegenDraft(creationId, {
             running: false,
             error: data.error || "Image generation failed.",
             statusText: "",
@@ -1677,11 +1677,11 @@
           return;
         }
         // Still running
-        pollRegenerate(dropId, jobId, 0);
+        pollRegenerate(creationId, jobId, 0);
       } catch {
         const nextErrs = transientErrors + 1;
         if (nextErrs >= 10) {
-          updateRegenDraft(dropId, {
+          updateRegenDraft(creationId, {
             running: false,
             error: "Network error while checking generation. Refresh to check if it finished.",
             statusText: "",
@@ -1689,22 +1689,22 @@
           });
           return;
         }
-        updateRegenDraft(dropId, {
+        updateRegenDraft(creationId, {
           statusText: `Reconnecting (${nextErrs}/10)...`,
           statusKind: "",
         });
-        pollRegenerate(dropId, jobId, nextErrs);
+        pollRegenerate(creationId, jobId, nextErrs);
       }
     }, 1500);
-    activeRegenPollers.set(dropId, timer);
+    activeRegenPollers.set(creationId, timer);
   }
 
-  function renderReplyDrawer(drop) {
+  function renderReplyDrawer(creation) {
     const drawer = el("div", "studio-drawer");
-    if (drop.replies?.length) {
-      for (const r of drop.replies) {
+    if (creation.replies?.length) {
+      for (const r of creation.replies) {
         const item = el("div", "studio-reply-item");
-        const meta = el("div", "studio-drop-meta");
+        const meta = el("div", "studio-creation-meta");
         meta.style.marginBottom = "4px";
         meta.append(el("span", "studio-pill", formatRelTime(r.createdAtUtc)));
         if (r.consumedAtUtc) meta.append(el("span", "studio-pill consumed", "seen by overseer"));
@@ -1714,7 +1714,7 @@
     }
     const ta = el("textarea", "studio-textarea");
     ta.maxLength = 4000;
-    ta.placeholder = "Reply or riff on this drop (Overseer picks this up for future pieces)...";
+    ta.placeholder = "Reply or riff on this image creation (Overseer picks this up for future images)...";
     const row = el("div", "studio-idea-actions");
     const sendBtn = el("button", "studio-btn studio-btn-primary", "Send reply");
     sendBtn.type = "button";
@@ -1725,13 +1725,13 @@
       sendBtn.disabled = true;
       status.textContent = "Sending...";
       try {
-        const res = await apiPost(`api/admin/studio/drops/${encodeURIComponent(drop.id)}/reply`, { body: text });
+        const res = await apiPost(`api/admin/studio/creations/${encodeURIComponent(creation.id)}/reply`, { body: text });
         if (!res) return;
-        drop.replies = [...(drop.replies || []), res.reply];
-        if (!drop.seenAtUtc) drop.seenAtUtc = new Date().toISOString();
+        creation.replies = [...(creation.replies || []), res.reply];
+        if (!creation.seenAtUtc) creation.seenAtUtc = new Date().toISOString();
         if (typeof res.unreadCount === "number") state.unreadCount = res.unreadCount;
         updateFilterLabels();
-        renderDrops();
+        renderCreations();
       } catch (err) {
         status.className = "studio-status-inline err";
         status.textContent = err.message;
@@ -1796,7 +1796,7 @@
             actions.append(findLink, findTab);
           }
         } else {
-          const rerunUrl = `./?studioDrop=${encodeURIComponent(rerunOpts.dropId)}&ctxGroup=${encodeURIComponent(rerunOpts.groupKey)}&ctxIndex=${idx}`;
+          const rerunUrl = `./?studioCreation=${encodeURIComponent(rerunOpts.creationId)}&ctxGroup=${encodeURIComponent(rerunOpts.groupKey)}&ctxIndex=${idx}`;
           const rerunLink = el("a", "studio-context-action studio-context-action-primary", "Rerun in composer");
           rerunLink.href = rerunUrl;
           const tabLink = el("a", "studio-context-action", "New tab");
@@ -1826,10 +1826,10 @@
     parent.append(ul);
   }
 
-  function appendAllContextGroups(parent, drop, ctx) {
+  function appendAllContextGroups(parent, creation, ctx) {
     if (!ctx || typeof ctx !== "object") return;
     if (Array.isArray(ctx.sampledFamilies) && ctx.sampledFamilies.length) {
-      const famRow = el("div", "studio-drop-meta");
+      const famRow = el("div", "studio-creation-meta");
       famRow.append(el("strong", null, "Sampled families:"));
       for (const fam of ctx.sampledFamilies) {
         famRow.append(el("span", "studio-pill", String(fam)));
@@ -1837,17 +1837,17 @@
       parent.append(famRow);
     }
     if (ctx.gmailQuery) {
-      const gRow = el("div", "studio-drop-meta");
+      const gRow = el("div", "studio-creation-meta");
       gRow.append(el("strong", null, "Live Gmail query:"), el("span", "studio-pill source-tag", String(ctx.gmailQuery)));
       parent.append(gRow);
     }
     appendContextGroup(parent, "Phone ideas / explicit seeds", ctx.phoneIdeas);
-    appendContextGroup(parent, "Recent drop replies", ctx.dropReplies);
-    appendContextGroup(parent, "Recent MultiImageClient prompts", ctx.miicRecentSamples, { dropId: drop.id, groupKey: "miicRecentSamples" });
-    appendContextGroup(parent, "Older prompt archive samples", ctx.miicArchiveSamples, { dropId: drop.id, groupKey: "miicArchiveSamples" });
-    appendContextGroup(parent, "Favorited MultiImageClient prompts", ctx.miicFavorites, { dropId: drop.id, groupKey: "miicFavorites" });
-    appendContextGroup(parent, "Recent MultiImageClient exchanges", ctx.miicExchanges, { dropId: drop.id, groupKey: "miicExchanges" });
-    appendContextGroup(parent, "MultiImageClient goal loops", ctx.miicGoalLoops, { dropId: drop.id, groupKey: "miicGoalLoops" });
+    appendContextGroup(parent, "Recent image creation replies", ctx.creationReplies);
+    appendContextGroup(parent, "Recent MultiImageClient prompts", ctx.miicRecentSamples, { creationId: creation.id, groupKey: "miicRecentSamples" });
+    appendContextGroup(parent, "Older prompt archive samples", ctx.miicArchiveSamples, { creationId: creation.id, groupKey: "miicArchiveSamples" });
+    appendContextGroup(parent, "Favorited MultiImageClient prompts", ctx.miicFavorites, { creationId: creation.id, groupKey: "miicFavorites" });
+    appendContextGroup(parent, "Recent MultiImageClient exchanges", ctx.miicExchanges, { creationId: creation.id, groupKey: "miicExchanges" });
+    appendContextGroup(parent, "MultiImageClient goal loops", ctx.miicGoalLoops, { creationId: creation.id, groupKey: "miicGoalLoops" });
     appendContextGroup(parent, "Your own tweets", ctx.ownTweets);
     appendContextGroup(parent, "X bookmarks & likes", [...(ctx.xBookmarks || []), ...(ctx.xLikes || [])]);
     appendContextGroup(parent, "AI chats (Claude / ChatGPT / Grok)", [...(ctx.chats || []), ...(ctx.chatgptChats || []), ...(ctx.grokChats || [])]);
@@ -1861,15 +1861,15 @@
     appendContextGroup(parent, "Local project commits", ctx.gitCommits);
   }
 
-  function formatFullChainText(drop) {
-    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
-    const headerBits = [drop.kind, drop.mode, drop.styleLabel].filter(Boolean).join(" · ");
-    const parts = [`${drop.title} (${headerBits})`];
-    const writerLabel = formatLlmLabel(drop.authorModel, trace.authorModelLabel);
-    const reviserLabel = drop.splitWriterModel
-      ? formatLlmLabel(drop.splitWriterModel, trace.splitWriterLabel)
+  function formatFullChainText(creation) {
+    const trace = creation.planningTrace && typeof creation.planningTrace === "object" ? creation.planningTrace : {};
+    const headerBits = [creation.kind, creation.mode, creation.styleLabel].filter(Boolean).join(" · ");
+    const parts = [`${creation.title} (${headerBits})`];
+    const writerLabel = formatLlmLabel(creation.authorModel, trace.authorModelLabel);
+    const reviserLabel = creation.splitWriterModel
+      ? formatLlmLabel(creation.splitWriterModel, trace.splitWriterLabel)
       : "";
-    const imageTools = (drop.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
+    const imageTools = (creation.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
     const metaBits = [
       writerLabel ? `written by: ${writerLabel}` : "",
       reviserLabel ? `revised / split by: ${reviserLabel}` : "",
@@ -1879,8 +1879,8 @@
     ].filter(Boolean);
     if (metaBits.length) parts.push(metaBits.join(" | "));
     if (trace.teaser) parts.push(`Teaser: ${trace.teaser}`);
-    if (drop.studioNote) parts.push(`Artist note:\n${drop.studioNote}`);
-    const structuredSources = extractStructuredSources(drop);
+    if (creation.studioNote) parts.push(`Artist note:\n${creation.studioNote}`);
+    const structuredSources = extractStructuredSources(creation);
     if (structuredSources.length) {
       parts.push(`Sources: ${structuredSources.map(formatSourceBadge).filter(Boolean).join(" · ")}`);
     }
@@ -1894,41 +1894,41 @@
       });
       parts.push(`Model thinking & research trace:\n${stepLines.join("\n\n")}`);
     }
-    if (drop.sourcePrompt) parts.push(`${drop.kind === "comic" ? "Source premise" : "Prompt"}:\n${drop.sourcePrompt}`);
+    if (creation.sourcePrompt) parts.push(`${creation.kind === "comic" ? "Source premise" : "Prompt"}:\n${creation.sourcePrompt}`);
     if (trace.splitInstruction) parts.push(`PromptSplit instruction:\n${trace.splitInstruction}`);
     if (trace.splitPlan?.reason) {
-      const splitModelLabel = formatLlmLabel(trace.splitPlan.model || drop.splitWriterModel || "", trace.splitWriterLabel);
+      const splitModelLabel = formatLlmLabel(trace.splitPlan.model || creation.splitWriterModel || "", trace.splitWriterLabel);
       parts.push(`PromptSplit reason (${splitModelLabel}):\n${trace.splitPlan.reason}`);
     }
-    if (drop.pages?.length) {
-      if (isSingleMultiTake(drop)) {
-        const models = drop.pages.map((p, i) => formatTakeLabel(p, i)).join(", ");
-        const mainTake = drop.pages.find((t) => !isExplainerTake(t) && !isRegeneratedTake(t)) || drop.pages[0];
-        const explainerTake = drop.pages.find(isExplainerTake);
-        parts.push(`Final image prompt (${drop.pages.length} takes: ${models}):\n${mainTake?.prompt || ""}`);
+    if (creation.pages?.length) {
+      if (isSingleMultiTake(creation)) {
+        const models = creation.pages.map((p, i) => formatTakeLabel(p, i)).join(", ");
+        const mainTake = creation.pages.find((t) => !isExplainerTake(t) && !isRegeneratedTake(t)) || creation.pages[0];
+        const explainerTake = creation.pages.find(isExplainerTake);
+        parts.push(`Final image prompt (${creation.pages.length} takes: ${models}):\n${mainTake?.prompt || ""}`);
         if (explainerTake?.prompt || trace.explainerPrompt) {
           parts.push(`Explainer edit prompt:\n${explainerTake?.prompt || trace.explainerPrompt}`);
         }
       } else {
-        const pageTexts = drop.pages.map((p, i) => `Page ${p.pageNum ?? i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt || ""}`);
+        const pageTexts = creation.pages.map((p, i) => `Page ${p.pageNum ?? i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt || ""}`);
         parts.push(`Final image prompts:\n${pageTexts.join("\n\n")}`);
       }
     }
     return parts.join("\n\n---\n\n");
   }
 
-  function renderReasoningDrawer(drop) {
+  function renderReasoningDrawer(creation) {
     const drawer = el("div", "studio-drawer");
-    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+    const trace = creation.planningTrace && typeof creation.planningTrace === "object" ? creation.planningTrace : {};
 
-    if (drop.studioNote) {
-      const noteCallout = renderNoteCallout(drop.studioNote);
+    if (creation.studioNote) {
+      const noteCallout = renderNoteCallout(creation.studioNote);
       noteCallout.style.marginBottom = "10px";
       drawer.append(noteCallout);
     }
-    const structuredSources = extractStructuredSources(drop);
+    const structuredSources = extractStructuredSources(creation);
     if (structuredSources.length) {
-      const sparksRow = el("div", "studio-drop-meta");
+      const sparksRow = el("div", "studio-creation-meta");
       sparksRow.style.marginBottom = "10px";
       sparksRow.append(el("strong", null, "Sources:"));
       for (const s of structuredSources) {
@@ -1938,33 +1938,33 @@
       drawer.append(sparksRow);
     }
 
-    appendPromptTransformationSection(drawer, drop, {
-      id: `drop-${drop.id}-split`,
+    appendPromptTransformationSection(drawer, creation, {
+      id: `creation-${creation.id}-split`,
       openSet: state.openTraceIds,
     });
     if (trace.contextSummary && typeof trace.contextSummary === "object") {
-      appendContentsSection(drawer, drop, {
-        id: `drop-${drop.id}-context`,
+      appendContentsSection(drawer, creation, {
+        id: `creation-${creation.id}-context`,
         openSet: state.openTraceIds,
       });
     }
-    appendSynthesisSection(drawer, drop, {
-      id: `drop-${drop.id}-process`,
+    appendSynthesisSection(drawer, creation, {
+      id: `creation-${creation.id}-process`,
       openSet: state.openTraceIds,
       omitMetaFields: false,
       includeCopyChain: false,
     });
 
-    const promptText = drop.sourcePrompt || drop.pages?.[0]?.prompt || "";
-    const imageTools = (drop.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
-    const pagesCount = drop.pages?.length || 0;
+    const promptText = creation.sourcePrompt || creation.pages?.[0]?.prompt || "";
+    const imageTools = (creation.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
+    const pagesCount = creation.pages?.length || 0;
     const renderSec = buildAccordion(
-      drop.kind === "comic" ? `Final image prompts (${pagesCount} pages)` : "Final image prompt",
+      creation.kind === "comic" ? `Final image prompts (${pagesCount} pages)` : "Final image prompt",
       imageTools.join(", ") || "",
-      { id: `drop-${drop.id}-final-prompts`, openSet: state.openTraceIds }
+      { id: `creation-${creation.id}-final-prompts`, openSet: state.openTraceIds }
     );
     const renderJobs = Array.isArray(trace.renderJobs) ? trace.renderJobs : [];
-    if (drop.kind !== "comic" || pagesCount === 0) {
+    if (creation.kind !== "comic" || pagesCount === 0) {
       const failedModels = renderJobs.filter((j) => j && j.ok === false);
       if (failedModels.length) {
         const failList = el("ul", "studio-context-list");
@@ -1973,8 +1973,8 @@
         }
         renderSec.body.append(el("strong", null, "Partial generator errors"), failList);
       }
-      const mainTake = drop.pages?.find((t) => !isExplainerTake(t) && !isRegeneratedTake(t)) || drop.pages?.[0];
-      const explainerTake = drop.pages?.find(isExplainerTake) || null;
+      const mainTake = creation.pages?.find((t) => !isExplainerTake(t) && !isRegeneratedTake(t)) || creation.pages?.[0];
+      const explainerTake = creation.pages?.find(isExplainerTake) || null;
       if (mainTake?.prompt || promptText) {
         renderSec.body.append(el("pre", "studio-prompt-pre", mainTake?.prompt || promptText));
       }
@@ -1984,18 +1984,18 @@
         renderSec.body.append(el("pre", "studio-prompt-pre", explainerText));
       }
     } else {
-      drop.pages.forEach((p, idx) => {
+      creation.pages.forEach((p, idx) => {
         if (!p.prompt) return;
-        const jobId = drop.localJobIds?.[idx];
+        const jobId = creation.localJobIds?.[idx];
         const sizeLabel = p.width && p.height ? `${p.width}×${p.height}` : "";
         const badge = [formatGeneratorLabel(p.generator), sizeLabel].filter(Boolean).join(" · ");
         const pageSec = buildAccordion(
           `Page ${p.pageNum ?? idx + 1}${p.title ? ` · ${p.title}` : ""}`,
           badge,
-          { id: `drop-${drop.id}-prompt-p${p.pageNum ?? idx + 1}`, openSet: state.openTraceIds }
+          { id: `creation-${creation.id}-prompt-p${p.pageNum ?? idx + 1}`, openSet: state.openTraceIds }
         );
         if (jobId) {
-          const jMeta = el("div", "studio-drop-meta");
+          const jMeta = el("div", "studio-creation-meta");
           jMeta.append(el("span", "studio-pill", `job: ${jobId}`));
           pageSec.body.append(jMeta);
         }
@@ -2022,28 +2022,28 @@
       }
     };
     copyBtn.addEventListener("click", () => {
-      const full = (drop.kind === "comic" && drop.pages?.length)
-        ? drop.pages.map((p, i) => `Page ${i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt}`).join("\n\n")
-        : (drop.pages?.[0]?.prompt || promptText);
+      const full = (creation.kind === "comic" && creation.pages?.length)
+        ? creation.pages.map((p, i) => `Page ${i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt}`).join("\n\n")
+        : (creation.pages?.[0]?.prompt || promptText);
       doCopy(full, "Copied prompt");
     });
-    copyChainBtn.addEventListener("click", () => doCopy(formatFullChainText(drop), "Copied chain"));
+    copyChainBtn.addEventListener("click", () => doCopy(formatFullChainText(creation), "Copied chain"));
     const openLink = el("a", "studio-nav-link", "Open in composer");
-    openLink.href = `./?studioDrop=${encodeURIComponent(drop.id)}`;
+    openLink.href = `./?studioCreation=${encodeURIComponent(creation.id)}`;
     row.append(copyBtn, copyChainBtn, openLink, copyStatus);
     drawer.append(row);
     return drawer;
   }
 
-  async function setRating(drop, nextRating) {
+  async function setRating(creation, nextRating) {
     try {
-      const res = await apiPost(`api/admin/studio/drops/${encodeURIComponent(drop.id)}/rating`, { rating: nextRating });
+      const res = await apiPost(`api/admin/studio/creations/${encodeURIComponent(creation.id)}/rating`, { rating: nextRating });
       if (!res) return;
-      const wasLoved = drop.rating === "love";
+      const wasLoved = creation.rating === "love";
       const isLoved = res.rating === "love";
-      drop.rating = res.rating;
-      if (!drop.seenAtUtc) {
-        drop.seenAtUtc = new Date().toISOString();
+      creation.rating = res.rating;
+      if (!creation.seenAtUtc) {
+        creation.seenAtUtc = new Date().toISOString();
       }
       if (wasLoved !== isLoved) {
         state.lovedCount = Math.max(0, state.lovedCount + (isLoved ? 1 : -1));
@@ -2054,43 +2054,43 @@
         state.viewerNeedsFeedSync = true;
         studioViewer.refresh();
       } else {
-        renderDrops();
+        renderCreations();
       }
     } catch (err) {
       showError(err.message);
     }
   }
 
-  function renderDrops() {
+  function renderCreations() {
     const feed = $("studio-feed");
-    const list = state.drops || [];
+    const list = state.creations || [];
     if (list.length === 0) {
       const emptyMsg = state.filter === "unread"
-        ? "All caught up — no unread AI Art Studio drops right now. Check All, or send a new idea above."
+        ? "All caught up — no unread AI Art Studio images right now. Check All, or send a new idea above."
         : state.filter === "loved"
-          ? "No loved drops yet."
-          : "No AI Art Studio drops yet.";
+          ? "No loved image creations yet."
+          : "No AI Art Studio image creations yet.";
       feed.replaceChildren(el("div", "studio-empty", emptyMsg));
       return;
     }
-    feed.replaceChildren(...list.map(renderDropCard));
+    feed.replaceChildren(...list.map(renderCreationCard));
   }
 
-  async function loadDrops() {
+  async function loadCreations() {
     clearError();
     const refreshBtn = $("studio-refresh");
     refreshBtn.disabled = true;
     try {
-      const data = await apiGet(`api/admin/studio/drops?filter=${encodeURIComponent(state.filter)}&limit=30`);
+      const data = await apiGet(`api/admin/studio/creations?filter=${encodeURIComponent(state.filter)}&limit=30`);
       if (!data) return;
-      state.drops = data.drops || [];
+      state.creations = data.creations || [];
       state.ideas = data.ideas || [];
       state.unreadCount = data.unreadCount ?? 0;
       state.totalCount = data.totalCount ?? 0;
       state.lovedCount = data.lovedCount ?? 0;
       updateFilterLabels();
       renderIdeas();
-      renderDrops();
+      renderCreations();
     } catch (err) {
       showError(err.message);
     } finally {
@@ -2137,27 +2137,27 @@
       btn.addEventListener("click", () => {
         state.filter = btn.dataset.filter;
         updateFilterLabels();
-        loadDrops();
+        loadCreations();
       });
     }
-    $("studio-refresh").addEventListener("click", loadDrops);
-    $("studio-error-retry").addEventListener("click", loadDrops);
+    $("studio-refresh").addEventListener("click", loadCreations);
+    $("studio-error-retry").addEventListener("click", loadCreations);
     $("studio-idea-send").addEventListener("click", submitIdea);
     $("studio-ideas-toggle").addEventListener("click", () => {
       state.showAllIdeas = !state.showAllIdeas;
       renderIdeas();
     });
     loadStudioConfig().then(() => {
-      if (state.drops.length > 0) {
+      if (state.creations.length > 0) {
         if (studioViewer?.isOpen()) {
           state.viewerNeedsFeedSync = true;
           studioViewer.refresh();
         } else {
-          renderDrops();
+          renderCreations();
         }
       }
     });
-    loadDrops();
+    loadCreations();
   }
 
   init();

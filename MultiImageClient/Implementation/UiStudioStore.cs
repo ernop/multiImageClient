@@ -20,7 +20,7 @@ namespace MultiImageClient
         int? Height = null,
         string Generator = "");
 
-    public sealed record StudioDropUpsert(
+    public sealed record StudioCreationUpsert(
         string Id,
         string? CreatedAtUtc,
         string Title,
@@ -40,15 +40,15 @@ namespace MultiImageClient
         string Status = "published",
         string ErrorMessage = "");
 
-    public sealed record StudioDropReply(
+    public sealed record StudioCreationReply(
         long Id,
-        string DropId,
+        string CreationId,
         string CreatedAtUtc,
         string Body,
         string? ConsumedAtUtc,
-        string? ConsumedByDropId);
+        string? ConsumedByCreationId);
 
-    public sealed record StudioDrop(
+    public sealed record StudioCreation(
         string Id,
         string CreatedAtUtc,
         string Title,
@@ -67,7 +67,7 @@ namespace MultiImageClient
         string? SeenAtUtc,
         string Rating,
         string? RatingUpdatedAtUtc,
-        IReadOnlyList<StudioDropReply> Replies,
+        IReadOnlyList<StudioCreationReply> Replies,
         JsonElement? PlanningTrace = null,
         string Status = "published",
         string ErrorMessage = "");
@@ -78,21 +78,21 @@ namespace MultiImageClient
         string Body,
         string Status,
         string? ConsumedAtUtc,
-        string? ConsumedByDropId);
+        string? ConsumedByCreationId);
 
-    public sealed record StudioDropsPage(
-        IReadOnlyList<StudioDrop> Drops,
+    public sealed record StudioCreationsPage(
+        IReadOnlyList<StudioCreation> Creations,
         int UnreadCount,
         int TotalCount,
         int LovedCount);
 
     public sealed record StudioFeedbackPayload(
         IReadOnlyList<StudioIdea> Ideas,
-        IReadOnlyList<StudioDropReply> Replies,
-        IReadOnlyList<StudioDropRatingSummary> RecentRatings);
+        IReadOnlyList<StudioCreationReply> Replies,
+        IReadOnlyList<StudioCreationRatingSummary> RecentRatings);
 
-    public sealed record StudioDropRatingSummary(
-        string DropId,
+    public sealed record StudioCreationRatingSummary(
+        string CreationId,
         string Title,
         string Kind,
         string Mode,
@@ -100,18 +100,18 @@ namespace MultiImageClient
         string Rating,
         string? RatingUpdatedAtUtc);
 
-    /// Disk-backed SQLite store for the owner-only Overseer Creative Studio viewer and
-    /// two-way feedback inbox. Zero drop or idea lists are kept resident in memory.
+    /// Disk-backed SQLite store for the owner-only AI Art Studio viewer and
+    /// two-way feedback inbox. Zero creation or idea lists are kept resident in memory.
     public sealed class UiStudioStore
     {
         public const string FileName = "studio.sqlite3";
-        private const string SchemaVersion = "3";
+        private const string SchemaVersion = "4";
         private const int MaxPageSize = 50;
-        private const int MaxDropPages = 24;
+        private const int MaxCreationPages = 24;
         private const int MaxBodyChars = 4000;
         private const int MaxPlanningTraceChars = 512_000;
 
-        private static readonly Regex DropIdRegex = new(@"\A[A-Za-z0-9_-]{4,64}\z", RegexOptions.Compiled);
+        private static readonly Regex CreationIdRegex = new(@"\A[A-Za-z0-9_-]{4,64}\z", RegexOptions.Compiled);
         private static readonly HashSet<string> AllowedFilters = new(StringComparer.Ordinal) { "unread", "all", "loved" };
         private static readonly HashSet<string> AllowedKinds = new(StringComparer.Ordinal) { "single", "comic" };
         private static readonly HashSet<string> AllowedStatuses = new(StringComparer.Ordinal) { "published", "rejected", "failed" };
@@ -187,8 +187,7 @@ namespace MultiImageClient
                     var hasMeta = checkCmd.ExecuteScalar() as string != null;
                     if (hasMeta)
                     {
-                        MigrateV1ToV2IfNeeded(conn);
-                        MigrateV2ToV3IfNeeded(conn);
+                        MigrateV3ToV4IfNeeded(conn);
                         VerifySchemaVersion(conn);
                     }
                     else
@@ -208,9 +207,9 @@ namespace MultiImageClient
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL
                     );
-                    INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '3');
+                    INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '4');
 
-                    CREATE TABLE IF NOT EXISTS studio_drops (
+                    CREATE TABLE IF NOT EXISTS studio_creations (
                         id TEXT PRIMARY KEY,
                         created_at_utc TEXT NOT NULL,
                         title TEXT NOT NULL,
@@ -233,21 +232,21 @@ namespace MultiImageClient
                         rating TEXT NOT NULL DEFAULT '' CHECK(rating IN ('', 'love', 'meh')),
                         rating_updated_at_utc TEXT
                     );
-                    CREATE INDEX IF NOT EXISTS ix_studio_drops_created
-                        ON studio_drops(created_at_utc DESC, id DESC);
-                    CREATE INDEX IF NOT EXISTS ix_studio_drops_seen
-                        ON studio_drops(seen_at_utc, created_at_utc DESC);
+                    CREATE INDEX IF NOT EXISTS ix_studio_creations_created
+                        ON studio_creations(created_at_utc DESC, id DESC);
+                    CREATE INDEX IF NOT EXISTS ix_studio_creations_seen
+                        ON studio_creations(seen_at_utc, created_at_utc DESC);
 
-                    CREATE TABLE IF NOT EXISTS studio_drop_replies (
+                    CREATE TABLE IF NOT EXISTS studio_creation_replies (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        drop_id TEXT NOT NULL REFERENCES studio_drops(id) ON DELETE CASCADE,
+                        creation_id TEXT NOT NULL REFERENCES studio_creations(id) ON DELETE CASCADE,
                         created_at_utc TEXT NOT NULL,
                         body TEXT NOT NULL,
                         consumed_at_utc TEXT,
-                        consumed_by_drop_id TEXT
+                        consumed_by_creation_id TEXT
                     );
-                    CREATE INDEX IF NOT EXISTS ix_studio_replies_drop
-                        ON studio_drop_replies(drop_id, id);
+                    CREATE INDEX IF NOT EXISTS ix_studio_replies_creation
+                        ON studio_creation_replies(creation_id, id);
 
                     CREATE TABLE IF NOT EXISTS studio_ideas (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -255,7 +254,7 @@ namespace MultiImageClient
                         body TEXT NOT NULL,
                         status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'consumed')),
                         consumed_at_utc TEXT,
-                        consumed_by_drop_id TEXT
+                        consumed_by_creation_id TEXT
                     );
                     CREATE INDEX IF NOT EXISTS ix_studio_ideas_status
                         ON studio_ideas(status, id DESC);
@@ -277,80 +276,45 @@ namespace MultiImageClient
             File.SetUnixFileMode(filePath, mode);
         }
 
-        private static void MigrateV1ToV2IfNeeded(SqliteConnection conn)
+        private static void MigrateV3ToV4IfNeeded(SqliteConnection conn)
         {
-            using var verCmd = conn.CreateCommand();
-            verCmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
-            var ver = verCmd.ExecuteScalar() as string;
-            if (!string.Equals(ver, "1", StringComparison.Ordinal))
-                return;
-
-            using var tx = conn.BeginTransaction();
-            var hasTraceCol = false;
-            using (var colCmd = conn.CreateCommand())
+            using (var peekCmd = conn.CreateCommand())
             {
-                colCmd.Transaction = tx;
-                colCmd.CommandText = "PRAGMA table_info(studio_drops);";
-                using var reader = colCmd.ExecuteReader();
-                while (reader.Read())
+                peekCmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
+                if (!string.Equals(peekCmd.ExecuteScalar() as string, "3", StringComparison.Ordinal))
+                    return;
+            }
+
+            using var tx = conn.BeginTransaction(deferred: false);
+            using (var verCmd = conn.CreateCommand())
+            {
+                verCmd.Transaction = tx;
+                verCmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
+                if (!string.Equals(verCmd.ExecuteScalar() as string, "3", StringComparison.Ordinal))
                 {
-                    if (string.Equals(reader.GetString(1), "planning_trace_json", StringComparison.Ordinal))
-                    {
-                        hasTraceCol = true;
-                        break;
-                    }
+                    tx.Rollback();
+                    return;
                 }
             }
-            if (!hasTraceCol)
-            {
-                using var alterCmd = conn.CreateCommand();
-                alterCmd.Transaction = tx;
-                alterCmd.CommandText = "ALTER TABLE studio_drops ADD COLUMN planning_trace_json TEXT NOT NULL DEFAULT '';";
-                alterCmd.ExecuteNonQuery();
-            }
-            using var upCmd = conn.CreateCommand();
-            upCmd.Transaction = tx;
-            upCmd.CommandText = "UPDATE meta SET value = '2' WHERE key = 'schema_version';";
-            upCmd.ExecuteNonQuery();
-            tx.Commit();
-        }
 
-        private static void MigrateV2ToV3IfNeeded(SqliteConnection conn)
-        {
-            using var verCmd = conn.CreateCommand();
-            verCmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
-            var ver = verCmd.ExecuteScalar() as string;
-            if (!string.Equals(ver, "2", StringComparison.Ordinal))
-                return;
-
-            using var tx = conn.BeginTransaction();
-            var existingCols = new HashSet<string>(StringComparer.Ordinal);
-            using (var colCmd = conn.CreateCommand())
-            {
-                colCmd.Transaction = tx;
-                colCmd.CommandText = "PRAGMA table_info(studio_drops);";
-                using var reader = colCmd.ExecuteReader();
-                while (reader.Read())
-                    existingCols.Add(reader.GetString(1));
-            }
-            if (!existingCols.Contains("status"))
-            {
-                using var alterCmd = conn.CreateCommand();
-                alterCmd.Transaction = tx;
-                alterCmd.CommandText = "ALTER TABLE studio_drops ADD COLUMN status TEXT NOT NULL DEFAULT 'published' CHECK(status IN ('published', 'rejected', 'failed'));";
-                alterCmd.ExecuteNonQuery();
-            }
-            if (!existingCols.Contains("error_message"))
-            {
-                using var alterCmd = conn.CreateCommand();
-                alterCmd.Transaction = tx;
-                alterCmd.CommandText = "ALTER TABLE studio_drops ADD COLUMN error_message TEXT NOT NULL DEFAULT '';";
-                alterCmd.ExecuteNonQuery();
-            }
-            using var upCmd = conn.CreateCommand();
-            upCmd.Transaction = tx;
-            upCmd.CommandText = "UPDATE meta SET value = '3' WHERE key = 'schema_version';";
-            upCmd.ExecuteNonQuery();
+            using var migCmd = conn.CreateCommand();
+            migCmd.Transaction = tx;
+            migCmd.CommandText =
+                """
+                DROP INDEX IF EXISTS ix_studio_drops_created;
+                DROP INDEX IF EXISTS ix_studio_drops_seen;
+                DROP INDEX IF EXISTS ix_studio_replies_drop;
+                ALTER TABLE studio_drops RENAME TO studio_creations;
+                ALTER TABLE studio_drop_replies RENAME TO studio_creation_replies;
+                ALTER TABLE studio_creation_replies RENAME COLUMN drop_id TO creation_id;
+                ALTER TABLE studio_creation_replies RENAME COLUMN consumed_by_drop_id TO consumed_by_creation_id;
+                ALTER TABLE studio_ideas RENAME COLUMN consumed_by_drop_id TO consumed_by_creation_id;
+                UPDATE studio_creations
+                SET planning_trace_json = REPLACE(planning_trace_json, '"dropReplies":', '"creationReplies":')
+                WHERE instr(planning_trace_json, '"dropReplies":') > 0;
+                UPDATE meta SET value = '4' WHERE key = 'schema_version';
+                """;
+            migCmd.ExecuteNonQuery();
             tx.Commit();
         }
 
@@ -382,11 +346,11 @@ namespace MultiImageClient
             return parsed.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
         }
 
-        private static string ValidateDropId(string? id)
+        private static string ValidateCreationId(string? id)
         {
             var trimmed = (id ?? "").Trim();
-            if (!DropIdRegex.IsMatch(trimmed))
-                throw new InvalidDataException("Drop id must be 4 to 64 characters matching [A-Za-z0-9_-].");
+            if (!CreationIdRegex.IsMatch(trimmed))
+                throw new InvalidDataException("Creation id must be 4 to 64 characters matching [A-Za-z0-9_-].");
             return trimmed;
         }
 
@@ -434,8 +398,8 @@ namespace MultiImageClient
                 if (allowEmpty) return new List<StudioPageInput>();
                 throw new InvalidDataException("pages must contain at least one page.");
             }
-            if (pages.Count > MaxDropPages)
-                throw new InvalidDataException($"pages supports at most {MaxDropPages} pages.");
+            if (pages.Count > MaxCreationPages)
+                throw new InvalidDataException($"pages supports at most {MaxCreationPages} pages.");
             var clean = new List<StudioPageInput>(pages.Count);
             foreach (var page in pages)
             {
@@ -483,10 +447,10 @@ namespace MultiImageClient
             return doc.RootElement.Clone();
         }
 
-        public int UpsertDrop(StudioDropUpsert input)
+        public int UpsertCreation(StudioCreationUpsert input)
         {
             if (input == null) throw new InvalidDataException("Request body is required.");
-            var id = ValidateDropId(input.Id);
+            var id = ValidateCreationId(input.Id);
             var createdAt = NormalizeUtc(input.CreatedAtUtc, "createdAtUtc");
             var title = ValidateRequiredText(input.Title, "title", 160);
             var kind = (input.Kind ?? "").Trim().ToLowerInvariant();
@@ -519,7 +483,7 @@ namespace MultiImageClient
                 cmd.Transaction = tx;
                 cmd.CommandText =
                     """
-                    INSERT INTO studio_drops (
+                    INSERT INTO studio_creations (
                         id, created_at_utc, title, kind, mode, style_label,
                         author_model, image_models_json, split_writer_model, studio_note,
                         sparks_json, source_prompt, pages_json, estimated_cost_usd,
@@ -583,11 +547,11 @@ namespace MultiImageClient
         private static int CountUnread(SqliteConnection conn)
         {
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT COUNT(*) FROM studio_drops WHERE seen_at_utc IS NULL;";
+            cmd.CommandText = "SELECT COUNT(*) FROM studio_creations WHERE seen_at_utc IS NULL;";
             return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
         }
 
-        public StudioDropsPage ListDrops(string filter = "all", int limit = 25, string? beforeCreatedUtc = null)
+        public StudioCreationsPage ListCreations(string filter = "all", int limit = 25, string? beforeCreatedUtc = null)
         {
             var cleanFilter = (filter ?? "all").Trim().ToLowerInvariant();
             if (!AllowedFilters.Contains(cleanFilter))
@@ -613,7 +577,7 @@ namespace MultiImageClient
                         COUNT(*),
                         COALESCE(SUM(CASE WHEN seen_at_utc IS NULL THEN 1 ELSE 0 END), 0),
                         COALESCE(SUM(CASE WHEN rating = 'love' THEN 1 ELSE 0 END), 0)
-                    FROM studio_drops;
+                    FROM studio_creations;
                     """;
                 using var r = countsCmd.ExecuteReader();
                 r.Read();
@@ -640,7 +604,7 @@ namespace MultiImageClient
                     sparks_json, source_prompt, pages_json, estimated_cost_usd,
                     local_job_ids_json, seen_at_utc, rating, rating_updated_at_utc,
                     planning_trace_json, status, error_message
-                FROM studio_drops
+                FROM studio_creations
                 {whereSql}
                 ORDER BY created_at_utc DESC, id DESC
                 LIMIT @limit;
@@ -677,8 +641,8 @@ namespace MultiImageClient
                 }
             }
 
-            var repliesByDrop = FetchRepliesByDrop(conn, rawRows.Select(r => r.Id).ToList());
-            var drops = rawRows.Select(r => new StudioDrop(
+            var repliesByCreation = FetchRepliesByCreation(conn, rawRows.Select(r => r.Id).ToList());
+            var creations = rawRows.Select(r => new StudioCreation(
                 Id: r.Id,
                 CreatedAtUtc: r.CreatedAt,
                 Title: r.Title,
@@ -697,17 +661,17 @@ namespace MultiImageClient
                 SeenAtUtc: r.SeenAt,
                 Rating: r.Rating,
                 RatingUpdatedAtUtc: r.RatingAt,
-                Replies: repliesByDrop.TryGetValue(r.Id, out var list) ? list : Array.Empty<StudioDropReply>(),
+                Replies: repliesByCreation.TryGetValue(r.Id, out var list) ? list : Array.Empty<StudioCreationReply>(),
                 PlanningTrace: ParsePlanningTrace(r.PlanningTraceJson),
                 Status: r.Status,
                 ErrorMessage: r.ErrorMessage)).ToList();
 
-            return new StudioDropsPage(drops, unreadCount, totalCount, lovedCount);
+            return new StudioCreationsPage(creations, unreadCount, totalCount, lovedCount);
         }
 
-        public StudioDrop? GetDrop(string id)
+        public StudioCreation? GetCreation(string id)
         {
-            var cleanId = ValidateDropId(id);
+            var cleanId = ValidateCreationId(id);
             using var conn = OpenConnection();
             VerifySchemaVersion(conn);
             using var cmd = conn.CreateCommand();
@@ -719,7 +683,7 @@ namespace MultiImageClient
                     sparks_json, source_prompt, pages_json, estimated_cost_usd,
                     local_job_ids_json, seen_at_utc, rating, rating_updated_at_utc,
                     planning_trace_json, status, error_message
-                FROM studio_drops
+                FROM studio_creations
                 WHERE id = @id
                 LIMIT 1;
                 """;
@@ -750,8 +714,8 @@ namespace MultiImageClient
             var errorMessage = reader.GetString(20);
             reader.Close();
 
-            var repliesByDrop = FetchRepliesByDrop(conn, new[] { rowId });
-            return new StudioDrop(
+            var repliesByCreation = FetchRepliesByCreation(conn, new[] { rowId });
+            return new StudioCreation(
                 Id: rowId,
                 CreatedAtUtc: createdAt,
                 Title: title,
@@ -770,45 +734,45 @@ namespace MultiImageClient
                 SeenAtUtc: seenAt,
                 Rating: rating,
                 RatingUpdatedAtUtc: ratingAt,
-                Replies: repliesByDrop.TryGetValue(rowId, out var list) ? list : Array.Empty<StudioDropReply>(),
+                Replies: repliesByCreation.TryGetValue(rowId, out var list) ? list : Array.Empty<StudioCreationReply>(),
                 PlanningTrace: ParsePlanningTrace(planningTraceJson),
                 Status: status,
                 ErrorMessage: errorMessage);
         }
 
-        private static Dictionary<string, List<StudioDropReply>> FetchRepliesByDrop(SqliteConnection conn, IReadOnlyList<string> dropIds)
+        private static Dictionary<string, List<StudioCreationReply>> FetchRepliesByCreation(SqliteConnection conn, IReadOnlyList<string> creationIds)
         {
-            var result = new Dictionary<string, List<StudioDropReply>>(StringComparer.Ordinal);
-            if (dropIds.Count == 0) return result;
+            var result = new Dictionary<string, List<StudioCreationReply>>(StringComparer.Ordinal);
+            if (creationIds.Count == 0) return result;
             using var cmd = conn.CreateCommand();
-            var paramNames = new List<string>(dropIds.Count);
-            for (var i = 0; i < dropIds.Count; i++)
+            var paramNames = new List<string>(creationIds.Count);
+            for (var i = 0; i < creationIds.Count; i++)
             {
-                var p = $"@d{i}";
+                var p = $"@c{i}";
                 paramNames.Add(p);
-                cmd.Parameters.AddWithValue(p, dropIds[i]);
+                cmd.Parameters.AddWithValue(p, creationIds[i]);
             }
             cmd.CommandText =
                 $"""
-                SELECT id, drop_id, created_at_utc, body, consumed_at_utc, consumed_by_drop_id
-                FROM studio_drop_replies
-                WHERE drop_id IN ({string.Join(", ", paramNames)})
+                SELECT id, creation_id, created_at_utc, body, consumed_at_utc, consumed_by_creation_id
+                FROM studio_creation_replies
+                WHERE creation_id IN ({string.Join(", ", paramNames)})
                 ORDER BY id ASC;
                 """;
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
-                var reply = new StudioDropReply(
+                var reply = new StudioCreationReply(
                     Id: reader.GetInt64(0),
-                    DropId: reader.GetString(1),
+                    CreationId: reader.GetString(1),
                     CreatedAtUtc: reader.GetString(2),
                     Body: reader.GetString(3),
                     ConsumedAtUtc: reader.IsDBNull(4) ? null : reader.GetString(4),
-                    ConsumedByDropId: reader.IsDBNull(5) ? null : reader.GetString(5));
-                if (!result.TryGetValue(reply.DropId, out var list))
+                    ConsumedByCreationId: reader.IsDBNull(5) ? null : reader.GetString(5));
+                if (!result.TryGetValue(reply.CreationId, out var list))
                 {
-                    list = new List<StudioDropReply>();
-                    result[reply.DropId] = list;
+                    list = new List<StudioCreationReply>();
+                    result[reply.CreationId] = list;
                 }
                 list.Add(reply);
             }
@@ -817,7 +781,7 @@ namespace MultiImageClient
 
         public (bool Found, string? SeenAtUtc, int UnreadCount) MarkSeen(string id)
         {
-            var cleanId = ValidateDropId(id);
+            var cleanId = ValidateCreationId(id);
             lock (_writeGate)
             {
                 using var conn = OpenConnection();
@@ -826,14 +790,14 @@ namespace MultiImageClient
                 using var tx = conn.BeginTransaction();
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
-                cmd.CommandText = "UPDATE studio_drops SET seen_at_utc = COALESCE(seen_at_utc, @now) WHERE id = @id;";
+                cmd.CommandText = "UPDATE studio_creations SET seen_at_utc = COALESCE(seen_at_utc, @now) WHERE id = @id;";
                 cmd.Parameters.AddWithValue("@now", now);
                 cmd.Parameters.AddWithValue("@id", cleanId);
                 var updated = cmd.ExecuteNonQuery();
                 if (updated == 0)
                     return (false, null, CountUnread(conn));
 
-                cmd.CommandText = "SELECT seen_at_utc FROM studio_drops WHERE id = @id;";
+                cmd.CommandText = "SELECT seen_at_utc FROM studio_creations WHERE id = @id;";
                 var seenAt = cmd.ExecuteScalar() as string;
                 tx.Commit();
                 return (true, seenAt, CountUnread(conn));
@@ -842,7 +806,7 @@ namespace MultiImageClient
 
         public (bool Found, string Rating, string? RatingUpdatedAtUtc) SetRating(string id, string? rating)
         {
-            var cleanId = ValidateDropId(id);
+            var cleanId = ValidateCreationId(id);
             var cleanRating = (rating ?? "").Trim().ToLowerInvariant();
             if (!AllowedRatings.Contains(cleanRating))
                 throw new InvalidDataException("rating must be '', 'love', or 'meh'.");
@@ -857,7 +821,7 @@ namespace MultiImageClient
                 cmd.Transaction = tx;
                 cmd.CommandText =
                     """
-                    UPDATE studio_drops
+                    UPDATE studio_creations
                     SET rating = @rating,
                         rating_updated_at_utc = @at,
                         seen_at_utc = COALESCE(seen_at_utc, @seenNow)
@@ -875,9 +839,9 @@ namespace MultiImageClient
             }
         }
 
-        public StudioDropReply? AddReply(string dropId, string? body)
+        public StudioCreationReply? AddReply(string creationId, string? body)
         {
-            var cleanId = ValidateDropId(dropId);
+            var cleanId = ValidateCreationId(creationId);
             var cleanBody = ValidateRequiredText(body, "body", MaxBodyChars);
             lock (_writeGate)
             {
@@ -886,7 +850,7 @@ namespace MultiImageClient
                 using var tx = conn.BeginTransaction();
                 using var checkCmd = conn.CreateCommand();
                 checkCmd.Transaction = tx;
-                checkCmd.CommandText = "SELECT 1 FROM studio_drops WHERE id = @id;";
+                checkCmd.CommandText = "SELECT 1 FROM studio_creations WHERE id = @id;";
                 checkCmd.Parameters.AddWithValue("@id", cleanId);
                 if (checkCmd.ExecuteScalar() == null)
                     return null;
@@ -896,24 +860,24 @@ namespace MultiImageClient
                 cmd.Transaction = tx;
                 cmd.CommandText =
                     """
-                    INSERT INTO studio_drop_replies (drop_id, created_at_utc, body)
-                    VALUES (@dropId, @now, @body);
+                    INSERT INTO studio_creation_replies (creation_id, created_at_utc, body)
+                    VALUES (@creationId, @now, @body);
                     SELECT last_insert_rowid();
                     """;
-                cmd.Parameters.AddWithValue("@dropId", cleanId);
+                cmd.Parameters.AddWithValue("@creationId", cleanId);
                 cmd.Parameters.AddWithValue("@now", now);
                 cmd.Parameters.AddWithValue("@body", cleanBody);
                 var newId = Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
 
                 using var markSeen = conn.CreateCommand();
                 markSeen.Transaction = tx;
-                markSeen.CommandText = "UPDATE studio_drops SET seen_at_utc = COALESCE(seen_at_utc, @now) WHERE id = @id;";
+                markSeen.CommandText = "UPDATE studio_creations SET seen_at_utc = COALESCE(seen_at_utc, @now) WHERE id = @id;";
                 markSeen.Parameters.AddWithValue("@now", now);
                 markSeen.Parameters.AddWithValue("@id", cleanId);
                 markSeen.ExecuteNonQuery();
 
                 tx.Commit();
-                return new StudioDropReply(newId, cleanId, now, cleanBody, null, null);
+                return new StudioCreationReply(newId, cleanId, now, cleanBody, null, null);
             }
         }
 
@@ -951,7 +915,7 @@ namespace MultiImageClient
             using var cmd = conn.CreateCommand();
             cmd.CommandText =
                 """
-                SELECT id, created_at_utc, body, status, consumed_at_utc, consumed_by_drop_id
+                SELECT id, created_at_utc, body, status, consumed_at_utc, consumed_by_creation_id
                 FROM studio_ideas
                 ORDER BY CASE WHEN status = 'queued' THEN 0 ELSE 1 END, id DESC
                 LIMIT @limit;
@@ -967,7 +931,7 @@ namespace MultiImageClient
                     Body: reader.GetString(2),
                     Status: reader.GetString(3),
                     ConsumedAtUtc: reader.IsDBNull(4) ? null : reader.GetString(4),
-                    ConsumedByDropId: reader.IsDBNull(5) ? null : reader.GetString(5)));
+                    ConsumedByCreationId: reader.IsDBNull(5) ? null : reader.GetString(5)));
             }
             return list;
         }
@@ -985,7 +949,7 @@ namespace MultiImageClient
                 var where = unconsumedOnly ? "WHERE status = 'queued'" : "";
                 cmd.CommandText =
                     $"""
-                    SELECT id, created_at_utc, body, status, consumed_at_utc, consumed_by_drop_id
+                    SELECT id, created_at_utc, body, status, consumed_at_utc, consumed_by_creation_id
                     FROM studio_ideas
                     {where}
                     ORDER BY id ASC
@@ -1005,14 +969,14 @@ namespace MultiImageClient
                 }
             }
 
-            var replies = new List<StudioDropReply>();
+            var replies = new List<StudioCreationReply>();
             using (var cmd = conn.CreateCommand())
             {
                 var where = unconsumedOnly ? "WHERE consumed_at_utc IS NULL" : "";
                 cmd.CommandText =
                     $"""
-                    SELECT id, drop_id, created_at_utc, body, consumed_at_utc, consumed_by_drop_id
-                    FROM studio_drop_replies
+                    SELECT id, creation_id, created_at_utc, body, consumed_at_utc, consumed_by_creation_id
+                    FROM studio_creation_replies
                     {where}
                     ORDER BY id ASC
                     LIMIT @limit;
@@ -1021,7 +985,7 @@ namespace MultiImageClient
                 using var reader = cmd.ExecuteReader();
                 while (reader.Read())
                 {
-                    replies.Add(new StudioDropReply(
+                    replies.Add(new StudioCreationReply(
                         reader.GetInt64(0),
                         reader.GetString(1),
                         reader.GetString(2),
@@ -1031,13 +995,13 @@ namespace MultiImageClient
                 }
             }
 
-            var ratings = new List<StudioDropRatingSummary>();
+            var ratings = new List<StudioCreationRatingSummary>();
             using (var cmd = conn.CreateCommand())
             {
                 cmd.CommandText =
                     """
                     SELECT id, title, kind, mode, style_label, rating, rating_updated_at_utc
-                    FROM studio_drops
+                    FROM studio_creations
                     WHERE rating != ''
                     ORDER BY rating_updated_at_utc DESC, created_at_utc DESC
                     LIMIT @limit;
@@ -1046,7 +1010,7 @@ namespace MultiImageClient
                 using var reader = cmd.ExecuteReader();
                 while (reader.Read())
                 {
-                    ratings.Add(new StudioDropRatingSummary(
+                    ratings.Add(new StudioCreationRatingSummary(
                         reader.GetString(0),
                         reader.GetString(1),
                         reader.GetString(2),
@@ -1063,11 +1027,11 @@ namespace MultiImageClient
         public (int AckedIdeas, int AckedReplies) AckFeedback(
             IReadOnlyList<long>? ideaIds,
             IReadOnlyList<long>? replyIds,
-            string? dropId)
+            string? creationId)
         {
-            string? cleanDropId = null;
-            if (!string.IsNullOrWhiteSpace(dropId))
-                cleanDropId = ValidateDropId(dropId);
+            string? cleanCreationId = null;
+            if (!string.IsNullOrWhiteSpace(creationId))
+                cleanCreationId = ValidateCreationId(creationId);
 
             var cleanIdeaIds = (ideaIds ?? Array.Empty<long>()).Where(id => id > 0).Distinct().Take(100).ToList();
             var cleanReplyIds = (replyIds ?? Array.Empty<long>()).Where(id => id > 0).Distinct().Take(100).ToList();
@@ -1090,11 +1054,11 @@ namespace MultiImageClient
                         UPDATE studio_ideas
                         SET status = 'consumed',
                             consumed_at_utc = @now,
-                            consumed_by_drop_id = @dropId
+                            consumed_by_creation_id = @creationId
                         WHERE id = @id AND status = 'queued';
                         """;
                     cmd.Parameters.AddWithValue("@now", now);
-                    cmd.Parameters.AddWithValue("@dropId", (object?)cleanDropId ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@creationId", (object?)cleanCreationId ?? DBNull.Value);
                     cmd.Parameters.AddWithValue("@id", ideaId);
                     ackedIdeas += cmd.ExecuteNonQuery();
                 }
@@ -1105,13 +1069,13 @@ namespace MultiImageClient
                     cmd.Transaction = tx;
                     cmd.CommandText =
                         """
-                        UPDATE studio_drop_replies
+                        UPDATE studio_creation_replies
                         SET consumed_at_utc = @now,
-                            consumed_by_drop_id = @dropId
+                            consumed_by_creation_id = @creationId
                         WHERE id = @id AND consumed_at_utc IS NULL;
                         """;
                     cmd.Parameters.AddWithValue("@now", now);
-                    cmd.Parameters.AddWithValue("@dropId", (object?)cleanDropId ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@creationId", (object?)cleanCreationId ?? DBNull.Value);
                     cmd.Parameters.AddWithValue("@id", replyId);
                     ackedReplies += cmd.ExecuteNonQuery();
                 }
@@ -1121,14 +1085,14 @@ namespace MultiImageClient
             }
         }
 
-        public StudioDrop? AppendRegeneratedPage(
-            string dropId,
+        public StudioCreation? AppendRegeneratedPage(
+            string creationId,
             StudioPageInput page,
             string jobId,
             double addedCostUsd,
             object? renderJobMeta = null)
         {
-            var cleanId = ValidateDropId(dropId);
+            var cleanId = ValidateCreationId(creationId);
             var cleanJobId = ValidateRequiredText(jobId, "jobId", 64);
             if (!double.IsFinite(addedCostUsd) || addedCostUsd < 0 || addedCostUsd > 500)
                 throw new InvalidDataException("addedCostUsd must be between 0 and 500.");
@@ -1151,7 +1115,7 @@ namespace MultiImageClient
                         """
                         SELECT image_models_json, pages_json, local_job_ids_json,
                                estimated_cost_usd, planning_trace_json
-                        FROM studio_drops
+                        FROM studio_creations
                         WHERE id = @id
                         LIMIT 1;
                         """;
@@ -1168,8 +1132,8 @@ namespace MultiImageClient
 
                 var pages = JsonSerializer.Deserialize<List<StudioPageInput>>(pagesJson, ReadJsonOptions) ?? new List<StudioPageInput>();
                 var nextPageNum = pages.Count + 1;
-                if (nextPageNum > MaxDropPages)
-                    throw new InvalidDataException($"Drop already has the maximum of {MaxDropPages} pages/takes.");
+                if (nextPageNum > MaxCreationPages)
+                    throw new InvalidDataException($"Image creation already has the maximum of {MaxCreationPages} pages/takes.");
 
                 var validatedList = ValidatePages(new[] { page with { PageNum = nextPageNum } }, allowEmpty: false);
                 var validatedPage = validatedList[0];
@@ -1196,7 +1160,7 @@ namespace MultiImageClient
                     upd.Transaction = tx;
                     upd.CommandText =
                         """
-                        UPDATE studio_drops
+                        UPDATE studio_creations
                         SET pages_json = @pages,
                             image_models_json = @imageModels,
                             local_job_ids_json = @localJobs,
@@ -1218,7 +1182,7 @@ namespace MultiImageClient
                 tx.Commit();
             }
 
-            return GetDrop(cleanId);
+            return GetCreation(cleanId);
         }
 
         private static string AppendRenderJobToPlanningTrace(string existingJson, object? renderJobMeta)

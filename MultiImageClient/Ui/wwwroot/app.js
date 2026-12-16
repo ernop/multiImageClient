@@ -9333,21 +9333,21 @@ async function openSharedJobFromUrl() {
     promptBox.focus();
     return;
   }
-  const studioDropRaw = params.get("studioDrop");
-  if (studioDropRaw !== null) {
-    const cleanId = studioDropRaw.trim();
+  const studioCreationRaw = params.get("studioCreation");
+  if (studioCreationRaw !== null) {
+    const cleanId = studioCreationRaw.trim();
     if (!/^[A-Za-z0-9_-]{4,64}$/.test(cleanId)) {
-      throw new Error("Invalid studio drop ID.");
+      throw new Error("Invalid studio creation ID.");
     }
     const ctxGroup = params.get("ctxGroup");
     const ctxIndexRaw = params.get("ctxIndex");
-    const response = await fetch(apiUrl(`api/admin/studio/drops/${encodeURIComponent(cleanId)}`), { cache: "no-store" });
+    const response = await fetch(apiUrl(`api/admin/studio/creations/${encodeURIComponent(cleanId)}`), { cache: "no-store" });
     if (response.status === 401) { location.reload(); return; }
     const parsed = await readApiResponse(response);
     if (!parsed.ok) {
-      throw new Error(parsed.error || `Studio drop could not load (${parsed.status}).`);
+      throw new Error(parsed.error || `Studio image creation could not load (${parsed.status}).`);
     }
-    const drop = parsed.data?.drop;
+    const creation = parsed.data?.creation;
     let promptText = "";
     if (ctxGroup !== null || ctxIndexRaw !== null) {
       const allowedGroups = new Set([
@@ -9362,7 +9362,7 @@ async function openSharedJobFromUrl() {
       if (!allowedGroups.has(cleanGroup) || !Number.isInteger(idx) || idx < 0) {
         throw new Error("Invalid studio context prompt reference.");
       }
-      const list = drop?.planningTrace?.contextSummary?.[cleanGroup];
+      const list = creation?.planningTrace?.contextSummary?.[cleanGroup];
       if (!Array.isArray(list) || idx >= list.length) {
         throw new Error("Referenced studio context prompt was not found.");
       }
@@ -9378,10 +9378,10 @@ async function openSharedJobFromUrl() {
         promptText = stripped;
       }
     } else {
-      promptText = drop?.sourcePrompt || drop?.pages?.[0]?.prompt || "";
+      promptText = creation?.sourcePrompt || creation?.pages?.[0]?.prompt || "";
     }
     if (typeof promptText !== "string" || !promptText.trim()) {
-      throw new Error("Studio drop had no source prompt.");
+      throw new Error("Studio image creation had no source prompt.");
     }
     applyViewedPromptToComposer(promptText);
     history.replaceState(null, "", location.pathname);
