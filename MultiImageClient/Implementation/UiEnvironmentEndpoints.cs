@@ -53,10 +53,30 @@ namespace MultiImageClient
             app.MapPost("/api/auth/link", async (HttpContext ctx) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
-                if (ctx.Request.ContentLength > 256) return Results.BadRequest(new { error = "Invalid login link." });
+                if (ctx.Request.ContentLength > 256)
+                {
+                    Logger.Log($"UI auth: rejected oversized POST /api/auth/link from {ClientIp(ctx)} (code=link_too_large).");
+                    return Results.BadRequest(new { error = "Invalid login link.", code = "link_too_large" });
+                }
                 var form = await ctx.Request.ReadFormAsync();
-                if (!auth.TryLoginLink(form["token"].ToString(), ClientIp(ctx), out var cookie, out var account, out var error))
-                    return Results.Json(new { error }, statusCode: 401);
+                var token = form["token"].ToString().Trim();
+                if (token.StartsWith(UiAuth.OwnerDeviceTokenPrefix, StringComparison.Ordinal))
+                {
+                    if (!auth.TryRedeemOwnerDeviceToken(token, ClientIp(ctx), out var ownerCookie, out var ownerError))
+                    {
+                        Logger.Log($"UI auth: rejected owner device sign-in link from {ClientIp(ctx)} (code=invalid_owner_device_token).");
+                        return Results.Json(new { error = ownerError, code = "invalid_owner_device_token" }, statusCode: 401);
+                    }
+                    activity?.Record(UiLoginLinks.OwnerLogin, true);
+                    ctx.Response.Cookies.Append(auth.SessionCookieName, ownerCookie, CookieOptions(auth));
+                    Logger.Log($"UI auth: redeemed one-time owner device sign-in link for '{UiLoginLinks.OwnerLogin}' from {ClientIp(ctx)}.");
+                    return Results.Json(new { ok = true });
+                }
+                if (!auth.TryLoginLink(token, ClientIp(ctx), out var cookie, out var account, out var error))
+                {
+                    Logger.Log($"UI auth: rejected login link from {ClientIp(ctx)} (code=invalid_login_link).");
+                    return Results.Json(new { error, code = "invalid_login_link" }, statusCode: 401);
+                }
                 if (environments != null && !environments.CanEnter(settings.UiEnvironmentId, account!.Login))
                     return Results.Json(new { error = "This account does not belong to this environment." }, statusCode: 403);
                 // Preserve later profile renames. First entry initializes the bootstrap owner's display name.
@@ -161,11 +181,13 @@ namespace MultiImageClient
  const token = location.hash.slice(1);
  history.replaceState(null, "", location.pathname);
  const status = document.getElementById("status");
- if (!/^[a-f0-9]{32}\.[A-Za-z0-9_-]{43}$/.test(token)) { status.textContent = "This login link is incomplete."; return; }
+ if (!/^(?:[a-f0-9]{32}|owner)\.[A-Za-z0-9_-]{43}$/.test(token)) { status.textContent = "This login link is incomplete."; return; }
  try {
   const response = await fetch("api/auth/link", {method:"POST",body:new URLSearchParams({token}),cache:"no-store"});
-  const data = await response.json();
-  if (!response.ok) { status.textContent = data.error || "This login link did not work."; return; }
+  const raw = await response.text();
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch {}
+  if (!response.ok) { status.textContent = (data && data.error) || ("This login link did not work (HTTP " + response.status + ")."); return; }
   location.replace("./");
  } catch { status.textContent = "Could not reach the site. Open your original login link to try again."; }
 })();

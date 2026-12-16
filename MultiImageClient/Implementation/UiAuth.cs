@@ -41,11 +41,17 @@ namespace MultiImageClient
         public const int Pbkdf2SaltBytes = 16;
         public const int Pbkdf2HashBytes = 32;
         public const string PasswordHashPrefix = "pbkdf2-sha256";
+        public const string OwnerDeviceTokenPrefix = "owner.";
+        public static readonly TimeSpan OwnerDeviceTokenTtl = TimeSpan.FromMinutes(5);
+        private const int OwnerDeviceTokenBytes = 32;
+        private const int OwnerDeviceTokenBodyLength = 43;
 
         private static readonly string DummyPasswordHash = BuildDummyPasswordHash();
 
         private readonly string _filePath;
         private readonly object _reloadLock = new();
+        private readonly object _ownerDeviceLock = new();
+        private (byte[] TokenHash, DateTime ExpiresAtUtc)? _pendingOwnerDeviceToken;
         private DateTime _loadedWriteTimeUtc = DateTime.MinValue;
         private DateTime _lastStatUtc = DateTime.MinValue;
         private AuthFile _current;
@@ -362,6 +368,126 @@ namespace MultiImageClient
             }
             _failures.TryRemove(clientIp, out _);
             error = "";
+            return true;
+        }
+
+        /// Mints a 256-bit, single-use, 5-minute sign-in token for the owner
+        /// account. Only its SHA-256 hash lives in process memory; minting a
+        /// new token replaces any previous pending token.
+        public (string Token, DateTime ExpiresAtUtc) IssueOwnerDeviceToken(DateTime? nowUtc = null)
+        {
+            var file = CurrentFile();
+            var owner = file.Accounts.FirstOrDefault(
+                a => string.Equals(a.Username, UiLoginLinks.OwnerLogin, StringComparison.Ordinal));
+            if (owner == null)
+            {
+                throw new InvalidOperationException("Owner account is not configured in the auth file.");
+            }
+            var raw = Convert.ToBase64String(RandomNumberGenerator.GetBytes(OwnerDeviceTokenBytes))
+                .TrimEnd('=')
+                .Replace('+', '-')
+                .Replace('/', '_');
+            var token = OwnerDeviceTokenPrefix + raw;
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(token));
+            var expiresAtUtc = (nowUtc ?? DateTime.UtcNow) + OwnerDeviceTokenTtl;
+            lock (_ownerDeviceLock)
+            {
+                _pendingOwnerDeviceToken = (hash, expiresAtUtc);
+            }
+            return (token, expiresAtUtc);
+        }
+
+        public bool RevokeOwnerDeviceToken()
+        {
+            lock (_ownerDeviceLock)
+            {
+                var hadPending = _pendingOwnerDeviceToken.HasValue;
+                _pendingOwnerDeviceToken = null;
+                return hadPending;
+            }
+        }
+
+        /// Redeems the pending one-time owner device token, burns it
+        /// atomically, and issues the standard auth.json-bound HMAC cookie so
+        /// existing owner sessions stay active and password/secret rotation
+        /// still revokes every session.
+        public bool TryRedeemOwnerDeviceToken(
+            string token,
+            string clientIp,
+            out string cookieValue,
+            out string error,
+            DateTime? nowUtc = null)
+        {
+            cookieValue = "";
+            if (IsThrottled(clientIp))
+            {
+                error = "Too many failed attempts; wait a few minutes.";
+                return false;
+            }
+            if (!IsWellFormedOwnerDeviceToken(token))
+            {
+                RecordFailure(clientIp);
+                error = "This sign-in link is invalid, expired, or already used.";
+                return false;
+            }
+            var candidateHash = SHA256.HashData(Encoding.UTF8.GetBytes(token));
+            var now = nowUtc ?? DateTime.UtcNow;
+            var matched = false;
+            lock (_ownerDeviceLock)
+            {
+                if (_pendingOwnerDeviceToken is { } pending)
+                {
+                    if (now > pending.ExpiresAtUtc)
+                    {
+                        _pendingOwnerDeviceToken = null;
+                    }
+                    else if (CryptographicOperations.FixedTimeEquals(candidateHash, pending.TokenHash))
+                    {
+                        _pendingOwnerDeviceToken = null;
+                        matched = true;
+                    }
+                }
+            }
+            if (!matched)
+            {
+                RecordFailure(clientIp);
+                error = "This sign-in link is invalid, expired, or already used.";
+                return false;
+            }
+            var file = CurrentFile();
+            var owner = file.Accounts.FirstOrDefault(
+                a => string.Equals(a.Username, UiLoginLinks.OwnerLogin, StringComparison.Ordinal));
+            if (owner == null)
+            {
+                error = "Owner account is unavailable.";
+                return false;
+            }
+            _failures.TryRemove(clientIp, out _);
+            cookieValue = $"{owner.Username}.{ComputeMac(file.Secret, owner.Username, owner.PasswordHash)}";
+            error = "";
+            return true;
+        }
+
+        private static bool IsWellFormedOwnerDeviceToken(string? token)
+        {
+            if (string.IsNullOrEmpty(token)
+                || !token.StartsWith(OwnerDeviceTokenPrefix, StringComparison.Ordinal)
+                || token.Length != OwnerDeviceTokenPrefix.Length + OwnerDeviceTokenBodyLength)
+            {
+                return false;
+            }
+            for (var i = OwnerDeviceTokenPrefix.Length; i < token.Length; i++)
+            {
+                var ch = token[i];
+                if (!((ch >= 'A' && ch <= 'Z')
+                    || (ch >= 'a' && ch <= 'z')
+                    || (ch >= '0' && ch <= '9')
+                    || ch == '-'
+                    || ch == '_'))
+                {
+                    return false;
+                }
+            }
             return true;
         }
 

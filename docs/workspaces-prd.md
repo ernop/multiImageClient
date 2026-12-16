@@ -1,7 +1,7 @@
 # Separate workspaces and personal login links
 
 Date: 2026-09-08, America/Los_Angeles.
-Updated: 2026-11-28, America/Los_Angeles.
+Updated: 2026-12-16, America/Los_Angeles.
 Status: activated in production on 2026-09-09; both environments verified through the public hostname.
 
 A workspace is one isolated tenant, also called an image-making studio.
@@ -27,6 +27,7 @@ The new idea is a second tenant with its own membership and history.
 | R13 | Separate account creation from issued credentials (2026-09-21). | Start creation with an empty new username and no destination selection. Show creation, conversion, and reissue results in a separate section naming the account, action, and environment. |
 | R14 | Publish to both instances (2026-10-11). | Deploying either the original (AVE) or Vibecoders always deploys the same commit to the other. Neither instance is released alone. See [Release targets](#release-targets-2026-10-11). |
 | R15 | Give Vibecoders the grok.com session (2026-10-23). | Vibecoders reads its own copy of the original's grok.com cookie file. Members use every grok-web target on the owner's account. Replace both copies together. See [Vibecoders grok-web session](#vibecoders-grok-web-session-2026-10-23). |
+| R16 | Sign in another owner device without rotating credentials (2026-12-16). | Administration **Sign in another device** (`POST /api/control/owner-device-code`, `POST /api/control/owner-device-code/revoke`) lets an already signed-in `ernie` browser mint a 256-bit, single-use, 5-minute fragment link (`enter.html#owner.<token>`). Only its SHA-256 hash lives in memory (at most one active pending token). Redeeming through `POST /api/auth/link` burns the token atomically and sets the standard `auth.json`-bound `mic_auth` cookie (`Path=/`) for both AVE and Vibecoders without signing out existing devices. |
 
 These requirements came from the owner during the review.
 The link grants the account's actual permissions; it does not merely select a display name.

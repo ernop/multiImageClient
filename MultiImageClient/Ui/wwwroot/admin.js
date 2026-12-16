@@ -6,8 +6,15 @@ async function api(path, body, json = false) {
     method: "POST", cache: "no-store", headers: { "X-Mic-Manage": "1", ...(json ? { "Content-Type": "application/json" } : {}) },
     body: json ? JSON.stringify(body) : new URLSearchParams(body),
   });
-  if (!response.ok) { let text = "Request failed (" + response.status + ")."; try { text = (await response.json()).error || text; } catch {} throw Error(text); }
-  return response.json();
+  const raw = await response.text();
+  let parsed = null;
+  if (raw) { try { parsed = JSON.parse(raw); } catch {} }
+  if (!response.ok) {
+    const text = (parsed && parsed.error) || ("Request failed (HTTP " + response.status + ").");
+    throw Error(text);
+  }
+  if (parsed === null) throw Error("Server returned a non-JSON response (HTTP " + response.status + ").");
+  return parsed;
 }
 function node(tag, text) { const element = document.createElement(tag); if (text !== undefined) element.textContent = text; return element; }
 function field(form, label, name, value, type = "text") {
@@ -167,4 +174,76 @@ $("dismiss-issued").addEventListener("click", dismissIssued);
 $("copy").addEventListener("click", () => run(async () => { await navigator.clipboard.writeText($("link").value); $("status").textContent = "Login link copied."; }));
 $("copy-details").addEventListener("click", () => run(async () => { await navigator.clipboard.writeText(detailsText()); $("status").textContent = "Login details copied."; }));
 $("refresh").addEventListener("click", () => run(load));
+
+let ownerDeviceExpiresAtMs = 0;
+let ownerDeviceTimer = null;
+function stopOwnerDeviceTimer() {
+  if (ownerDeviceTimer !== null) { clearInterval(ownerDeviceTimer); ownerDeviceTimer = null; }
+}
+function clearOwnerDeviceLink(message) {
+  stopOwnerDeviceTimer();
+  ownerDeviceExpiresAtMs = 0;
+  $("owner-device-link").value = "";
+  $("owner-device-link-row").hidden = true;
+  $("owner-device-copy").hidden = true;
+  $("owner-device-revoke").hidden = true;
+  $("owner-device-status").textContent = message || "";
+}
+function updateOwnerDeviceCountdown() {
+  if (!ownerDeviceExpiresAtMs) return;
+  const remainingSec = Math.ceil((ownerDeviceExpiresAtMs - Date.now()) / 1000);
+  if (remainingSec <= 0) {
+    clearOwnerDeviceLink("Sign-in link expired. Create a new link if you still need to sign in another device.");
+    return;
+  }
+  const mins = Math.floor(remainingSec / 60);
+  const secs = String(remainingSec % 60).padStart(2, "0");
+  $("owner-device-status").textContent = "Single-use link ready. Expires in " + mins + ":" + secs + " (or immediately once opened).";
+}
+$("owner-device-create").addEventListener("click", async () => {
+  const btn = $("owner-device-create");
+  btn.disabled = true;
+  $("owner-device-status").textContent = "Creating one-time sign-in link…";
+  try {
+    const result = await api("api/control/owner-device-code", {});
+    $("owner-device-link").value = result.url || "";
+    $("owner-device-link-row").hidden = false;
+    $("owner-device-copy").hidden = false;
+    $("owner-device-revoke").hidden = false;
+    const parsedMs = Date.parse(result.expiresAtUtc || "");
+    ownerDeviceExpiresAtMs = Number.isFinite(parsedMs) ? parsedMs : Date.now() + ((result.expiresInSeconds || 300) * 1000);
+    stopOwnerDeviceTimer();
+    updateOwnerDeviceCountdown();
+    ownerDeviceTimer = setInterval(updateOwnerDeviceCountdown, 1000);
+  } catch (error) {
+    $("owner-device-status").textContent = "Could not create link: " + error.message + " Tap Create 5-minute sign-in link to retry.";
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("owner-device-copy").addEventListener("click", async () => {
+  const input = $("owner-device-link");
+  if (!input.value) return;
+  try {
+    await navigator.clipboard.writeText(input.value);
+    $("owner-device-status").textContent = "One-time sign-in link copied. Open it on your other device within 5 minutes.";
+  } catch {
+    input.focus();
+    input.select();
+    $("owner-device-status").textContent = "Clipboard access was blocked; the link is selected above so you can copy it directly.";
+  }
+});
+$("owner-device-revoke").addEventListener("click", async () => {
+  const btn = $("owner-device-revoke");
+  btn.disabled = true;
+  try {
+    await api("api/control/owner-device-code/revoke", {});
+    clearOwnerDeviceLink("Sign-in link revoked.");
+  } catch (error) {
+    $("owner-device-status").textContent = "Could not revoke link: " + error.message + " Tap Revoke link to retry.";
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 run(async () => { await load(); $("status").textContent = "Only your admin account can manage environments and accounts."; });

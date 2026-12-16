@@ -146,6 +146,44 @@ namespace MultiImageClient
                 }
                 catch (InvalidDataException ex) { return Results.BadRequest(new { error = ex.Message }); }
             });
+            app.MapPost("/api/control/owner-device-code", (HttpContext ctx) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                if (!Allowed(ctx, true))
+                {
+                    Logger.Log("UI admin: rejected POST /api/control/owner-device-code (code=forbidden).");
+                    return Results.Json(new { error = "Admin authorization required.", code = "forbidden" }, statusCode: 403);
+                }
+                try
+                {
+                    var original = registry.Read().Environments.Single(e => e.Original);
+                    var issued = auth.IssueOwnerDeviceToken();
+                    Logger.Log($"UI admin: issued 5-minute one-time owner device sign-in link (expires {issued.ExpiresAtUtc:O}).");
+                    return Results.Json(new
+                    {
+                        url = Url(original.Id, issued.Token),
+                        expiresAtUtc = issued.ExpiresAtUtc.ToString("O"),
+                        expiresInSeconds = (int)UiAuth.OwnerDeviceTokenTtl.TotalSeconds,
+                    });
+                }
+                catch (InvalidOperationException ex)
+                {
+                    Logger.Log($"UI admin: failed POST /api/control/owner-device-code (code=owner_unavailable): {ex.Message}");
+                    return Results.Json(new { error = ex.Message, code = "owner_unavailable" }, statusCode: 503);
+                }
+            });
+            app.MapPost("/api/control/owner-device-code/revoke", (HttpContext ctx) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                if (!Allowed(ctx, true))
+                {
+                    Logger.Log("UI admin: rejected POST /api/control/owner-device-code/revoke (code=forbidden).");
+                    return Results.Json(new { error = "Admin authorization required.", code = "forbidden" }, statusCode: 403);
+                }
+                var revoked = auth.RevokeOwnerDeviceToken();
+                Logger.Log($"UI admin: revoked pending owner device sign-in link (wasActive={revoked}).");
+                return Results.Json(new { ok = true, revoked });
+            });
         }
     }
 }

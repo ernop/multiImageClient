@@ -152,6 +152,99 @@ public class UiAuthSecurityTests
         AssertAuthFileRejected(json);
     }
 
+    [Fact]
+    public void OwnerDeviceTokenRedeemsOnceAndProducesLiveAuthBoundCookie()
+    {
+        var first = BuildVersionTwo(UiLoginLinks.OwnerLogin, "correct horse battery staple");
+        var rotated = BuildVersionTwo(UiLoginLinks.OwnerLogin, "new owner passphrase");
+        var now = new DateTime(2026, 12, 16, 18, 0, 0, DateTimeKind.Utc);
+        var redeemedCookie = "";
+
+        WithAuthFile(first, auth =>
+        {
+            var issued = auth.IssueOwnerDeviceToken(now);
+            Assert.StartsWith(UiAuth.OwnerDeviceTokenPrefix, issued.Token, StringComparison.Ordinal);
+            Assert.Equal(UiAuth.OwnerDeviceTokenPrefix.Length + 43, issued.Token.Length);
+            Assert.Equal(now + UiAuth.OwnerDeviceTokenTtl, issued.ExpiresAtUtc);
+
+            Assert.True(auth.TryRedeemOwnerDeviceToken(
+                issued.Token,
+                "198.51.100.10",
+                out redeemedCookie,
+                out var error,
+                now.AddMinutes(4)));
+            Assert.Equal("", error);
+            Assert.True(auth.TryValidateCookie(redeemedCookie, out var username));
+            Assert.Equal(UiLoginLinks.OwnerLogin, username);
+
+            // Second redemption must fail (single-use burn).
+            Assert.False(auth.TryRedeemOwnerDeviceToken(
+                issued.Token,
+                "198.51.100.10",
+                out _,
+                out var reuseError,
+                now.AddMinutes(4).AddSeconds(5)));
+            Assert.Contains("invalid, expired, or already used", reuseError, StringComparison.OrdinalIgnoreCase);
+        });
+
+        // Rotating the owner's password hash in auth.json invalidates the redeemed cookie.
+        WithAuthFile(rotated, auth =>
+        {
+            Assert.False(auth.TryValidateCookie(redeemedCookie, out _));
+        });
+    }
+
+    [Fact]
+    public void OwnerDeviceTokenExpiresReplacesRevokesAndThrottles()
+    {
+        var now = new DateTime(2026, 12, 16, 18, 0, 0, DateTimeKind.Utc);
+        WithAuthFile(BuildVersionTwo(UiLoginLinks.OwnerLogin, "passphrase"), auth =>
+        {
+            // Expiry after 5 minutes.
+            var expired = auth.IssueOwnerDeviceToken(now);
+            Assert.False(auth.TryRedeemOwnerDeviceToken(
+                expired.Token,
+                "198.51.100.20",
+                out _,
+                out _,
+                now + UiAuth.OwnerDeviceTokenTtl + TimeSpan.FromSeconds(1)));
+
+            // Minting a second token invalidates the first pending token.
+            var first = auth.IssueOwnerDeviceToken(now);
+            var second = auth.IssueOwnerDeviceToken(now.AddSeconds(10));
+            Assert.False(auth.TryRedeemOwnerDeviceToken(first.Token, "198.51.100.21", out _, out _, now.AddSeconds(15)));
+            Assert.True(auth.TryRedeemOwnerDeviceToken(second.Token, "198.51.100.22", out _, out _, now.AddSeconds(20)));
+
+            // Explicit revocation burns the pending token.
+            var toRevoke = auth.IssueOwnerDeviceToken(now);
+            Assert.True(auth.RevokeOwnerDeviceToken());
+            Assert.False(auth.RevokeOwnerDeviceToken());
+            Assert.False(auth.TryRedeemOwnerDeviceToken(toRevoke.Token, "198.51.100.23", out _, out _, now.AddSeconds(5)));
+
+            // Per-IP throttling blocks brute-force guesses without burning the valid token.
+            var active = auth.IssueOwnerDeviceToken(now);
+            const string attackerIp = "198.51.100.99";
+            var wrongToken = UiAuth.OwnerDeviceTokenPrefix + new string('A', 43);
+            for (var i = 0; i < 10; i++)
+            {
+                Assert.False(auth.TryRedeemOwnerDeviceToken(wrongToken, attackerIp, out _, out _, now.AddSeconds(i)));
+            }
+            Assert.False(auth.TryRedeemOwnerDeviceToken(active.Token, attackerIp, out _, out var throttleError, now.AddSeconds(20)));
+            Assert.Contains("Too many failed attempts", throttleError, StringComparison.OrdinalIgnoreCase);
+            // Legitimate device on another IP can still redeem the unburned token.
+            Assert.True(auth.TryRedeemOwnerDeviceToken(active.Token, "198.51.100.24", out _, out _, now.AddSeconds(25)));
+        });
+    }
+
+    [Fact]
+    public void OwnerDeviceTokenFailsClosedWithoutOwnerAccount()
+    {
+        WithAuthFile(BuildVersionTwo("alice", "passphrase"), auth =>
+        {
+            Assert.Throws<InvalidOperationException>(() => auth.IssueOwnerDeviceToken());
+        });
+    }
+
     private static string BuildVersionTwo(
         string username,
         string password,
