@@ -187,7 +187,6 @@ namespace MultiImageClient
                     var hasMeta = checkCmd.ExecuteScalar() as string != null;
                     if (hasMeta)
                     {
-                        MigrateV3ToV4IfNeeded(conn);
                         VerifySchemaVersion(conn);
                     }
                     else
@@ -274,48 +273,6 @@ namespace MultiImageClient
                 ? (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite)
                 : (UnixFileMode.UserRead | UnixFileMode.UserWrite);
             File.SetUnixFileMode(filePath, mode);
-        }
-
-        private static void MigrateV3ToV4IfNeeded(SqliteConnection conn)
-        {
-            using (var peekCmd = conn.CreateCommand())
-            {
-                peekCmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
-                if (!string.Equals(peekCmd.ExecuteScalar() as string, "3", StringComparison.Ordinal))
-                    return;
-            }
-
-            using var tx = conn.BeginTransaction(deferred: false);
-            using (var verCmd = conn.CreateCommand())
-            {
-                verCmd.Transaction = tx;
-                verCmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
-                if (!string.Equals(verCmd.ExecuteScalar() as string, "3", StringComparison.Ordinal))
-                {
-                    tx.Rollback();
-                    return;
-                }
-            }
-
-            using var migCmd = conn.CreateCommand();
-            migCmd.Transaction = tx;
-            migCmd.CommandText =
-                """
-                DROP INDEX IF EXISTS ix_studio_drops_created;
-                DROP INDEX IF EXISTS ix_studio_drops_seen;
-                DROP INDEX IF EXISTS ix_studio_replies_drop;
-                ALTER TABLE studio_drops RENAME TO studio_creations;
-                ALTER TABLE studio_drop_replies RENAME TO studio_creation_replies;
-                ALTER TABLE studio_creation_replies RENAME COLUMN drop_id TO creation_id;
-                ALTER TABLE studio_creation_replies RENAME COLUMN consumed_by_drop_id TO consumed_by_creation_id;
-                ALTER TABLE studio_ideas RENAME COLUMN consumed_by_drop_id TO consumed_by_creation_id;
-                UPDATE studio_creations
-                SET planning_trace_json = REPLACE(planning_trace_json, '"dropReplies":', '"creationReplies":')
-                WHERE instr(planning_trace_json, '"dropReplies":') > 0;
-                UPDATE meta SET value = '4' WHERE key = 'schema_version';
-                """;
-            migCmd.ExecuteNonQuery();
-            tx.Commit();
         }
 
         private static void VerifySchemaVersion(SqliteConnection conn)
