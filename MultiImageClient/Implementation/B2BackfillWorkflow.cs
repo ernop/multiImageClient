@@ -54,7 +54,7 @@ namespace MultiImageClient
             var evictionMode = settings.B2KeepLocalRawImages ? "keep local raws" : "evict verified raws";
             Logger.Log($"b2-backfill: starting ({mode}, {evictionMode}) over {root}");
 
-            var entries = UiJobStorage.ScanIndex(root)
+            var entries = UiJobStorage.ScanIndex(root, settings.UiHistoryIndexCacheDbPath)
                 .OrderBy(e => e.CreatedAt)
                 .ToList();
 

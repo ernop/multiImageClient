@@ -181,6 +181,52 @@ namespace MultiImageClient.Tests
         }
 
         [Fact]
+        public void UiJobRegistryHonorsCustomHistoryIndexCacheDbPath()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "mic-registry-custom-cache-" + Guid.NewGuid().ToString("N")[..10]);
+            var stateDir = Path.Combine(Path.GetTempPath(), "mic-registry-custom-state-" + Guid.NewGuid().ToString("N")[..10]);
+            Directory.CreateDirectory(root);
+            try
+            {
+                var customCachePath = Path.Combine(stateDir, "index-cache.sqlite3");
+                var settings = new Settings
+                {
+                    ImageDownloadBaseFolder = root,
+                    UiHistoryIndexCacheDbPath = customCachePath,
+                    EnableGenerationArchive = false,
+                };
+                var historyRoot = Path.Combine(root, "UiHistory");
+                Directory.CreateDirectory(historyRoot);
+                var oldDate = DateTime.UtcNow.AddDays(-5);
+                WriteFakeJobFolder(historyRoot, "hist-custom-001", "custom path scene", oldDate, done: true, creatorLogin: "olduser");
+
+                var reg1 = new UiJobRegistry(settings);
+                Assert.True(File.Exists(customCachePath));
+                Assert.False(File.Exists(UiHistoryIndexCache.CachePath(historyRoot)));
+                Assert.Single(reg1.ListArchivedDays());
+
+                reg1.RewriteCreatorLogin("olduser", "newuser");
+                Assert.False(File.Exists(UiHistoryIndexCache.CachePath(historyRoot)));
+
+                var reg2 = new UiJobRegistry(settings);
+                var attrs = reg2.ListAuthenticatedAttributions();
+                Assert.Contains(attrs, a => a.CreatorLogin == "newuser");
+                Assert.DoesNotContain(attrs, a => a.CreatorLogin == "olduser");
+            }
+            finally
+            {
+                if (Directory.Exists(root))
+                {
+                    Directory.Delete(root, recursive: true);
+                }
+                if (Directory.Exists(stateDir))
+                {
+                    Directory.Delete(stateDir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
         public void UiAuthFailedLoginTrackerStaysBoundedUnderDistinctIpFlood()
         {
             var root = Path.Combine(Path.GetTempPath(), "mic-auth-cap-test-" + Guid.NewGuid().ToString("N")[..10]);

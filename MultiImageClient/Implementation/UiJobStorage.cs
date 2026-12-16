@@ -114,6 +114,7 @@ namespace MultiImageClient
 
         private readonly object _writeLock = new();
         private readonly string _root;
+        private readonly string? _historyIndexCachePath;
         private readonly string _folder;
         private readonly string _folderName;
         private readonly string _metadataPath;
@@ -122,9 +123,10 @@ namespace MultiImageClient
         private readonly string _thumbsFolder;
         private Dictionary<string, UiPersistedImage> _images = new();
 
-        public UiJobStorage(string root, string jobId)
+        public UiJobStorage(string root, string jobId, string? historyIndexCachePath = null)
         {
             _root = root;
+            _historyIndexCachePath = string.IsNullOrWhiteSpace(historyIndexCachePath) ? null : historyIndexCachePath.Trim();
             _folderName = jobId;
             _folder = Path.Combine(root, jobId);
             _metadataPath = Path.Combine(_folder, "job.json");
@@ -175,7 +177,7 @@ namespace MultiImageClient
                 Done = job.IsDone,
             };
             WriteJsonAtomically(_metadataPath, metadata);
-            UiHistoryIndexCache.Upsert(_root, IndexEntryFromMetadata(_folderName, metadata));
+            UiHistoryIndexCache.Upsert(_root, IndexEntryFromMetadata(_folderName, metadata), _historyIndexCachePath);
         }
 
         private static UiHistoryIndexEntry IndexEntryFromMetadata(string folderName, UiPersistedJob metadata)
@@ -197,7 +199,7 @@ namespace MultiImageClient
             };
         }
 
-        public static void RewritePersistedCreatorLogin(string root, string folderName, string from, string to)
+        public static void RewritePersistedCreatorLogin(string root, string folderName, string from, string to, string? historyIndexCachePath = null)
         {
             var path = Path.Combine(root, folderName, "job.json");
             if (!File.Exists(path))
@@ -212,9 +214,9 @@ namespace MultiImageClient
                     $"Job {metadata.Id} creator login is '{metadata.CreatorLogin}', not '{from}'.");
             }
             metadata.CreatorLogin = to;
-            var storage = new UiJobStorage(root, folderName);
+            var storage = new UiJobStorage(root, folderName, historyIndexCachePath);
             storage.WriteJsonAtomically(path, metadata);
-            UiHistoryIndexCache.Upsert(root, IndexEntryFromMetadata(folderName, metadata));
+            UiHistoryIndexCache.Upsert(root, IndexEntryFromMetadata(folderName, metadata), historyIndexCachePath);
         }
 
         public void AppendEvent(string json)
@@ -653,17 +655,18 @@ namespace MultiImageClient
             };
         }
 
-        public static List<UiHistoryIndexEntry> ScanIndex(string root)
-            => ScanIndex(root, out _, out _);
+        public static List<UiHistoryIndexEntry> ScanIndex(string root, string? historyIndexCachePath = null)
+            => ScanIndex(root, out _, out _, historyIndexCachePath);
 
-        public static List<UiHistoryIndexEntry> ScanIndex(string root, out int cacheHits, out int diskReads)
+        public static List<UiHistoryIndexEntry> ScanIndex(string root, out int cacheHits, out int diskReads, string? historyIndexCachePath = null)
         {
             return UiHistoryIndexCache.Scan(
                 root,
                 ReadIndexEntryFromDisk,
                 DateTime.Now.Date,
                 out cacheHits,
-                out diskReads);
+                out diskReads,
+                historyIndexCachePath);
         }
 
         internal static UiHistoryIndexEntry? ReadIndexEntryFromDisk(string folder)
@@ -706,7 +709,7 @@ namespace MultiImageClient
             return metadata.Prompt;
         }
 
-        public static UiJob? TryLoad(string root, string folderOrJobId)
+        public static UiJob? TryLoad(string root, string folderOrJobId, string? historyIndexCachePath = null)
         {
             if (string.IsNullOrWhiteSpace(folderOrJobId) || !Directory.Exists(root))
             {
@@ -731,7 +734,7 @@ namespace MultiImageClient
                     return null;
                 }
 
-                var storage = new UiJobStorage(root, Path.GetFileName(folder));
+                var storage = new UiJobStorage(root, Path.GetFileName(folder), historyIndexCachePath);
                 if (File.Exists(storage._imagesPath))
                 {
                     storage._images = JsonSerializer.Deserialize<Dictionary<string, UiPersistedImage>>(
@@ -1194,6 +1197,7 @@ namespace MultiImageClient
         private readonly object _orderLock = new();
         private readonly List<UiJob> _ordered = new();
         private readonly string _historyRoot;
+        private readonly string? _historyIndexCachePath;
         private readonly object _indexLock = new();
         private readonly List<UiHistoryIndexEntry> _index = new();
         private readonly Dictionary<string, int> _indexById = new(StringComparer.Ordinal);
@@ -1244,6 +1248,9 @@ namespace MultiImageClient
         public UiJobRegistry(Settings settings)
         {
             _historyRoot = Path.Combine(settings.ImageDownloadBaseFolder, "UiHistory");
+            _historyIndexCachePath = string.IsNullOrWhiteSpace(settings.UiHistoryIndexCacheDbPath)
+                ? null
+                : settings.UiHistoryIndexCacheDbPath.Trim();
             // CreatedAt instants are UTC; the live-feed/"today" and archive-day
             // buckets deliberately follow the SERVER's calendar day, matching
             // the saves/<day> folder convention. Only the buckets are server-
@@ -1252,7 +1259,7 @@ namespace MultiImageClient
             var archivedCount = 0;
             var closedInterrupted = 0;
 
-            var scannedEntries = UiJobStorage.ScanIndex(_historyRoot, out var cacheHits, out var diskReads);
+            var scannedEntries = UiJobStorage.ScanIndex(_historyRoot, out var cacheHits, out var diskReads, _historyIndexCachePath);
             foreach (var entry in scannedEntries.OrderBy(e => e.CreatedAt))
             {
                 lock (_indexLock)
@@ -1263,7 +1270,7 @@ namespace MultiImageClient
 
                 if (entry.CreatedAt.ToLocalTime().Date == today)
                 {
-                    var job = UiJobStorage.TryLoad(_historyRoot, entry.FolderName);
+                    var job = UiJobStorage.TryLoad(_historyRoot, entry.FolderName, _historyIndexCachePath);
                     if (job == null)
                     {
                         continue;
@@ -1281,7 +1288,7 @@ namespace MultiImageClient
                     {
                         // Close abandoned in-flight jobs from prior days without
                         // keeping their full graphs resident.
-                        var job = UiJobStorage.TryLoad(_historyRoot, entry.FolderName);
+                        var job = UiJobStorage.TryLoad(_historyRoot, entry.FolderName, _historyIndexCachePath);
                         if (job != null)
                         {
                             GenerationArchive.MarkExternalJobInterrupted(job.Id);
@@ -1304,7 +1311,7 @@ namespace MultiImageClient
 
         public void Add(UiJob job)
         {
-            var storage = new UiJobStorage(_historyRoot, job.Id);
+            var storage = new UiJobStorage(_historyRoot, job.Id, _historyIndexCachePath);
             storage.Initialize(job);
             lock (_indexLock)
             {
@@ -1423,7 +1430,7 @@ namespace MultiImageClient
                 // Fail closed on unknown id — do not guess a "nearest" job.
                 // Still try the folder name == id convention for brand-new
                 // jobs that raced ahead of the index (should not happen).
-                var job = UiJobStorage.TryLoad(_historyRoot, id);
+                var job = UiJobStorage.TryLoad(_historyRoot, id, _historyIndexCachePath);
                 if (job == null)
                 {
                     return null;
@@ -1431,7 +1438,7 @@ namespace MultiImageClient
                 return RegisterHydrated(job, live: false);
             }
 
-            var loaded = UiJobStorage.TryLoad(_historyRoot, entry.FolderName);
+            var loaded = UiJobStorage.TryLoad(_historyRoot, entry.FolderName, _historyIndexCachePath);
             if (loaded == null)
             {
                 return null;
@@ -1846,7 +1853,7 @@ namespace MultiImageClient
                 if (_jobs.TryGetValue(entry.Id, out var job))
                     job.RewriteCreatorLogin(from, to);
                 else
-                    UiJobStorage.RewritePersistedCreatorLogin(_historyRoot, entry.FolderName, from, to);
+                    UiJobStorage.RewritePersistedCreatorLogin(_historyRoot, entry.FolderName, from, to, _historyIndexCachePath);
                 lock (_indexLock)
                 {
                     if (!_indexById.TryGetValue(entry.Id, out var index))

@@ -20,12 +20,22 @@ namespace MultiImageClient
 
         public static string CachePath(string historyRoot) => Path.Combine(historyRoot, FileName);
 
+        public static string ResolveCachePath(string historyRoot, string? cachePathOverride = null)
+        {
+            if (!string.IsNullOrWhiteSpace(cachePathOverride))
+            {
+                return Path.GetFullPath(cachePathOverride.Trim());
+            }
+            return CachePath(historyRoot);
+        }
+
         public static List<UiHistoryIndexEntry> Scan(
             string historyRoot,
             Func<string, UiHistoryIndexEntry?> readFolderFromDisk,
             DateTime localToday,
             out int cacheHits,
-            out int diskReads)
+            out int diskReads,
+            string? cachePathOverride = null)
         {
             cacheHits = 0;
             diskReads = 0;
@@ -46,7 +56,7 @@ namespace MultiImageClient
 
             if (folderPaths.Count == 0)
             {
-                TryClearRemovedEntries(historyRoot, folderPaths.Keys);
+                TryClearRemovedEntries(historyRoot, folderPaths.Keys, cachePathOverride);
                 return new List<UiHistoryIndexEntry>();
             }
 
@@ -54,15 +64,15 @@ namespace MultiImageClient
             {
                 try
                 {
-                    return ScanCore(historyRoot, folderPaths, readFolderFromDisk, localToday, out cacheHits, out diskReads);
+                    return ScanCore(historyRoot, folderPaths, readFolderFromDisk, localToday, out cacheHits, out diskReads, cachePathOverride);
                 }
                 catch (SqliteException ex)
                 {
                     Logger.Log($"UI history index cache unreadable ({ex.Message}); rebuilding from job.json files.");
-                    DeleteCacheFiles(historyRoot);
+                    DeleteCacheFiles(historyRoot, cachePathOverride);
                     try
                     {
-                        return ScanCore(historyRoot, folderPaths, readFolderFromDisk, localToday, out cacheHits, out diskReads);
+                        return ScanCore(historyRoot, folderPaths, readFolderFromDisk, localToday, out cacheHits, out diskReads, cachePathOverride);
                     }
                     catch (Exception rebuildEx)
                     {
@@ -73,7 +83,7 @@ namespace MultiImageClient
             }
         }
 
-        public static void Upsert(string historyRoot, UiHistoryIndexEntry entry)
+        public static void Upsert(string historyRoot, UiHistoryIndexEntry entry, string? cachePathOverride = null)
         {
             if (string.IsNullOrWhiteSpace(historyRoot) || !Directory.Exists(historyRoot))
             {
@@ -83,7 +93,7 @@ namespace MultiImageClient
             {
                 try
                 {
-                    using var connection = OpenConnection(historyRoot);
+                    using var connection = OpenConnection(historyRoot, cachePathOverride);
                     if (!EnsureSchema(connection))
                     {
                         ResetSchema(connection);
@@ -93,7 +103,7 @@ namespace MultiImageClient
                 catch (SqliteException ex)
                 {
                     Logger.Log($"UI history index cache update failed ({ex.Message}); dropping cache so next startup rebuilds.");
-                    DeleteCacheFiles(historyRoot);
+                    DeleteCacheFiles(historyRoot, cachePathOverride);
                 }
                 catch (Exception ex)
                 {
@@ -108,12 +118,13 @@ namespace MultiImageClient
             Func<string, UiHistoryIndexEntry?> readFolderFromDisk,
             DateTime localToday,
             out int cacheHits,
-            out int diskReads)
+            out int diskReads,
+            string? cachePathOverride = null)
         {
             cacheHits = 0;
             diskReads = 0;
 
-            using var connection = OpenConnection(historyRoot);
+            using var connection = OpenConnection(historyRoot, cachePathOverride);
             if (!EnsureSchema(connection))
             {
                 // Schema mismatch: reset table cleanly and rebuild from job.json.
@@ -193,9 +204,9 @@ namespace MultiImageClient
             return results;
         }
 
-        private static void TryClearRemovedEntries(string historyRoot, IEnumerable<string> activeFolders)
+        private static void TryClearRemovedEntries(string historyRoot, IEnumerable<string> activeFolders, string? cachePathOverride = null)
         {
-            if (!File.Exists(CachePath(historyRoot)))
+            if (!File.Exists(ResolveCachePath(historyRoot, cachePathOverride)))
             {
                 return;
             }
@@ -203,7 +214,7 @@ namespace MultiImageClient
             {
                 try
                 {
-                    using var connection = OpenConnection(historyRoot);
+                    using var connection = OpenConnection(historyRoot, cachePathOverride);
                     if (!EnsureSchema(connection))
                     {
                         ResetSchema(connection);
@@ -215,17 +226,23 @@ namespace MultiImageClient
                 }
                 catch
                 {
-                    DeleteCacheFiles(historyRoot);
+                    DeleteCacheFiles(historyRoot, cachePathOverride);
                 }
             }
         }
 
-        private static SqliteConnection OpenConnection(string historyRoot)
+        private static SqliteConnection OpenConnection(string historyRoot, string? cachePathOverride = null)
         {
             GenerationArchive.EnsureSqliteAvailable();
+            var dbPath = ResolveCachePath(historyRoot, cachePathOverride);
+            var directory = Path.GetDirectoryName(dbPath);
+            if (!string.IsNullOrWhiteSpace(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
             var builder = new SqliteConnectionStringBuilder
             {
-                DataSource = CachePath(historyRoot),
+                DataSource = dbPath,
                 Mode = SqliteOpenMode.ReadWriteCreate,
                 Pooling = false,
                 DefaultTimeout = 5,
@@ -378,9 +395,9 @@ ON CONFLICT(folder_name) DO UPDATE SET
             cmd.ExecuteNonQuery();
         }
 
-        private static void DeleteCacheFiles(string historyRoot)
+        private static void DeleteCacheFiles(string historyRoot, string? cachePathOverride = null)
         {
-            var path = CachePath(historyRoot);
+            var path = ResolveCachePath(historyRoot, cachePathOverride);
             foreach (var suffix in new[] { "", "-wal", "-shm" })
             {
                 var candidate = path + suffix;

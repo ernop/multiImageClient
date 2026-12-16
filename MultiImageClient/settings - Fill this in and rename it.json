@@ -31,6 +31,7 @@
   "EnableGenerationArchive": true,
   "GenerationArchiveDbPath": "Optional: local SQLite audit database path. Leave blank to use ImageDownloadBaseFolder/generation-history.sqlite3.",
   "UiCommunityDbPath": "",
+  "UiHistoryIndexCacheDbPath": "",
   "UiEnvironmentId": "",
   "UiEnvironmentRegistryPath": "",
   "UiEnvironmentController": false,

@@ -21,6 +21,7 @@ A failed build therefore left the local site unavailable.
 - Startup scans directory names once, serves completed prior-day entries from the cache, and always re-reads `job.json` for new folders, current-day jobs, and unfinished (`Done == false`) jobs.
 - `SaveMetadataStrict` and `RewritePersistedCreatorLogin` write through to the cache.
 - Missing folders are pruned from the cache on scan; corrupt or schema-mismatched cache files are deleted and rebuilt from disk `job.json`.
+- Set `UiHistoryIndexCacheDbPath` in `settings.json` to keep `index-cache.sqlite3` on local NVMe when `ImageDownloadBaseFolder` lives on NFS or SMB.
 - Connections disable pooling (`Pooling = false`) so no SQLite page cache remains resident in process RAM.
 
 ## Continuous integration (2026-11-19)

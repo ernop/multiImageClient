@@ -127,6 +127,10 @@ namespace MultiImageClient
         // ImageDownloadBaseFolder/studio.sqlite3.
         public string UiStudioDbPath { get; set; } = "";
 
+        // Derived SQLite startup index cache for UiHistory/*/job.json headers.
+        // Blank defaults to ImageDownloadBaseFolder/UiHistory/index-cache.sqlite3.
+        public string UiHistoryIndexCacheDbPath { get; set; } = "";
+
         // Scoped Bearer token permitting host-side Overseer automation to call
         // /api/admin/studio/* endpoints without a browser session cookie.
         public string UiStudioSyncToken { get; set; } = "";
@@ -367,6 +371,7 @@ namespace MultiImageClient
             UiCommunityDbPath = ExpandPath(UiCommunityDbPath);
             UiPromptArchiveDbPath = ExpandPath(UiPromptArchiveDbPath);
             UiStudioDbPath = ExpandPath(UiStudioDbPath);
+            UiHistoryIndexCacheDbPath = ExpandPath(UiHistoryIndexCacheDbPath);
             UiStudioSyncToken = (UiStudioSyncToken ?? "").Trim();
             FlatImageMirrorPath = ExpandPath(FlatImageMirrorPath);
             TypedPromptsAppendFile = ExpandPath(TypedPromptsAppendFile);

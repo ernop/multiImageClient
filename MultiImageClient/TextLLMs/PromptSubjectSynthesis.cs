@@ -583,7 +583,7 @@ namespace MultiImageClient
             {
                 return results;
             }
-            foreach (var entry in UiJobStorage.ScanIndex(root).OrderByDescending(e => e.CreatedAt))
+            foreach (var entry in UiJobStorage.ScanIndex(root, settings.UiHistoryIndexCacheDbPath).OrderByDescending(e => e.CreatedAt))
             {
                 if (results.Count >= limit)
                 {
