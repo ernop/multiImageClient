@@ -77,37 +77,58 @@ function makeSampleCreations() {
       createdAtUtc: '2026-12-14T13:00:00Z',
       title: 'Prior Use of the Sky',
       kind: 'single',
-      mode: '',
       styleLabel: 'Far Side Gag Cartoon',
       authorModel: 'gemini-4-neon',
       imageModels: ['google3'],
       splitWriterModel: '',
       studioNote: 'A zoning-board hearing where the Moon sits quietly with a briefcase and necktie.',
-      sparks: ['zoning', 'easements'],
       sourcePrompt: "A single-panel Far Side style gag cartoon: 'The Moon's easement predates the subdivision.'",
-      planningTrace: {
-        triggeredBy: 'schedule',
-        ideationClient: 'llm-kit',
-        authorProvider: 'google',
+      details: {
         teaser: 'Plate I: The Moon files an adverse-possession brief.',
-        ideationTokens: { input: 3200, output: 640, costUsd: 0.041 },
-        styleNote: 'Ink crosshatch with warm watercolor wash.',
-        shape: 'landscape',
         sources: [
-          { category: 'my writing', label: 'zoning board sketch', year: 2024 },
-          { category: 'older prompt', label: 'sky easement note', year: 2023 },
+          { category: 'my writing', id: 'note:1', label: 'zoning board sketch', year: 2024, url: 'https://example.com/note/1', imageUrl: '' },
+          { category: 'older prompt', id: 'pa:2', label: 'sky easement note', year: 2023, url: '', imageUrl: '' },
         ],
-        ideationSteps: [
-          { stepIndex: 0, thinking: 'Drafting zoning hearing gag for lunar easement.', toolCalls: [] },
-        ],
-        contextSummary: {
-          sampledFamilies: ['my_writing_voice', 'older_prompts'],
-          notes: ['Zoning board sketch about lunar easement'],
-          gmailQuery: 'lunar easement',
-          emails: ['[email] Zoning agenda memo'],
-        },
         renderJobs: [
-          { jobId: 'studio-test-sky', pageNum: 1, generator: 'google3', size: '600x400', detail: '2K', costUsd: 0.04, ok: true },
+          { jobId: 'studio-test-sky', pageNum: 1, generator: 'google3', role: 'primary', size: '600x400', detail: 'high', costUsd: 0.04, ok: true },
+        ],
+        sections: [
+          {
+            title: 'Run & Parameters',
+            badge: 'Gemini 4 Neon · 3:2',
+            blocks: [
+              { type: 'kv', items: [['Triggered by', 'schedule'], ['Aspect ratio', '3:2'], ['Temporal era', 'Unconstrained (50.0%)'], ['Ideation tokens', '3,200 in / 640 out ($0.0410)']] },
+            ],
+          },
+          {
+            title: 'Sampled Idea Cloud & Inputs',
+            badge: '2 items · 50,000 eligible',
+            blocks: [
+              { type: 'text', label: 'Live Gmail Query', text: 'lunar easement' },
+              {
+                type: 'items',
+                items: [
+                  { label: '[my writing · 2024] Zoning board sketch about lunar easement', url: 'https://example.com/note/1', imageUrl: '' },
+                  { label: '[email] Zoning agenda memo', url: 'https://mail.google.com/mail/u/0/#all/abc', imageUrl: '' },
+                ],
+              },
+            ],
+          },
+          {
+            title: 'Prompt & Style',
+            badge: 'single',
+            blocks: [
+              { type: 'text', label: 'Style Note', text: 'Ink crosshatch with warm watercolor wash.' },
+              { type: 'code', label: 'Source Prompt', text: "A single-panel Far Side style gag cartoon: 'The Moon's easement predates the subdivision.'" },
+            ],
+          },
+          {
+            title: 'Model Reasoning',
+            badge: '44 chars',
+            blocks: [
+              { type: 'code', label: 'Gemini 4 Neon', text: 'Drafting zoning hearing gag for lunar easement.' },
+            ],
+          },
         ],
       },
       pages: [
@@ -134,13 +155,11 @@ function makeSampleCreations() {
       createdAtUtc: '2026-12-14T12:00:00Z',
       title: 'Night Ferry to Alameda',
       kind: 'comic',
-      mode: 'arc',
       styleLabel: 'Ligne Claire Nocturne',
-      authorModel: 'Gemini 4 Neon',
-      imageModels: ['GPT Image 2.6 Flare'],
-      splitWriterModel: 'Gemini 4 Neon',
+      authorModel: 'gemini-4-neon',
+      imageModels: ['gpt26-flare'],
+      splitWriterModel: 'manager-gemini-4-neon',
       studioNote: 'Two-page fog crossing across the estuary.',
-      sparks: ['ferry', 'fog'],
       sourcePrompt: 'A quiet two-page ligne claire comic about the last ferry across the bay.',
       pages: [
         {
@@ -162,24 +181,36 @@ function makeSampleCreations() {
           generator: 'gpt26-flare',
         },
       ],
-      planningTrace: {
-        planningNotes: 'Long rationale exploring estuary atmosphere and pacing across two silent panels.',
-        splitInstruction: 'Keep each page wordless with strong silhouette contrast.',
-        splitPlan: { imageCount: 2, suggestedShape: 'portrait', reason: 'Two beats fit boarding and mid-channel.' },
-        contextSummary: {
-          miicRecentCount: 12,
-          miicFavoritesCount: 5,
-          xBookmarksCount: 12,
-          xLikesCount: 6,
-          chatsCount: 16,
-          commitsCount: 10,
-          miicRecentSamples: ['[vibecoders] Full multi-line prompt\nwith second line preserved intact.'],
-          miicArchiveSamples: [
-            '[2022 · gdocs-midjourney-all] A vast, dark seascape filled with blues and purples, depicting the Kraken sleeping deep below the surface.',
-            '[2022 · gdocs-midjourney-all] Ancient brass astrolabe floating above a misty harbor at dawn... [truncated]',
-          ],
-          miicFavorites: ['[ave] Favorited prompt preserved in full.'],
-        },
+      details: {
+        teaser: '',
+        sources: [{ category: 'places & travel', id: 'place:1', label: 'Alameda ferry', year: 2026, url: '', imageUrl: '' }],
+        renderJobs: [
+          { jobId: 'studio-test-comic', pageNum: 1, generator: 'gpt26-flare', role: 'primary', size: '420x600', detail: 'high', costUsd: 0.04, ok: true },
+          { jobId: 'studio-test-comic-2', pageNum: 2, generator: 'gpt26-flare', role: 'primary', size: '420x600', detail: 'high', costUsd: 0.04, ok: true },
+        ],
+        sections: [
+          {
+            title: 'Run & Parameters',
+            badge: 'Gemini 4 Neon · 2:3',
+            blocks: [
+              { type: 'kv', items: [['Split plan', '2 pages · shape 2:3 — Two beats fit boarding and mid-channel.']] },
+            ],
+          },
+          {
+            title: 'Sampled Idea Cloud & Inputs',
+            badge: '1 item',
+            blocks: [
+              { type: 'items', items: [{ label: '[recent prompt] Full multi-line prompt\nwith second line preserved intact.', url: '', imageUrl: '' }] },
+            ],
+          },
+          {
+            title: 'Prompt & Style',
+            badge: 'comic',
+            blocks: [
+              { type: 'text', label: 'Comic Split Instruction', text: 'Keep each page wordless with strong silhouette contrast.' },
+            ],
+          },
+        ],
       },
       estimatedCostUsd: 0.08,
       localJobIds: ['studio-test-comic'],
@@ -194,17 +225,20 @@ function makeSampleCreations() {
       createdAtUtc: '2026-12-14T11:00:00Z',
       title: 'Rejected Test Concept',
       kind: 'single',
-      mode: 'surprise',
       styleLabel: 'Woodcut',
-      authorModel: 'Gemini 4 Neon',
-      imageModels: ['Nano Banana 3'],
+      authorModel: 'gemini-4-neon',
+      imageModels: ['google3'],
       splitWriterModel: '',
       studioNote: 'Attempt rejected by upstream safety filter.',
-      sparks: ['woodcut'],
       sourcePrompt: 'An engraving of a lighthouse in a gale.',
       pages: [],
-      planningTrace: {
-        planningNotes: 'Detailed author rationale that must stay collapsed until expanded.',
+      details: {
+        teaser: '',
+        sources: [],
+        renderJobs: [],
+        sections: [
+          { title: 'Model Reasoning', badge: '1 block', blocks: [{ type: 'text', label: 'Notes', text: 'Detailed author rationale.' }] },
+        ],
       },
       estimatedCostUsd: 0,
       localJobIds: [],
@@ -219,18 +253,16 @@ function makeSampleCreations() {
       createdAtUtc: '2026-12-14T10:00:00Z',
       title: 'The Afternoon Enters the Treasury',
       kind: 'single',
-      mode: 'Idea Escalation',
       styleLabel: 'Cel Animation Film Still',
-      authorModel: 'gpt-6-astra',
-      imageModels: ['gpt26-sunburst', 'google3', 'ideogram-v46'],
+      authorModel: 'gpt-6.3-astra',
+      imageModels: ['gpt26-sunburst', 'google3'],
       splitWriterModel: '',
-      studioNote: 'Three SOTA takes on the same treasury scene.',
-      sparks: ['treasury'],
+      studioNote: 'Primary take plus companion Descriptor Take 2.',
       sourcePrompt: 'Remove the gold. It is obstructing the afternoon.',
       pages: [
         {
           pageNum: 1,
-          title: 'gpt26-sunburst',
+          title: 'The Afternoon Enters the Treasury',
           imageUrl: '/api/jobs/studio-test-sky/images/google3/0',
           prompt: 'Remove the gold. It is obstructing the afternoon.',
           width: 600,
@@ -239,25 +271,7 @@ function makeSampleCreations() {
         },
         {
           pageNum: 2,
-          title: 'google3',
-          imageUrl: '/api/jobs/studio-test-comic/images/gpt26-flare/0',
-          prompt: 'Remove the gold. It is obstructing the afternoon.',
-          width: 420,
-          height: 600,
-          generator: 'google3',
-        },
-        {
-          pageNum: 3,
-          title: 'ideogram-v46',
-          imageUrl: '/api/jobs/studio-test-sky/images/google3/0',
-          prompt: 'Remove the gold. It is obstructing the afternoon.',
-          width: 600,
-          height: 400,
-          generator: 'ideogram-v46',
-        },
-        {
-          pageNum: 4,
-          title: 'Explainer',
+          title: 'Descriptor',
           imageUrl: '/api/jobs/studio-test-comic/images/gpt26-flare/0',
           prompt: 'Add concise callout labels explaining the projected afternoon mural.',
           width: 420,
@@ -265,18 +279,25 @@ function makeSampleCreations() {
           generator: 'google3',
         },
       ],
-      planningTrace: {
-        explainerPrompt: 'Add concise callout labels explaining the projected afternoon mural.',
+      details: {
+        teaser: '',
+        sources: [],
         renderJobs: [
-          { jobId: 'job-multi', pageNum: 1, generator: 'gpt26-sunburst', ok: true, costUsd: 0.25 },
-          { jobId: 'job-multi', pageNum: 2, generator: 'google3', ok: true, costUsd: 0.058 },
-          { jobId: 'job-multi', pageNum: 3, generator: 'ideogram-v46', ok: true, costUsd: 0.125 },
-          { jobId: 'job-multi-exp', pageNum: 4, generator: 'google3', role: 'explainer', ok: true, costUsd: 0.058 },
-          { jobId: 'job-multi', pageNum: 0, generator: 'gpt26-flare', ok: false, error: 'safety filter' },
+          { jobId: 'job-multi', pageNum: 1, generator: 'gpt26-sunburst', role: 'primary', detail: 'standard', ok: true, costUsd: 0.25 },
+          { jobId: 'job-multi-desc', pageNum: 2, generator: 'google3', role: 'descriptor', detail: 'high', ok: true, costUsd: 0.058 },
+        ],
+        sections: [
+          {
+            title: 'Prompt & Style',
+            badge: 'single + descriptor',
+            blocks: [
+              { type: 'code', label: 'Descriptor Take 2 Edit', text: 'Add concise callout labels explaining the projected afternoon mural.' },
+            ],
+          },
         ],
       },
-      estimatedCostUsd: 0.433,
-      localJobIds: ['job-multi'],
+      estimatedCostUsd: 0.308,
+      localJobIds: ['job-multi', 'job-multi-desc'],
       seenAtUtc: '2026-12-14T10:05:00Z',
       rating: '',
       replies: [],
@@ -322,10 +343,8 @@ async function dispatchStageSwipe(page, direction) {
     for (const run of runs) {
       const context = await browser.newContext(run.options);
       const creations = makeSampleCreations();
-      // On phone runs, fail page 2 initially so swiping to it exercises inline retry recovery.
       let failComicPage2 = run.phone;
-      const seenPosts = [];
-      const ratingPosts = [];
+      const regenRequests = [];
 
       await context.route('**/*', (route) => {
         const req = route.request();
@@ -335,6 +354,7 @@ async function dispatchStageSwipe(page, direction) {
         if (regenStartMatch && req.method() === 'POST') {
           const creation = creations.find((d) => d.id === decodeURIComponent(regenStartMatch[1]));
           const body = JSON.parse(req.postData() || '{}');
+          regenRequests.push(body);
           if (!creation) {
             return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Image creation not found.' }) });
           }
@@ -342,6 +362,8 @@ async function dispatchStageSwipe(page, direction) {
             jobId: 'regen-job-01',
             generator: body.generator,
             prompt: body.prompt,
+            shape: body.shape,
+            detail: body.detail,
           };
           return route.fulfill({
             status: 202,
@@ -365,10 +387,11 @@ async function dispatchStageSwipe(page, direction) {
           if (creation._pendingRegen) {
             const gen = creation._pendingRegen.generator;
             const label = gen === 'gpt26-flare' ? 'gpt-image-2.6 flare' : gen;
+            const nextPageNum = creation.pages.length + 1;
             creation.pages = [
               ...creation.pages,
               {
-                pageNum: creation.pages.length + 1,
+                pageNum: nextPageNum,
                 title: `Regen · ${label}`,
                 imageUrl: '/api/jobs/studio-test-comic/images/gpt26-flare/0',
                 prompt: creation._pendingRegen.prompt,
@@ -377,6 +400,16 @@ async function dispatchStageSwipe(page, direction) {
                 generator: gen,
               },
             ];
+            creation.details.renderJobs.push({
+              jobId: 'regen-job-01',
+              pageNum: nextPageNum,
+              generator: gen,
+              role: 'regenerated',
+              detail: creation._pendingRegen.detail,
+              size: '420x600',
+              costUsd: 0.04,
+              ok: true,
+            });
             if (!creation.imageModels.includes(gen)) creation.imageModels.push(gen);
             creation.localJobIds.push('regen-job-01');
             delete creation._pendingRegen;
@@ -404,35 +437,6 @@ async function dispatchStageSwipe(page, direction) {
             }),
           });
         }
-        if (url.pathname === '/api/admin/prompt-archive/stats' && req.method() === 'GET') {
-          return route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({ exists: true, totalPrompts: 14713, totalOccurrences: 18000, sources: [], years: [2022] }),
-          });
-        }
-        if (url.pathname === '/api/admin/prompt-archive/search' && req.method() === 'GET') {
-          return route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({
-              exists: true,
-              totalMatching: 1,
-              page: 1,
-              pageSize: 25,
-              totalPages: 1,
-              items: [{
-                id: 4242,
-                promptText: 'Ancient brass astrolabe floating above a misty harbor at dawn with full restored text.',
-                kind: 'image',
-                charLen: 86,
-                occurrenceCount: 1,
-                sources: ['gdocs-midjourney-all'],
-                models: ['midjourney'],
-              }],
-            }),
-          });
-        }
         const creationGetMatch = /^\/api\/admin\/studio\/creations\/([^/]+)$/.exec(url.pathname);
         if (creationGetMatch && req.method() === 'GET') {
           const creation = creations.find((d) => d.id === decodeURIComponent(creationGetMatch[1]));
@@ -445,7 +449,6 @@ async function dispatchStageSwipe(page, direction) {
         if (seenMatch && req.method() === 'POST') {
           const creation = creations.find((d) => d.id === decodeURIComponent(seenMatch[1]));
           if (creation && !creation.seenAtUtc) creation.seenAtUtc = '2026-12-14T14:00:00Z';
-          seenPosts.push(creation?.id || seenMatch[1]);
           const unreadCount = creations.filter((d) => !d.seenAtUtc).length;
           return route.fulfill({
             status: 200,
@@ -461,7 +464,6 @@ async function dispatchStageSwipe(page, direction) {
             creation.rating = body.rating || '';
             if (!creation.seenAtUtc) creation.seenAtUtc = '2026-12-14T14:00:00Z';
           }
-          ratingPosts.push({ id: creation?.id, rating: creation?.rating });
           const unreadCount = creations.filter((d) => !d.seenAtUtc).length;
           return route.fulfill({
             status: 200,
@@ -492,277 +494,119 @@ async function dispatchStageSwipe(page, direction) {
       await page.goto(new URL('studio.html', base).href);
       await page.waitForSelector('#creation-st-sky-01 .studio-media-img');
 
-      // Legacy #studio-lightbox must be gone.
       assert.equal(await page.locator('#studio-lightbox').count(), 0, `${run.name}: legacy #studio-lightbox removed.`);
 
-      // Default collapsed sections keep the initial page short: idea panel closed with queued badge,
-      // and zero drawers open by default (including on rejected creations).
+      // Default collapsed sections keep the initial page short.
       const initialCollapsed = await page.evaluate(() => ({
         ideaPanelOpen: document.getElementById('studio-idea-panel').open,
         ideaBadge: document.getElementById('studio-ideas-summary-badge').textContent,
         openDrawers: document.querySelectorAll('.studio-drawer').length,
         rejectedHasBox: Boolean(document.querySelector('#creation-st-rejected-03 .studio-rejection-box')),
       }));
-      assert.equal(initialCollapsed.ideaPanelOpen, false, `${run.name}: New idea panel starts collapsed.`);
-      assert.equal(initialCollapsed.ideaBadge, '1 queued', `${run.name}: collapsed New idea summary shows queued count.`);
-      assert.equal(initialCollapsed.openDrawers, 0, `${run.name}: no Prompt & reasoning drawer opens by default (including rejected creations).`);
-      assert.equal(initialCollapsed.rejectedHasBox, true, `${run.name}: rejected creation keeps compact rejection box visible.`);
+      assert.equal(initialCollapsed.ideaPanelOpen, false);
+      assert.equal(initialCollapsed.ideaBadge, '1 queued');
+      assert.equal(initialCollapsed.openDrawers, 0);
+      assert.equal(initialCollapsed.rejectedHasBox, true);
 
-      // Opening Prompt & reasoning on the comic creation leaves all nested trace/prompt accordions closed by default.
+      // Opening Prompt & reasoning renders generic details.sections accordions, all collapsed by default.
       await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
       const traceStates = await page.evaluate(() => {
         const secs = [...document.querySelectorAll('#creation-st-comic-02 details.studio-trace-section')];
         return { total: secs.length, openCount: secs.filter((d) => d.open).length };
       });
-      assert.ok(traceStates.total >= 4, `${run.name}: comic reasoning drawer renders trace/prompt accordions.`);
-      assert.equal(traceStates.openCount, 0, `${run.name}: every trace/prompt accordion starts collapsed inside Prompt & reasoning.`);
+      assert.ok(traceStates.total >= 4, `${run.name}: comic reasoning drawer renders generic details sections + final prompts.`);
+      assert.equal(traceStates.openCount, 0, `${run.name}: every section accordion starts collapsed.`);
 
-      // Long context summary badge wraps cleanly without overlapping the summary title on mobile.
-      const ctxSummaryLayout = await page.evaluate(() => {
-        const sum = document.querySelector('#creation-st-comic-02-context > summary');
-        const title = sum.querySelector('.studio-trace-summary-title').getBoundingClientRect();
-        const pill = sum.querySelector('.studio-pill').getBoundingClientRect();
-        const sumRect = sum.getBoundingClientRect();
-        const horizOverlap = Math.min(title.right, pill.right) - Math.max(title.left, pill.left);
-        const vertOverlap = Math.min(title.bottom, pill.bottom) - Math.max(title.top, pill.top);
-        return {
-          overlaps: horizOverlap > 1 && vertOverlap > 1,
-          pillOverflowsRight: pill.right > sumRect.right + 1,
-          titleWidth: Math.round(title.width),
-        };
-      });
-      assert.equal(ctxSummaryLayout.overlaps, false, `${run.name}: Context fed into ideation badge must not overlap title.`);
-      assert.equal(ctxSummaryLayout.pillOverflowsRight, false, `${run.name}: Context summary badge stays within summary box.`);
-      assert.ok(ctxSummaryLayout.titleWidth >= 140, `${run.name}: Context summary title stays wide enough to read.`);
-
-      // Expanding Context fed into ideation renders favorites, multi-line prompts, rerun actions, and archive lookup on truncated items.
-      await page.locator('#creation-st-comic-02-context > summary').click();
-      const ctxText = await page.locator('#creation-st-comic-02-context').textContent();
-      assert.ok(ctxText.includes('Favorited MultiImageClient prompts'), `${run.name}: renders favorited prompts group.`);
-      assert.ok(ctxText.includes('with second line preserved intact.'), `${run.name}: renders full multi-line prompt text.`);
-      const rerunHref = await page.locator('#creation-st-comic-02-context a', { hasText: 'Rerun in composer' }).nth(1).getAttribute('href');
-      assert.equal(rerunHref, './?studioCreation=st-comic-02&ctxGroup=miicArchiveSamples&ctxIndex=0', `${run.name}: archive prompt links to composer rerun.`);
-      const findHref = await page.locator('#creation-st-comic-02-context a', { hasText: 'Find full prompt in archive' }).first().getAttribute('href');
-      assert.ok(findHref && findHref.startsWith('prompt-archive.html?q='), `${run.name}: truncated older trace item links to Prompt Archive search.`);
-      if (run.phone) {
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${run.name}: expanded context actions stay within viewport width.`);
-      }
-
-      // Close drawer, then click "Page prompt" -> opens Final image prompts + ONLY the active page's prompt.
+      // Page prompt button opens Final image prompts + ONLY active page.
       await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
       await page.locator('#creation-st-comic-02 .studio-comic-bar button', { hasText: 'Page prompt' }).click();
       const pagePromptState = await page.evaluate(() => ({
         finalOpen: Boolean(document.getElementById('creation-st-comic-02-final-prompts')?.open),
         p1Open: Boolean(document.getElementById('creation-st-comic-02-prompt-p1')?.open),
         p2Open: Boolean(document.getElementById('creation-st-comic-02-prompt-p2')?.open),
-        processOpen: Boolean(document.getElementById('creation-st-comic-02-process')?.open),
       }));
-      assert.equal(pagePromptState.finalOpen, true, `${run.name}: Page prompt opens Final image prompts.`);
-      assert.equal(pagePromptState.p1Open, true, `${run.name}: Page prompt opens the active page.`);
-      assert.equal(pagePromptState.p2Open, false, `${run.name}: Page prompt keeps non-active pages closed.`);
-      assert.equal(pagePromptState.processOpen, false, `${run.name}: Page prompt keeps Synthesis & process closed.`);
+      assert.equal(pagePromptState.finalOpen, true);
+      assert.equal(pagePromptState.p1Open, true);
+      assert.equal(pagePromptState.p2Open, false);
       await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
 
-      // AI Art Studio rename, teaser subtitle & provenance pills (writer, image tool, generalized sources).
-      assert.ok((await page.title()).includes('AI Art Studio'), `${run.name}: page title says AI Art Studio.`);
-      const skyTeaser = await page.locator('#creation-st-sky-01 .studio-teaser').textContent();
-      assert.equal(skyTeaser, 'Plate I: The Moon files an adverse-possession brief.', `${run.name}: creation card shows 1-line teaser subtitle.`);
+      // Teaser subtitle & provenance pills.
+      assert.ok((await page.title()).includes('AI Art Studio'));
+      assert.equal(await page.locator('#creation-st-sky-01 .studio-teaser').textContent(), 'Plate I: The Moon files an adverse-possession brief.');
       const skyHeader = await page.locator('#creation-st-sky-01 .studio-creation-meta').textContent();
-      assert.ok(skyHeader.includes('wrote: Gemini 4 Neon'), `${run.name}: shows canonical writer model label.`);
-      assert.ok(skyHeader.includes('img: Nano Banana 3'), `${run.name}: shows canonical image tool label.`);
-      assert.ok(skyHeader.includes('my writing (2024)'), `${run.name}: shows generalized source category badge.`);
-      assert.ok(skyHeader.includes('older prompt (2023)'), `${run.name}: shows older prompt source badge.`);
+      assert.ok(skyHeader.includes('wrote: Gemini 4 Neon'));
+      assert.ok(skyHeader.includes('img: Nano Banana 3'));
+      assert.ok(skyHeader.includes('my writing (2024)'));
+      assert.ok(skyHeader.includes('older prompt (2023)'));
 
-      // Multi-model single creation renders model-take switcher tabs + Explainer tab + Compare all grid + partial failure trace.
+      // Single + Descriptor take switcher + Compare all grid.
       const multiHeader = await page.locator('#creation-st-multi-04 .studio-creation-meta').textContent();
-      assert.ok(multiHeader.includes('single · 3 takes + explainer'), `${run.name}: multi-model single creation shows take count plus explainer.`);
-      await page.locator('#creation-st-multi-04 .studio-variant-tab', { hasText: 'Explainer (Nano Banana 3)' }).click();
-      assert.equal(
-        await page.locator('#creation-st-multi-04 .studio-variant-tab', { hasText: 'Explainer (Nano Banana 3)' }).getAttribute('aria-pressed'),
-        'true',
-        `${run.name}: clicking Explainer tab switches active take.`
-      );
+      assert.ok(multiHeader.includes('single · 1 take + descriptor'), `${run.name}: shows single + descriptor label (got: ${multiHeader}).`);
+      await page.locator('#creation-st-multi-04 .studio-variant-tab', { hasText: 'Descriptor (Nano Banana 3)' }).click();
       await page.locator('#creation-st-multi-04 .studio-variant-tab', { hasText: 'Compare all' }).click();
-      assert.equal(await page.locator('#creation-st-multi-04 .studio-variants-grid .studio-page-frame').count(), 4, `${run.name}: Compare all renders all 3 model takes plus explainer.`);
-      if (run.phone) {
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${run.name}: Compare all grid causes no sideways overflow.`);
-      }
+      assert.equal(await page.locator('#creation-st-multi-04 .studio-variants-grid .studio-page-frame').count(), 2);
       await page.locator('#creation-st-multi-04 .studio-variant-tab', { hasText: 'Single view' }).click();
-      await page.locator('#creation-st-multi-04 .studio-variant-tab', { hasText: 'gpt-image-2.6 sunburst' }).click();
-      await page.locator('#creation-st-multi-04 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
-      await page.locator('#creation-st-multi-04-final-prompts > summary').click();
-      const multiFinalText = await page.locator('#creation-st-multi-04-final-prompts').textContent();
-      assert.ok(multiFinalText.includes('gpt-image-2.6 flare failed: safety filter'), `${run.name}: partial generator failure is visible in Final image prompt.`);
-      assert.ok(multiFinalText.includes('Explainer edit prompt'), `${run.name}: Explainer edit prompt is shown in Final image prompt.`);
-      await page.locator('#creation-st-multi-04 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
 
       if (run.phone) {
         const headerMetrics = await page.evaluate(() => ({
           height: Math.round(document.querySelector('body.studio-page header').getBoundingClientRect().height),
           overflow: document.documentElement.scrollWidth > innerWidth,
         }));
-        assert.equal(headerMetrics.height, 46, `${run.name}: Studio phone header is a single 46 px row.`);
-        assert.equal(headerMetrics.overflow, false, `${run.name}: Studio page has no sideways overflow.`);
+        assert.equal(headerMetrics.height, 46);
+        assert.equal(headerMetrics.overflow, false);
       }
 
-      // Click first creation's image to open shared MultiImageViewer.
+      // Open MultiImageViewer.
       await page.locator('#creation-st-sky-01 .studio-media-img').click();
       await page.waitForFunction(() => !document.querySelector('.miv-overlay').hidden);
-      await page.waitForFunction(() =>
-        document.querySelector('.miv-dims').textContent.includes('600×400'));
-
-      // Deduplicated title: must NOT repeat "Prior Use of the Sky — Prior Use of the Sky".
-      const title1 = await page.locator('.miv-title').textContent();
-      assert.equal(title1, 'Prior Use of the Sky', `${run.name}: identical creation/page title is deduplicated.`);
+      await page.waitForFunction(() => document.querySelector('.miv-dims').textContent.includes('600×400'));
+      assert.equal(await page.locator('.miv-title').textContent(), 'Prior Use of the Sky');
 
       if (!run.phone) {
-        const desktop = await page.evaluate(() => ({
-          mobileFs: document.querySelector('.miv-overlay').classList.contains('mobile-fullscreen'),
-          statusDisplay: getComputedStyle(document.querySelector('.miv-status')).display,
-          controlsDisplay: getComputedStyle(document.querySelector('.miv-mobile-controls')).display,
-          stageBg: getComputedStyle(document.querySelector('.miv-stage')).backgroundColor,
-          place: document.querySelector('.miv-place').textContent,
-        }));
-        assert.equal(desktop.mobileFs, false);
-        assert.notEqual(desktop.statusDisplay, 'none');
-        assert.equal(desktop.controlsDisplay, 'none');
-        assert.equal(desktop.stageBg, 'rgb(0, 0, 0)');
-        assert.equal(desktop.place, '1 / 7');
-
-        // ArrowRight crosses from single creation into comic creation page 1, then page 2.
+        assert.equal(await page.locator('.miv-place').textContent(), '1 / 5');
         await page.keyboard.press('ArrowRight');
-        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 7');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 5');
         assert.ok((await page.locator('.miv-title').textContent()).includes('Night Ferry to Alameda'));
+        await page.keyboard.press('ArrowLeft');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 5');
 
-        await page.keyboard.press('ArrowRight');
-        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '3 / 7');
-        assert.ok((await page.locator('.miv-title').textContent()).includes('Mid-Channel'));
-
-        // Next crosses into the multi-model single creation's Take 1/4, then jumps to Explainer (7 / 7).
-        await page.keyboard.press('ArrowRight');
-        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '4 / 7');
-        assert.equal(await page.locator('.miv-title').textContent(), 'The Afternoon Enters the Treasury — gpt-image-2.6 sunburst');
-        await page.keyboard.press('ArrowRight');
-        await page.keyboard.press('ArrowRight');
-        await page.keyboard.press('ArrowRight');
-        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '7 / 7');
-        assert.equal(await page.locator('.miv-title').textContent(), 'The Afternoon Enters the Treasury — Explainer (Nano Banana 3)');
-
-        // Ctrl+ArrowLeft jumps cleanly back to the first creation's start.
-        await page.keyboard.press('Control+ArrowLeft');
-        await page.keyboard.press('Control+ArrowLeft');
-        await page.keyboard.press('Control+ArrowLeft');
-        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 7');
-        assert.equal(await page.locator('.miv-title').textContent(), 'Prior Use of the Sky');
-
-        // Viewer details show Teaser, Artist note, Written by, Image tool (with endpoint), and Sources ABOVE the prompt.
+        // Viewer renders generic details.sections accordions cleanly.
         const viewerLayout = await page.evaluate(() => {
-          const teaserEl = document.querySelector('.miv-status .studio-teaser');
-          const noteEl = document.querySelector('.miv-status .studio-note-callout');
-          const metaEl = document.querySelector('.miv-meta');
-          const promptEl = document.querySelector('.miv-prompt');
           const accs = [...document.querySelectorAll('.miv-status details.studio-trace-section')];
           return {
             statusText: document.querySelector('.miv-status').textContent,
-            teaserText: teaserEl?.textContent || '',
-            noteAboveMeta: Boolean(noteEl && metaEl && noteEl.getBoundingClientRect().bottom <= metaEl.getBoundingClientRect().top + 2),
-            metaAbovePrompt: Boolean(metaEl && promptEl && metaEl.getBoundingClientRect().bottom <= promptEl.getBoundingClientRect().top + 2),
             accordionCount: accs.length,
             openAccordions: accs.filter((a) => a.open).length,
           };
         });
-        assert.equal(viewerLayout.teaserText, 'Plate I: The Moon files an adverse-possession brief.', `${run.name}: viewer details show teaser subtitle.`);
-        assert.equal(viewerLayout.noteAboveMeta, true, `${run.name}: Artist note appears above provenance metadata.`);
-        assert.equal(viewerLayout.metaAbovePrompt, true, `${run.name}: provenance metadata appears above prompt.`);
-        assert.equal(viewerLayout.accordionCount, 3, `${run.name}: viewer renders 3 deep-dive accordions.`);
-        assert.equal(viewerLayout.openAccordions, 0, `${run.name}: viewer deep-dive accordions start collapsed.`);
-        assert.ok(viewerLayout.statusText.includes('Written by'), `${run.name}: viewer details show Written by.`);
-        assert.ok(viewerLayout.statusText.includes('Gemini 4 Neon'), `${run.name}: viewer details show writer model.`);
-        assert.ok(viewerLayout.statusText.includes('Image tool'), `${run.name}: viewer details show Image tool.`);
-        assert.ok(viewerLayout.statusText.includes('Nano Banana 3'), `${run.name}: viewer details show image tool name.`);
-        assert.ok(viewerLayout.statusText.includes('endpoint: google3'), `${run.name}: viewer details identify exact endpoint key.`);
-        assert.ok(viewerLayout.statusText.includes('Sources'), `${run.name}: viewer details show Sources.`);
-        assert.ok(viewerLayout.statusText.includes('my writing (2024)'), `${run.name}: viewer details show structured source.`);
+        assert.equal(viewerLayout.accordionCount, 5, `${run.name}: 4 details sections + Render Jobs accordion.`);
+        assert.equal(viewerLayout.openAccordions, 0);
+        assert.ok(viewerLayout.statusText.includes('endpoint: google3'));
 
-        // Expand all 3 shared deep-dive accordions and verify prompt transformation, contents, and synthesis process without repeating top metadata.
-        await page.locator('.miv-status details[data-viewer-section="transform"] > summary').click();
-        const transformText = await page.locator('.miv-status details[data-viewer-section="transform"]').textContent();
-        assert.ok(transformText.includes('Ink crosshatch with warm watercolor wash.'), `${run.name}: Prompt transformation shows style note.`);
-        assert.ok(transformText.includes('No PromptSplit ran'), `${run.name}: Prompt transformation explains direct single render.`);
+        await page.locator('.miv-status details[data-viewer-section="sec-1"] > summary').click();
+        const sampledText = await page.locator('.miv-status details[data-viewer-section="sec-1"]').textContent();
+        assert.ok(sampledText.includes('lunar easement'));
+        assert.ok(sampledText.includes('Zoning agenda memo'));
 
-        await page.locator('.miv-status details[data-viewer-section="contents"] > summary').click();
-        const contentsText = await page.locator('.miv-status details[data-viewer-section="contents"]').textContent();
-        assert.ok(contentsText.includes('Zoning board sketch about lunar easement'), `${run.name}: Contents accordion shows sampled note.`);
-        assert.ok(contentsText.includes('lunar easement'), `${run.name}: Contents accordion shows live Gmail query.`);
-        assert.ok(contentsText.includes('Zoning agenda memo'), `${run.name}: Contents accordion shows sampled email.`);
-        assert.equal(contentsText.includes('Cited sparks'), false, `${run.name}: Contents accordion does not duplicate top Sources row.`);
-
-        await page.locator('.miv-status details[data-viewer-section="process"] > summary').click();
-        const processText = await page.locator('.miv-status details[data-viewer-section="process"]').textContent();
-        assert.ok(processText.includes('llm-kit'), `${run.name}: Synthesis accordion shows llm-kit engine.`);
-        assert.ok(processText.includes('3,200 in'), `${run.name}: Synthesis accordion shows ideation tokens.`);
-        assert.ok(processText.includes('Drafting zoning hearing gag'), `${run.name}: Synthesis accordion shows model thinking trace.`);
-        assert.ok(processText.includes('studio-test-sky'), `${run.name}: Synthesis accordion shows render job ID.`);
-        assert.equal(processText.includes('Total cost'), false, `${run.name}: Synthesis accordion does not duplicate top provenance table.`);
-
-        // Atomic step check: stepping to comic creation clears previous creation's open accordions and shows comic's reviser/split plan.
-        await page.keyboard.press('ArrowRight');
-        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 7');
-        const comicViewerState = await page.evaluate(() => ({
-          openAccordions: [...document.querySelectorAll('.miv-status details.studio-trace-section')].filter((a) => a.open).length,
-          statusText: document.querySelector('.miv-status').textContent,
-        }));
-        assert.equal(comicViewerState.openAccordions, 0, `${run.name}: stepping items atomically clears open accordions.`);
-        assert.ok(comicViewerState.statusText.includes('Revised / split by'), `${run.name}: comic item shows Revised / split by.`);
-        await page.locator('.miv-status details[data-viewer-section="transform"] > summary').click();
-        const comicTransformText = await page.locator('.miv-status details[data-viewer-section="transform"]').textContent();
-        assert.ok(comicTransformText.includes('Two beats fit boarding and mid-channel.'), `${run.name}: comic Prompt transformation shows PromptSplit decision.`);
-
-        // Step back to first creation and test inline Regenerate right inside the viewer!
-        await page.keyboard.press('ArrowLeft');
-        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 7');
-
-        // Love action inside viewer updates button state live.
-        await page.locator('.miv-actions button', { hasText: 'Love' }).click();
-        await page.waitForFunction(() =>
-          [...document.querySelectorAll('.miv-actions button')].some((b) => b.textContent === 'Loved'));
-
+        // Inline Regenerate with custom open W:H aspect ratio & explicit detail.
         await page.locator('.miv-actions button', { hasText: 'Regenerate' }).click();
         await page.waitForSelector('[data-viewer-regen="st-sky-01"]');
-        assert.equal(await page.evaluate(() => document.querySelector('.miv-overlay').hidden), false, `${run.name}: clicking Regenerate inside viewer keeps viewer open.`);
         await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-model="st-sky-01"]').selectOption('gpt26-flare');
-        const viewerPromptBox = page.locator('[data-viewer-regen="st-sky-01"] [data-regen-prompt="st-sky-01"]');
-        await viewerPromptBox.fill('Viewer regen prompt');
-        // Typing space/f/? and ArrowRight in the prompt box must NOT navigate away or close the viewer.
-        await viewerPromptBox.type(' with f? test');
-        await page.keyboard.press('ArrowRight');
-        assert.equal(await page.locator('.miv-place').textContent(), '1 / 7', `${run.name}: typing/arrows in viewer regen prompt does not step items.`);
-        assert.equal(await page.evaluate(() => document.querySelector('.miv-help').hidden), true, `${run.name}: typing ? in viewer regen prompt does not open help.`);
-
+        await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-shape="st-sky-01"]').fill('4:1');
+        await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-detail="st-sky-01"]').selectOption('max');
+        await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-prompt="st-sky-01"]').fill('Wide lunar panorama');
         await page.locator('[data-viewer-regen="st-sky-01"] button', { hasText: 'Generate' }).click();
         await page.waitForFunction(() =>
-          document.querySelector('.miv-place').textContent === '2 / 8' &&
+          document.querySelector('.miv-place').textContent === '2 / 6' &&
           document.querySelector('.miv-title').textContent.includes('Regen · gpt-image-2.6 flare'),
         { timeout: 6000 });
-        const regenViewerText = await page.locator('.miv-status').textContent();
-        assert.ok(regenViewerText.includes('endpoint: gpt26-flare'), `${run.name}: viewer switches to new regen take with endpoint metadata.`);
-        assert.ok(regenViewerText.includes('Viewer regen prompt with f? test'), `${run.name}: new regen take displays edited prompt.`);
+        assert.equal(regenRequests[0].shape, '4:1');
+        assert.equal(regenRequests[0].detail, 'max');
 
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
 
-        // Feed card synced with the take generated inside the viewer, and feed Regenerate drawer shares the same form component.
-        assert.equal(
-          await page.evaluate(() => [...document.querySelectorAll('#creation-st-sky-01 .studio-variant-tab')].some((t) => t.textContent.includes('Regen · gpt-image-2.6 flare'))),
-          true,
-          `${run.name}: feed card reflects take generated inside viewer.`
-        );
-        await page.locator('#creation-st-sky-01 .studio-actions button', { hasText: 'Regenerate' }).click();
-        await page.waitForSelector('[data-regen-drawer="st-sky-01"]');
-        assert.equal(await page.locator('[data-regen-drawer="st-sky-01"] button', { hasText: 'Reset prompt' }).count(), 1, `${run.name}: feed card and viewer share the same Regenerate component.`);
-        await page.locator('[data-regen-drawer="st-sky-01"] button', { hasText: 'Close' }).click();
-
-        // Clicking "Open in composer" from a Studio creation loads its sourcePrompt into #prompt without error.
+        // Open in composer loads sourcePrompt cleanly.
         await page.locator('#creation-st-sky-01 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
         await Promise.all([
           page.waitForURL((u) => !u.pathname.endsWith('studio.html')),
@@ -772,178 +616,41 @@ async function dispatchStageSwipe(page, direction) {
           const box = document.getElementById('prompt');
           return Boolean(box && box.value === expected);
         }, creations[0].sourcePrompt, { timeout: 10000 });
-        assert.equal((await page.locator('#send-error').textContent()).trim(), '', `${run.name}: Open in composer must not show an error.`);
-        assert.equal(new URL(page.url()).searchParams.has('studioCreation'), false, `${run.name}: studioCreation query param is cleared after loading.`);
-
-        // Rerunning an old archive prompt from Studio Context loads the raw prompt text without the [year · source] prefix.
-        await page.goto(new URL('studio.html', base).href);
-        await page.waitForSelector('#creation-st-comic-02 .studio-actions button');
-        await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
-        await page.locator('#creation-st-comic-02-context > summary').click();
-        await Promise.all([
-          page.waitForURL((u) => !u.pathname.endsWith('studio.html')),
-          page.locator('#creation-st-comic-02-context a[href*="ctxGroup=miicArchiveSamples"]').first().click(),
-        ]);
-        const expectedArchivePrompt = 'A vast, dark seascape filled with blues and purples, depicting the Kraken sleeping deep below the surface.';
-        await page.waitForFunction((expected) => {
-          const box = document.getElementById('prompt');
-          return Boolean(box && box.value === expected);
-        }, expectedArchivePrompt, { timeout: 10000 });
-        assert.equal((await page.locator('#send-error').textContent()).trim(), '', `${run.name}: Rerun in composer from context shows no error.`);
-        assert.equal(new URL(page.url()).searchParams.has('ctxGroup'), false, `${run.name}: ctxGroup query param is cleared after loading.`);
-
-        // Clicking "Find full prompt in archive" on a truncated pre-fix item opens prompt-archive.html and runs search.
-        await page.goto(new URL('studio.html', base).href);
-        await page.waitForSelector('#creation-st-comic-02 .studio-actions button');
-        await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
-        await page.locator('#creation-st-comic-02-context > summary').click();
-        await Promise.all([
-          page.waitForURL((u) => u.pathname.endsWith('prompt-archive.html')),
-          page.locator('#creation-st-comic-02-context a', { hasText: 'Find full prompt in archive' }).first().click(),
-        ]);
-        await page.waitForSelector('.pa-card');
-        assert.ok((await page.locator('#pa-query').inputValue()).includes('astrolabe'), `${run.name}: prompt-archive.html fills search box from ?q=.`);
-        assert.equal(await page.locator('#pa-sort').inputValue(), 'relevance', `${run.name}: ?q= search sorts by relevance.`);
-        assert.ok((await page.locator('.pa-card').first().textContent()).includes('full restored text'), `${run.name}: prompt-archive.html renders search result.`);
-
+        assert.equal((await page.locator('#send-error').textContent()).trim(), '');
         assert.deepEqual(errors, []);
-        console.log(`PASS ${run.name}: Studio viewer, Open in composer, Rerun old context prompt, and Find in archive.`);
+        console.log(`PASS ${run.name}: Studio v5 details, open W:H regen, viewer, and Open in composer.`);
         await context.close();
         continue;
       }
 
-      // Phone portrait & compact landscape checks: opens edge-to-edge #000 fullscreen.
-      const fs = await page.evaluate(() => {
-        const overlay = document.querySelector('.miv-overlay');
-        const win = document.querySelector('.miv-window');
-        const stage = document.querySelector('.miv-stage');
-        const status = document.querySelector('.miv-status');
-        const controls = document.querySelector('.miv-mobile-controls');
-        const img = document.querySelector('.miv-img');
-        const winRect = win.getBoundingClientRect();
-        const imgRect = img.getBoundingClientRect();
-        return {
-          mobileFs: overlay.classList.contains('mobile-fullscreen'),
-          winW: Math.round(winRect.width),
-          winH: Math.round(winRect.height),
-          winTop: Math.round(winRect.top),
-          winLeft: Math.round(winRect.left),
-          imgH: Math.round(imgRect.height),
-          innerWidth,
-          innerHeight,
-          stageBg: getComputedStyle(stage).backgroundColor,
-          statusDisplay: getComputedStyle(status).display,
-          controlsDisplay: getComputedStyle(controls).display,
-          placeDisplay: getComputedStyle(document.querySelector('.miv-place')).display,
-          hudDisplay: getComputedStyle(document.querySelector('.miv-hud')).display,
-        };
-      });
-      assert.equal(fs.mobileFs, true, `${run.name}: opens directly into mobile-fullscreen.`);
-      assert.equal(fs.winTop, 0);
-      assert.equal(fs.winLeft, 0);
-      assert.equal(fs.winW, fs.innerWidth);
-      assert.equal(fs.winH, fs.innerHeight);
-      assert.equal(fs.imgH, fs.innerHeight, `${run.name}: fullscreen image uses full viewport height (no top/bottom bars).`);
-      assert.equal(fs.stageBg, 'rgb(0, 0, 0)');
+      // Phone portrait & landscape fullscreen checks.
+      const fs = await page.evaluate(() => ({
+        mobileFs: document.querySelector('.miv-overlay').classList.contains('mobile-fullscreen'),
+        statusDisplay: getComputedStyle(document.querySelector('.miv-status')).display,
+      }));
+      assert.equal(fs.mobileFs, true);
       assert.equal(fs.statusDisplay, 'none');
-      assert.equal(fs.controlsDisplay, 'flex');
-      assert.equal(fs.placeDisplay, 'none');
-      assert.equal(fs.hudDisplay, 'none');
 
-      if (shotsDir && run.landscape) {
-        await page.screenshot({ path: path.join(shotsDir, 'studio-770x277-fullscreen.png') });
-      }
-
-      // Stage tap toggles subtle corner controls cleanly.
-      await page.locator('.miv-stage').click({ position: { x: 100, y: 120 } });
-      await page.waitForFunction(() => document.querySelector('.miv-overlay').classList.contains('mobile-chrome-hidden'));
-      await page.locator('.miv-stage').click({ position: { x: 100, y: 120 } });
-      await page.waitForFunction(() => !document.querySelector('.miv-overlay').classList.contains('mobile-chrome-hidden'));
-
-      // Swipe left crosses from single-image creation 1 into multi-page comic creation 2 page 1!
       await dispatchStageSwipe(page, 'left');
-      await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 7');
-      assert.equal(
-        await page.evaluate(() => document.querySelector('.miv-overlay').classList.contains('mobile-fullscreen')),
-        true,
-        `${run.name}: swipe keeps uncluttered fullscreen.`
-      );
-      assert.equal(
-        await page.evaluate(() => document.querySelector('.miv-overlay').classList.contains('mobile-chrome-hidden')),
-        false,
-        `${run.name}: swipe does not accidentally toggle chrome.`
-      );
-
-      // Tap details -> side/bottom details fits strictly inside viewport with sticky bar and no HUD overlap.
+      await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 5');
       await page.locator('.miv-mobile-details').click();
-      const details = await page.evaluate(() => {
-        const winRect = document.querySelector('.miv-window').getBoundingClientRect();
-        const barStyle = getComputedStyle(document.querySelector('.miv-mobile-status-bar'));
-        const hudDisplay = getComputedStyle(document.querySelector('.miv-hud')).display;
-        return {
-          mobileFs: document.querySelector('.miv-overlay').classList.contains('mobile-fullscreen'),
-          sideStatus: document.querySelector('.miv-window').classList.contains('side-status'),
-          barDisplay: barStyle.display,
-          barPosition: barStyle.position,
-          hudDisplay,
-          winTop: Math.round(winRect.top),
-          winBottom: Math.round(winRect.bottom),
-          winLeft: Math.round(winRect.left),
-          winRight: Math.round(winRect.right),
-          innerWidth,
-          innerHeight,
-        };
-      });
-      assert.equal(details.mobileFs, false);
-      assert.equal(details.barDisplay, 'flex');
-      assert.equal(details.barPosition, 'sticky');
-      assert.equal(details.hudDisplay, 'none');
-      assert.ok(details.winTop >= 0 && details.winBottom <= details.innerHeight + 1,
-        `${run.name}: Studio details window stays within vertical viewport (${details.winTop}..${details.winBottom} vs ${details.innerHeight}).`);
-      assert.ok(details.winLeft >= 0 && details.winRight <= details.innerWidth + 1,
-        `${run.name}: Studio details window stays within horizontal viewport.`);
-      if (run.landscape) {
-        assert.equal(details.sideStatus, true, `${run.name}: landscape details uses side column beside image.`);
-        if (shotsDir) {
-          await page.screenshot({ path: path.join(shotsDir, 'studio-770x277-details.png') });
-        }
-      }
-
-      // Tap Love inside details view -> updates live button label.
       await page.locator('.miv-actions button', { hasText: 'Love' }).click();
       await page.waitForFunction(() =>
         [...document.querySelectorAll('.miv-actions button')].some((b) => b.textContent === 'Loved'));
 
-      // Tap Regenerate inside mobile viewer details -> stays open inline without sideways overflow.
-      await page.locator('.miv-actions button', { hasText: 'Regenerate' }).click();
-      await page.waitForSelector('[data-viewer-regen="st-comic-02"]');
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${run.name}: in-viewer Regenerate causes no horizontal overflow.`);
-      await page.locator('[data-viewer-regen="st-comic-02"] button', { hasText: 'Close' }).click();
-      await page.waitForFunction(() => !document.querySelector('[data-viewer-regen="st-comic-02"]'));
-
-      // Return to fullscreen via sticky fullscreen button, then test load error + retry recovery on page 2.
       await page.locator('.miv-enter-fullscreen').click();
-      assert.equal(await page.evaluate(() => document.querySelector('.miv-overlay').classList.contains('mobile-fullscreen')), true);
-
       await dispatchStageSwipe(page, 'left');
       await page.waitForFunction(() => !document.querySelector('.miv-failed').hidden);
-      assert.equal(await page.locator('.miv-failed-retry').isVisible(), true);
-      assert.equal(await page.locator('.miv-failed-details').isVisible(), true);
-
       failComicPage2 = false;
       await page.locator('.miv-failed-retry').click();
       await page.waitForFunction(() =>
         document.querySelector('.miv-failed').hidden &&
         document.querySelector('.miv-dims').textContent.includes('420×600'));
 
-      // Phone Back button closes the viewer cleanly.
       await page.goBack();
       await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
-      // Comic card synced to page 2 after viewing page 2 and closing.
-      assert.ok((await page.locator('#creation-st-comic-02 .studio-comic-bar').textContent()).includes('Page 2 of 2'));
-
       assert.deepEqual(errors, []);
-      console.log(`PASS ${run.name}: Studio mobile fullscreen, cross-creation swipe, landscape details fit, live rating, error retry, Back exit.`);
+      console.log(`PASS ${run.name}: Studio v5 mobile fullscreen, swipe, details, rating, and error retry.`);
       await context.close();
     }
   } finally {

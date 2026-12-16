@@ -9339,8 +9339,6 @@ async function openSharedJobFromUrl() {
     if (!/^[A-Za-z0-9_-]{4,64}$/.test(cleanId)) {
       throw new Error("Invalid studio creation ID.");
     }
-    const ctxGroup = params.get("ctxGroup");
-    const ctxIndexRaw = params.get("ctxIndex");
     const response = await fetch(apiUrl(`api/admin/studio/creations/${encodeURIComponent(cleanId)}`), { cache: "no-store" });
     if (response.status === 401) { location.reload(); return; }
     const parsed = await readApiResponse(response);
@@ -9348,38 +9346,7 @@ async function openSharedJobFromUrl() {
       throw new Error(parsed.error || `Studio image creation could not load (${parsed.status}).`);
     }
     const creation = parsed.data?.creation;
-    let promptText = "";
-    if (ctxGroup !== null || ctxIndexRaw !== null) {
-      const allowedGroups = new Set([
-        "miicRecentSamples",
-        "miicArchiveSamples",
-        "miicFavorites",
-        "miicExchanges",
-        "miicGoalLoops",
-      ]);
-      const cleanGroup = String(ctxGroup || "").trim();
-      const idx = Number(ctxIndexRaw);
-      if (!allowedGroups.has(cleanGroup) || !Number.isInteger(idx) || idx < 0) {
-        throw new Error("Invalid studio context prompt reference.");
-      }
-      const list = creation?.planningTrace?.contextSummary?.[cleanGroup];
-      if (!Array.isArray(list) || idx >= list.length) {
-        throw new Error("Referenced studio context prompt was not found.");
-      }
-      const rawEntry = String(list[idx] ?? "").trim();
-      if (rawEntry.endsWith("... [truncated]")) {
-        throw new Error("That older studio trace item was truncated; open it from Prompt Archive to load the full prompt.");
-      }
-      const stripped = rawEntry.replace(/^\[[^\]]+\]\s*/, "").trim();
-      if (cleanGroup === "miicExchanges") {
-        const nl = stripped.indexOf("\n");
-        promptText = nl >= 0 ? stripped.slice(nl + 1).trim() : stripped;
-      } else {
-        promptText = stripped;
-      }
-    } else {
-      promptText = creation?.sourcePrompt || creation?.pages?.[0]?.prompt || "";
-    }
+    const promptText = creation?.sourcePrompt || creation?.pages?.[0]?.prompt || "";
     if (typeof promptText !== "string" || !promptText.trim()) {
       throw new Error("Studio image creation had no source prompt.");
     }

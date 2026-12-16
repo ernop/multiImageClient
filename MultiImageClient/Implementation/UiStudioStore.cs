@@ -25,18 +25,16 @@ namespace MultiImageClient
         string? CreatedAtUtc,
         string Title,
         string Kind,
-        string Mode,
         string StyleLabel,
         string AuthorModel,
         IReadOnlyList<string> ImageModels,
         string? SplitWriterModel,
         string StudioNote,
-        IReadOnlyList<string>? Sparks,
         string SourcePrompt,
         IReadOnlyList<StudioPageInput> Pages,
         double EstimatedCostUsd,
         IReadOnlyList<string>? LocalJobIds,
-        JsonElement? PlanningTrace = null,
+        JsonElement? Details = null,
         string Status = "published",
         string ErrorMessage = "");
 
@@ -53,13 +51,11 @@ namespace MultiImageClient
         string CreatedAtUtc,
         string Title,
         string Kind,
-        string Mode,
         string StyleLabel,
         string AuthorModel,
         IReadOnlyList<string> ImageModels,
         string SplitWriterModel,
         string StudioNote,
-        IReadOnlyList<string> Sparks,
         string SourcePrompt,
         IReadOnlyList<StudioPageInput> Pages,
         double EstimatedCostUsd,
@@ -68,7 +64,7 @@ namespace MultiImageClient
         string Rating,
         string? RatingUpdatedAtUtc,
         IReadOnlyList<StudioCreationReply> Replies,
-        JsonElement? PlanningTrace = null,
+        JsonElement? Details = null,
         string Status = "published",
         string ErrorMessage = "");
 
@@ -95,21 +91,17 @@ namespace MultiImageClient
         string CreationId,
         string Title,
         string Kind,
-        string Mode,
         string StyleLabel,
         string Rating,
         string? RatingUpdatedAtUtc);
 
     /// Disk-backed SQLite store for the owner-only AI Art Studio viewer and
-    /// two-way feedback inbox. Zero creation or idea lists are kept resident in memory.
+    /// two-way feedback inbox. Uses a pipeline-agnostic details_json column so
+    /// the viewer requires zero legacy shims as the generation pipeline evolves.
     public sealed class UiStudioStore
     {
         public const string FileName = "studio.sqlite3";
-        private const string SchemaVersion = "4";
-        private const int MaxPageSize = 50;
-        private const int MaxCreationPages = 24;
-        private const int MaxBodyChars = 4000;
-        private const int MaxPlanningTraceChars = 512_000;
+        private const string SchemaVersion = "5";
 
         private static readonly Regex CreationIdRegex = new(@"\A[A-Za-z0-9_-]{4,64}\z", RegexOptions.Compiled);
         private static readonly HashSet<string> AllowedFilters = new(StringComparer.Ordinal) { "unread", "all", "loved" };
@@ -117,6 +109,16 @@ namespace MultiImageClient
         private static readonly HashSet<string> AllowedStatuses = new(StringComparer.Ordinal) { "published", "rejected", "failed" };
         private static readonly HashSet<string> AllowedRatings = new(StringComparer.Ordinal) { "", "love", "meh" };
         private static readonly JsonSerializerOptions ReadJsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+        // One-shot v4 -> v5 backfill helper map (removed in Commit 2 along with MigrateV4ToV5IfNeeded).
+        private static readonly Dictionary<string, string> LegacyAuthorModelMap = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["opus"] = "claude-opus-5-5",
+            ["sonnet"] = "claude-sonnet-5-5",
+            ["haiku"] = "claude-haiku-5-5",
+            ["gemini-4-neon-xhigh"] = "gemini-4-neon",
+            ["gemini-4-neon-high"] = "gemini-4-neon",
+        };
 
         private readonly string _dbPath;
         private readonly string _connectionString;
@@ -187,6 +189,7 @@ namespace MultiImageClient
                     var hasMeta = checkCmd.ExecuteScalar() as string != null;
                     if (hasMeta)
                     {
+                        MigrateV4ToV5IfNeeded(conn);
                         VerifySchemaVersion(conn);
                     }
                     else
@@ -206,25 +209,23 @@ namespace MultiImageClient
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL
                     );
-                    INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '4');
+                    INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '5');
 
                     CREATE TABLE IF NOT EXISTS studio_creations (
                         id TEXT PRIMARY KEY,
                         created_at_utc TEXT NOT NULL,
                         title TEXT NOT NULL,
                         kind TEXT NOT NULL CHECK(kind IN ('single', 'comic')),
-                        mode TEXT NOT NULL,
                         style_label TEXT NOT NULL,
                         author_model TEXT NOT NULL,
                         image_models_json TEXT NOT NULL,
                         split_writer_model TEXT NOT NULL DEFAULT '',
                         studio_note TEXT NOT NULL,
-                        sparks_json TEXT NOT NULL,
                         source_prompt TEXT NOT NULL,
                         pages_json TEXT NOT NULL,
                         estimated_cost_usd REAL NOT NULL DEFAULT 0,
                         local_job_ids_json TEXT NOT NULL DEFAULT '[]',
-                        planning_trace_json TEXT NOT NULL DEFAULT '',
+                        details_json TEXT NOT NULL DEFAULT '',
                         status TEXT NOT NULL DEFAULT 'published' CHECK(status IN ('published', 'rejected', 'failed')),
                         error_message TEXT NOT NULL DEFAULT '',
                         seen_at_utc TEXT,
@@ -260,6 +261,452 @@ namespace MultiImageClient
                     """;
                 cmd.ExecuteNonQuery();
                 VerifySchemaVersion(conn);
+            }
+        }
+
+        // One-shot atomic migration from schema v4 -> v5: normalizes legacy author slugs,
+        // converts mode/sparks/planning_trace into self-describing details_json, and drops
+        // mode, sparks_json, and planning_trace_json. Deleted in Commit 2 once deployed.
+        private static void MigrateV4ToV5IfNeeded(SqliteConnection conn)
+        {
+            string? ver;
+            using (var vcmd = conn.CreateCommand())
+            {
+                vcmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
+                ver = vcmd.ExecuteScalar() as string;
+            }
+            if (!string.Equals(ver, "4", StringComparison.Ordinal))
+                return;
+
+            using (var fkOff = conn.CreateCommand())
+            {
+                fkOff.CommandText = "PRAGMA foreign_keys = OFF;";
+                fkOff.ExecuteNonQuery();
+            }
+
+            try
+            {
+                using var tx = conn.BeginTransaction(deferred: false);
+                using (var recheck = conn.CreateCommand())
+                {
+                    recheck.Transaction = tx;
+                    recheck.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
+                    if (!string.Equals(recheck.ExecuteScalar() as string, "4", StringComparison.Ordinal))
+                    {
+                        tx.Commit();
+                        return;
+                    }
+                }
+
+                using (var createCmd = conn.CreateCommand())
+                {
+                    createCmd.Transaction = tx;
+                    createCmd.CommandText =
+                        """
+                        CREATE TABLE studio_creations_v5 (
+                            id TEXT PRIMARY KEY,
+                            created_at_utc TEXT NOT NULL,
+                            title TEXT NOT NULL,
+                            kind TEXT NOT NULL CHECK(kind IN ('single', 'comic')),
+                            style_label TEXT NOT NULL,
+                            author_model TEXT NOT NULL,
+                            image_models_json TEXT NOT NULL,
+                            split_writer_model TEXT NOT NULL DEFAULT '',
+                            studio_note TEXT NOT NULL,
+                            source_prompt TEXT NOT NULL,
+                            pages_json TEXT NOT NULL,
+                            estimated_cost_usd REAL NOT NULL DEFAULT 0,
+                            local_job_ids_json TEXT NOT NULL DEFAULT '[]',
+                            details_json TEXT NOT NULL DEFAULT '',
+                            status TEXT NOT NULL DEFAULT 'published' CHECK(status IN ('published', 'rejected', 'failed')),
+                            error_message TEXT NOT NULL DEFAULT '',
+                            seen_at_utc TEXT,
+                            rating TEXT NOT NULL DEFAULT '' CHECK(rating IN ('', 'love', 'meh')),
+                            rating_updated_at_utc TEXT
+                        );
+                        """;
+                    createCmd.ExecuteNonQuery();
+                }
+
+                var rows = new List<(
+                    string Id, string CreatedAt, string Title, string Kind, string Mode, string StyleLabel,
+                    string AuthorModel, string ImageModelsJson, string SplitWriter, string Note, string SparksJson,
+                    string SourcePrompt, string PagesJson, double Cost, string LocalJobsJson, string PlanningTraceJson,
+                    string Status, string ErrorMessage, string? SeenAt, string Rating, string? RatingAt)>();
+
+                using (var readCmd = conn.CreateCommand())
+                {
+                    readCmd.Transaction = tx;
+                    readCmd.CommandText =
+                        """
+                        SELECT
+                            id, created_at_utc, title, kind, mode, style_label,
+                            author_model, image_models_json, split_writer_model, studio_note,
+                            sparks_json, source_prompt, pages_json, estimated_cost_usd,
+                            local_job_ids_json, planning_trace_json, status, error_message,
+                            seen_at_utc, rating, rating_updated_at_utc
+                        FROM studio_creations;
+                        """;
+                    using var r = readCmd.ExecuteReader();
+                    while (r.Read())
+                    {
+                        rows.Add((
+                            r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5),
+                            r.GetString(6), r.GetString(7), r.GetString(8), r.GetString(9), r.GetString(10),
+                            r.GetString(11), r.GetString(12), r.GetDouble(13), r.GetString(14), r.GetString(15),
+                            r.GetString(16), r.GetString(17),
+                            r.IsDBNull(18) ? null : r.GetString(18),
+                            r.GetString(19),
+                            r.IsDBNull(20) ? null : r.GetString(20)));
+                    }
+                }
+
+                foreach (var row in rows)
+                {
+                    var normalizedAuthor = LegacyAuthorModelMap.TryGetValue(row.AuthorModel.Trim(), out var mapped)
+                        ? mapped
+                        : row.AuthorModel.Trim();
+                    var detailsJson = ConvertV4RowToV5DetailsJson(
+                        row.Kind, row.Mode, normalizedAuthor, row.SplitWriter,
+                        row.SparksJson, row.SourcePrompt, row.PlanningTraceJson);
+
+                    using var ins = conn.CreateCommand();
+                    ins.Transaction = tx;
+                    ins.CommandText =
+                        """
+                        INSERT INTO studio_creations_v5 (
+                            id, created_at_utc, title, kind, style_label, author_model,
+                            image_models_json, split_writer_model, studio_note, source_prompt,
+                            pages_json, estimated_cost_usd, local_job_ids_json, details_json,
+                            status, error_message, seen_at_utc, rating, rating_updated_at_utc
+                        ) VALUES (
+                            @id, @created, @title, @kind, @style, @author,
+                            @imageModels, @splitWriter, @note, @sourcePrompt,
+                            @pages, @cost, @localJobs, @details,
+                            @status, @errorMessage, @seenAt, @rating, @ratingAt
+                        );
+                        """;
+                    ins.Parameters.AddWithValue("@id", row.Id);
+                    ins.Parameters.AddWithValue("@created", row.CreatedAt);
+                    ins.Parameters.AddWithValue("@title", row.Title);
+                    ins.Parameters.AddWithValue("@kind", row.Kind);
+                    ins.Parameters.AddWithValue("@style", row.StyleLabel);
+                    ins.Parameters.AddWithValue("@author", normalizedAuthor);
+                    ins.Parameters.AddWithValue("@imageModels", row.ImageModelsJson);
+                    ins.Parameters.AddWithValue("@splitWriter", row.SplitWriter);
+                    ins.Parameters.AddWithValue("@note", row.Note);
+                    ins.Parameters.AddWithValue("@sourcePrompt", row.SourcePrompt);
+                    ins.Parameters.AddWithValue("@pages", row.PagesJson);
+                    ins.Parameters.AddWithValue("@cost", row.Cost);
+                    ins.Parameters.AddWithValue("@localJobs", row.LocalJobsJson);
+                    ins.Parameters.AddWithValue("@details", detailsJson);
+                    ins.Parameters.AddWithValue("@status", row.Status);
+                    ins.Parameters.AddWithValue("@errorMessage", row.ErrorMessage);
+                    ins.Parameters.AddWithValue("@seenAt", (object?)row.SeenAt ?? DBNull.Value);
+                    ins.Parameters.AddWithValue("@rating", row.Rating);
+                    ins.Parameters.AddWithValue("@ratingAt", (object?)row.RatingAt ?? DBNull.Value);
+                    ins.ExecuteNonQuery();
+                }
+
+                using (var swapCmd = conn.CreateCommand())
+                {
+                    swapCmd.Transaction = tx;
+                    swapCmd.CommandText =
+                        """
+                        DROP TABLE studio_creations;
+                        ALTER TABLE studio_creations_v5 RENAME TO studio_creations;
+                        CREATE INDEX ix_studio_creations_created
+                            ON studio_creations(created_at_utc DESC, id DESC);
+                        CREATE INDEX ix_studio_creations_seen
+                            ON studio_creations(seen_at_utc, created_at_utc DESC);
+                        UPDATE meta SET value = '5' WHERE key = 'schema_version';
+                        """;
+                    swapCmd.ExecuteNonQuery();
+                }
+
+                tx.Commit();
+            }
+            finally
+            {
+                using var fkOn = conn.CreateCommand();
+                fkOn.CommandText = "PRAGMA foreign_keys = ON;";
+                fkOn.ExecuteNonQuery();
+            }
+
+            using (var fkCheck = conn.CreateCommand())
+            {
+                fkCheck.CommandText = "PRAGMA foreign_key_check;";
+                using var r = fkCheck.ExecuteReader();
+                if (r.Read())
+                    throw new InvalidDataException("Foreign key violation detected after v4->v5 studio migration.");
+            }
+        }
+
+        private static string ConvertV4RowToV5DetailsJson(
+            string kind,
+            string mode,
+            string authorModel,
+            string splitWriter,
+            string sparksJson,
+            string sourcePrompt,
+            string planningTraceJson)
+        {
+            var teaser = "";
+            var sources = new List<object>();
+            var renderJobs = new List<JsonElement>();
+            var sections = new List<object>();
+
+            JsonElement? traceRoot = null;
+            JsonDocument? traceDoc = null;
+            if (!string.IsNullOrWhiteSpace(planningTraceJson))
+            {
+                traceDoc = JsonDocument.Parse(planningTraceJson);
+                if (traceDoc.RootElement.ValueKind == JsonValueKind.Object)
+                    traceRoot = traceDoc.RootElement;
+            }
+
+            try
+            {
+                string StrProp(string name)
+                {
+                    if (traceRoot.HasValue
+                        && traceRoot.Value.TryGetProperty(name, out var el)
+                        && el.ValueKind == JsonValueKind.String)
+                    {
+                        return (el.GetString() ?? "").Trim();
+                    }
+                    return "";
+                }
+
+                teaser = StrProp("teaser");
+
+                if (traceRoot.HasValue
+                    && traceRoot.Value.TryGetProperty("sources", out var srcArr)
+                    && srcArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var s in srcArr.EnumerateArray())
+                    {
+                        if (s.ValueKind != JsonValueKind.Object) continue;
+                        var cat = s.TryGetProperty("category", out var cEl) && cEl.ValueKind == JsonValueKind.String
+                            ? (cEl.GetString() ?? "").Trim() : "";
+                        var id = s.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String
+                            ? (idEl.GetString() ?? "").Trim() : "";
+                        var lbl = s.TryGetProperty("label", out var lEl) && lEl.ValueKind == JsonValueKind.String
+                            ? (lEl.GetString() ?? "").Trim() : "";
+                        int? yr = null;
+                        if (s.TryGetProperty("year", out var yEl) && yEl.ValueKind == JsonValueKind.Number && yEl.TryGetInt32(out var yi))
+                            yr = yi;
+                        if (cat.Length == 0 && lbl.Length == 0) continue;
+                        sources.Add(new { category = cat, id, label = lbl, year = yr, url = "", imageUrl = "" });
+                    }
+                }
+                if (sources.Count == 0 && !string.IsNullOrWhiteSpace(sparksJson))
+                {
+                    var sparks = JsonSerializer.Deserialize<List<string>>(sparksJson, ReadJsonOptions) ?? new List<string>();
+                    foreach (var sp in sparks)
+                    {
+                        var clean = (sp ?? "").Trim();
+                        if (clean.Length > 0)
+                            sources.Add(new { category = "", id = "", label = clean, year = (int?)null, url = "", imageUrl = "" });
+                    }
+                }
+
+                if (traceRoot.HasValue
+                    && traceRoot.Value.TryGetProperty("renderJobs", out var rjArr)
+                    && rjArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var rj in rjArr.EnumerateArray())
+                        renderJobs.Add(rj.Clone());
+                }
+
+                // Section 1: Run & Parameters
+                var runKv = new List<string[]>();
+                var triggeredBy = StrProp("triggeredBy");
+                if (triggeredBy.Length > 0) runKv.Add(new[] { "Triggered by", triggeredBy });
+                if (mode.Trim().Length > 0) runKv.Add(new[] { "Mode (historical)", mode.Trim() });
+                var authorLbl = StrProp("authorModelLabel");
+                runKv.Add(new[] { "Author model", authorLbl.Length > 0 ? $"{authorLbl} ({authorModel})" : authorModel });
+                var shape = StrProp("shape");
+                if (shape.Length > 0) runKv.Add(new[] { "Aspect ratio", shape });
+                var engine = string.Join(" · ", new[] { StrProp("ideationClient"), StrProp("authorProvider") }.Where(x => x.Length > 0));
+                if (engine.Length > 0) runKv.Add(new[] { "Engine", engine });
+                if (traceRoot.HasValue
+                    && traceRoot.Value.TryGetProperty("ideationTokens", out var tokEl)
+                    && tokEl.ValueKind == JsonValueKind.Object)
+                {
+                    var bits = new List<string>();
+                    if (tokEl.TryGetProperty("input", out var iEl) && iEl.TryGetInt64(out var iVal)) bits.Add($"{iVal:N0} in");
+                    if (tokEl.TryGetProperty("output", out var oEl) && oEl.TryGetInt64(out var oVal)) bits.Add($"{oVal:N0} out");
+                    if (tokEl.TryGetProperty("costUsd", out var cEl) && cEl.TryGetDouble(out var cVal)) bits.Add($"${cVal:F4}");
+                    if (bits.Count > 0) runKv.Add(new[] { "Ideation tokens", string.Join(" / ", bits) });
+                }
+                if (splitWriter.Trim().Length > 0)
+                {
+                    var swLbl = StrProp("splitWriterLabel");
+                    runKv.Add(new[] { "Comic split writer", swLbl.Length > 0 ? $"{swLbl} ({splitWriter})" : splitWriter });
+                }
+                if (traceRoot.HasValue
+                    && traceRoot.Value.TryGetProperty("splitPlan", out var spEl)
+                    && spEl.ValueKind == JsonValueKind.Object)
+                {
+                    var cnt = spEl.TryGetProperty("imageCount", out var icEl) && icEl.TryGetInt32(out var ic) ? ic : 0;
+                    var spShape = spEl.TryGetProperty("suggestedShape", out var ssEl) && ssEl.ValueKind == JsonValueKind.String
+                        ? (ssEl.GetString() ?? "").Trim() : "";
+                    var spReason = spEl.TryGetProperty("reason", out var srEl) && srEl.ValueKind == JsonValueKind.String
+                        ? (srEl.GetString() ?? "").Trim() : "";
+                    var desc = $"{cnt} pages" + (spShape.Length > 0 ? $" · shape {spShape}" : "") + (spReason.Length > 0 ? $" — {spReason}" : "");
+                    runKv.Add(new[] { "Split plan", desc });
+                }
+                var convId = StrProp("ideationConversationId");
+                if (convId.Length > 0) runKv.Add(new[] { "Session", convId });
+                var renderErr = StrProp("renderError");
+                if (renderErr.Length > 0) runKv.Add(new[] { "Render error", renderErr });
+                if (runKv.Count > 0)
+                {
+                    sections.Add(new
+                    {
+                        title = "Run & Parameters",
+                        badge = string.Join(" · ", new[] { authorLbl.Length > 0 ? authorLbl : authorModel, shape }.Where(x => x.Length > 0)),
+                        blocks = new object[] { new { type = "kv", items = runKv } },
+                    });
+                }
+
+                // Section 2: Prompt & Style
+                var promptBlocks = new List<object>();
+                var styleNote = StrProp("styleNote");
+                if (styleNote.Length > 0) promptBlocks.Add(new { type = "text", label = "Style Note", text = styleNote });
+                var splitInst = StrProp("splitInstruction");
+                if (splitInst.Length > 0) promptBlocks.Add(new { type = "text", label = "Comic Split Instruction", text = splitInst });
+                if (sourcePrompt.Trim().Length > 0) promptBlocks.Add(new { type = "code", label = "Source Prompt", text = sourcePrompt.Trim() });
+                var expPrompt = StrProp("explainerPrompt");
+                if (expPrompt.Length > 0) promptBlocks.Add(new { type = "code", label = "Descriptor / Explainer Edit", text = expPrompt });
+                if (promptBlocks.Count > 0)
+                {
+                    sections.Add(new
+                    {
+                        title = "Prompt & Style",
+                        badge = expPrompt.Length > 0 ? "single + descriptor" : kind,
+                        blocks = promptBlocks,
+                    });
+                }
+
+                // Section 3: Sampled Context (flattened cleanly from historical contextSummary)
+                if (traceRoot.HasValue
+                    && traceRoot.Value.TryGetProperty("contextSummary", out var ctxEl)
+                    && ctxEl.ValueKind == JsonValueKind.Object)
+                {
+                    var ctxItems = new List<object>();
+                    var ctxBlocks = new List<object>();
+                    if (ctxEl.TryGetProperty("gmailQuery", out var gqEl) && gqEl.ValueKind == JsonValueKind.String)
+                    {
+                        var gq = (gqEl.GetString() ?? "").Trim();
+                        if (gq.Length > 0) ctxBlocks.Add(new { type = "text", label = "Live Gmail Query", text = gq });
+                    }
+                    var groupLabels = new (string Key, string Prefix)[]
+                    {
+                        ("phoneIdeas", "phone idea"),
+                        ("creationReplies", "reply"),
+                        ("miicRecentSamples", "recent prompt"),
+                        ("miicArchiveSamples", "older prompt"),
+                        ("miicFavorites", "favorite prompt"),
+                        ("miicExchanges", "prompt rewrite"),
+                        ("miicGoalLoops", "goal loop"),
+                        ("ownTweets", "my tweet"),
+                        ("xBookmarks", "tweet bookmark"),
+                        ("xLikes", "tweet like"),
+                        ("chats", "AI chat"),
+                        ("chatgptChats", "ChatGPT"),
+                        ("grokChats", "Grok"),
+                        ("notes", "note"),
+                        ("recordings", "recording"),
+                        ("youtube", "YouTube"),
+                        ("emails", "email"),
+                        ("rephoto", "rephoto"),
+                        ("placesTravel", "places"),
+                        ("strava", "Strava"),
+                        ("mattersEvents", "writing / event"),
+                        ("manifoldMarkets", "Manifold"),
+                        ("gitCommits", "git commit"),
+                    };
+                    foreach (var (gKey, prefix) in groupLabels)
+                    {
+                        if (!ctxEl.TryGetProperty(gKey, out var arr) || arr.ValueKind != JsonValueKind.Array) continue;
+                        foreach (var item in arr.EnumerateArray())
+                        {
+                            var txt = item.ValueKind == JsonValueKind.String ? (item.GetString() ?? "").Trim() : item.GetRawText();
+                            if (txt.Length > 0)
+                                ctxItems.Add(new { label = $"[{prefix}] {txt}", url = "", imageUrl = "" });
+                        }
+                    }
+                    if (ctxItems.Count > 0)
+                        ctxBlocks.Add(new { type = "items", items = ctxItems });
+                    if (ctxBlocks.Count > 0)
+                    {
+                        sections.Add(new
+                        {
+                            title = "Sampled Context & Inputs",
+                            badge = $"{ctxItems.Count} items",
+                            blocks = ctxBlocks,
+                        });
+                    }
+                }
+
+                // Section 4: Model Reasoning
+                var reasonBlocks = new List<object>();
+                var planNotes = StrProp("planningNotes");
+                if (planNotes.Length > 0)
+                    reasonBlocks.Add(new { type = "text", label = "Planning Notes", text = planNotes });
+                if (traceRoot.HasValue
+                    && traceRoot.Value.TryGetProperty("ideationSteps", out var stepsEl)
+                    && stepsEl.ValueKind == JsonValueKind.Array)
+                {
+                    var idx = 0;
+                    foreach (var step in stepsEl.EnumerateArray())
+                    {
+                        idx++;
+                        if (step.ValueKind != JsonValueKind.Object) continue;
+                        var lines = new List<string>();
+                        if (step.TryGetProperty("toolCalls", out var tcEl) && tcEl.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var tc in tcEl.EnumerateArray())
+                            {
+                                if (tc.ValueKind != JsonValueKind.Object) continue;
+                                var tName = tc.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
+                                var tSum = tc.TryGetProperty("summary", out var sEl) ? (sEl.GetString() ?? "") : "";
+                                if (tName.Length > 0 || tSum.Length > 0)
+                                    lines.Add($"[tool] {tName}: {tSum}".Trim());
+                            }
+                        }
+                        if (step.TryGetProperty("thinking", out var thEl) && thEl.ValueKind == JsonValueKind.String)
+                        {
+                            var th = (thEl.GetString() ?? "").Trim();
+                            if (th.Length > 0) lines.Add(th);
+                        }
+                        if (lines.Count > 0)
+                            reasonBlocks.Add(new { type = "code", label = $"Step {idx}", text = string.Join("\n\n", lines) });
+                    }
+                }
+                if (reasonBlocks.Count > 0)
+                {
+                    sections.Add(new
+                    {
+                        title = "Model Reasoning",
+                        badge = $"{reasonBlocks.Count} block{(reasonBlocks.Count == 1 ? "" : "s")}",
+                        blocks = reasonBlocks,
+                    });
+                }
+
+                return JsonSerializer.Serialize(new
+                {
+                    teaser,
+                    sources,
+                    renderJobs,
+                    sections,
+                });
+            }
+            finally
+            {
+                traceDoc?.Dispose();
             }
         }
 
@@ -311,23 +758,18 @@ namespace MultiImageClient
             return trimmed;
         }
 
-        private static string ValidateRequiredText(string? raw, string field, int maxChars)
+        private static string ValidateRequiredText(string? raw, string field)
         {
             var trimmed = (raw ?? "").Trim();
-            if (trimmed.Length == 0 || trimmed.Length > maxChars)
-                throw new InvalidDataException($"{field} must be between 1 and {maxChars} characters.");
+            if (trimmed.Length == 0)
+                throw new InvalidDataException($"{field} must be non-empty.");
             return trimmed;
         }
 
-        private static string ValidateOptionalText(string? raw, string field, int maxChars)
-        {
-            var trimmed = (raw ?? "").Trim();
-            if (trimmed.Length > maxChars)
-                throw new InvalidDataException($"{field} must be at most {maxChars} characters.");
-            return trimmed;
-        }
+        private static string ValidateOptionalText(string? raw)
+            => (raw ?? "").Trim();
 
-        private static List<string> ValidateStringList(IReadOnlyList<string>? items, string field, bool requiredNonEmpty, int maxItems, int maxChars)
+        private static List<string> ValidateStringList(IReadOnlyList<string>? items, string field, bool requiredNonEmpty)
         {
             var clean = new List<string>();
             if (items != null)
@@ -336,15 +778,11 @@ namespace MultiImageClient
                 {
                     var s = (item ?? "").Trim();
                     if (s.Length == 0) continue;
-                    if (s.Length > maxChars)
-                        throw new InvalidDataException($"{field} entries must be at most {maxChars} characters.");
                     clean.Add(s);
                 }
             }
             if (requiredNonEmpty && clean.Count == 0)
                 throw new InvalidDataException($"{field} must contain at least one non-empty item.");
-            if (clean.Count > maxItems)
-                throw new InvalidDataException($"{field} accepts at most {maxItems} items.");
             return clean;
         }
 
@@ -355,14 +793,12 @@ namespace MultiImageClient
                 if (allowEmpty) return new List<StudioPageInput>();
                 throw new InvalidDataException("pages must contain at least one page.");
             }
-            if (pages.Count > MaxCreationPages)
-                throw new InvalidDataException($"pages supports at most {MaxCreationPages} pages.");
             var clean = new List<StudioPageInput>(pages.Count);
             foreach (var page in pages)
             {
-                if (page.PageNum < 1 || page.PageNum > 24)
-                    throw new InvalidDataException("Each page's pageNum must be between 1 and 24.");
-                var url = ValidateRequiredText(page.ImageUrl, "page.imageUrl", 2000);
+                if (page.PageNum < 1)
+                    throw new InvalidDataException("Each page's pageNum must be >= 1.");
+                var url = ValidateRequiredText(page.ImageUrl, "page.imageUrl");
                 if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                     && !url.StartsWith("/api/jobs/", StringComparison.Ordinal)
                     && !url.StartsWith("api/jobs/", StringComparison.Ordinal))
@@ -371,33 +807,30 @@ namespace MultiImageClient
                 }
                 clean.Add(new StudioPageInput(
                     PageNum: page.PageNum,
-                    Title: ValidateOptionalText(page.Title, "page.title", 160),
+                    Title: ValidateOptionalText(page.Title),
                     ImageUrl: url,
-                    Prompt: ValidateOptionalText(page.Prompt, "page.prompt", 32_000),
-                    Width: page.Width is > 0 and <= 32768 ? page.Width : null,
-                    Height: page.Height is > 0 and <= 32768 ? page.Height : null,
-                    Generator: ValidateOptionalText(page.Generator, "page.generator", 80)));
+                    Prompt: ValidateOptionalText(page.Prompt),
+                    Width: page.Width is > 0 ? page.Width : null,
+                    Height: page.Height is > 0 ? page.Height : null,
+                    Generator: ValidateOptionalText(page.Generator)));
             }
             return clean;
         }
 
-        private static string ValidatePlanningTraceJson(JsonElement? trace)
+        private static string ValidateDetailsJson(JsonElement? details)
         {
-            if (!trace.HasValue
-                || trace.Value.ValueKind == JsonValueKind.Null
-                || trace.Value.ValueKind == JsonValueKind.Undefined)
+            if (!details.HasValue
+                || details.Value.ValueKind == JsonValueKind.Null
+                || details.Value.ValueKind == JsonValueKind.Undefined)
             {
                 return "";
             }
-            if (trace.Value.ValueKind != JsonValueKind.Object)
-                throw new InvalidDataException("planningTrace must be a JSON object.");
-            var raw = trace.Value.GetRawText();
-            if (raw.Length > MaxPlanningTraceChars)
-                throw new InvalidDataException($"planningTrace must be at most {MaxPlanningTraceChars} characters.");
-            return raw;
+            if (details.Value.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("details must be a JSON object.");
+            return details.Value.GetRawText();
         }
 
-        private static JsonElement? ParsePlanningTrace(string? raw)
+        private static JsonElement? ParseDetails(string? raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return null;
             using var doc = JsonDocument.Parse(raw);
@@ -409,27 +842,25 @@ namespace MultiImageClient
             if (input == null) throw new InvalidDataException("Request body is required.");
             var id = ValidateCreationId(input.Id);
             var createdAt = NormalizeUtc(input.CreatedAtUtc, "createdAtUtc");
-            var title = ValidateRequiredText(input.Title, "title", 160);
+            var title = ValidateRequiredText(input.Title, "title");
             var kind = (input.Kind ?? "").Trim().ToLowerInvariant();
             if (!AllowedKinds.Contains(kind))
                 throw new InvalidDataException("kind must be 'single' or 'comic'.");
             var status = string.IsNullOrWhiteSpace(input.Status) ? "published" : input.Status.Trim().ToLowerInvariant();
             if (!AllowedStatuses.Contains(status))
                 throw new InvalidDataException("status must be 'published', 'rejected', or 'failed'.");
-            var errorMessage = ValidateOptionalText(input.ErrorMessage, "errorMessage", 4000);
-            var mode = ValidateOptionalText(input.Mode, "mode", 80);
-            var styleLabel = ValidateRequiredText(input.StyleLabel, "styleLabel", 160);
-            var authorModel = ValidateRequiredText(input.AuthorModel, "authorModel", 120);
-            var imageModels = ValidateStringList(input.ImageModels, "imageModels", requiredNonEmpty: true, maxItems: 16, maxChars: 80);
-            var splitWriter = ValidateOptionalText(input.SplitWriterModel, "splitWriterModel", 120);
-            var studioNote = ValidateOptionalText(input.StudioNote, "studioNote", 8000);
-            var sparks = ValidateStringList(input.Sparks, "sparks", requiredNonEmpty: false, maxItems: 20, maxChars: 400);
-            var sourcePrompt = ValidateOptionalText(input.SourcePrompt, "sourcePrompt", 32_000);
+            var errorMessage = ValidateOptionalText(input.ErrorMessage);
+            var styleLabel = ValidateRequiredText(input.StyleLabel, "styleLabel");
+            var authorModel = ValidateRequiredText(input.AuthorModel, "authorModel");
+            var imageModels = ValidateStringList(input.ImageModels, "imageModels", requiredNonEmpty: true);
+            var splitWriter = ValidateOptionalText(input.SplitWriterModel);
+            var studioNote = ValidateOptionalText(input.StudioNote);
+            var sourcePrompt = ValidateOptionalText(input.SourcePrompt);
             var pages = ValidatePages(input.Pages, allowEmpty: status != "published");
-            if (!double.IsFinite(input.EstimatedCostUsd) || input.EstimatedCostUsd < 0 || input.EstimatedCostUsd > 500)
-                throw new InvalidDataException("estimatedCostUsd must be between 0 and 500.");
-            var localJobIds = ValidateStringList(input.LocalJobIds, "localJobIds", requiredNonEmpty: false, maxItems: 24, maxChars: 64);
-            var planningTraceJson = ValidatePlanningTraceJson(input.PlanningTrace);
+            if (!double.IsFinite(input.EstimatedCostUsd) || input.EstimatedCostUsd < 0)
+                throw new InvalidDataException("estimatedCostUsd must be a finite number >= 0.");
+            var localJobIds = ValidateStringList(input.LocalJobIds, "localJobIds", requiredNonEmpty: false);
+            var detailsJson = ValidateDetailsJson(input.Details);
 
             lock (_writeGate)
             {
@@ -441,32 +872,30 @@ namespace MultiImageClient
                 cmd.CommandText =
                     """
                     INSERT INTO studio_creations (
-                        id, created_at_utc, title, kind, mode, style_label,
+                        id, created_at_utc, title, kind, style_label,
                         author_model, image_models_json, split_writer_model, studio_note,
-                        sparks_json, source_prompt, pages_json, estimated_cost_usd,
-                        local_job_ids_json, planning_trace_json, status, error_message
+                        source_prompt, pages_json, estimated_cost_usd,
+                        local_job_ids_json, details_json, status, error_message
                     ) VALUES (
-                        @id, @created, @title, @kind, @mode, @style,
+                        @id, @created, @title, @kind, @style,
                         @author, @imageModels, @splitWriter, @note,
-                        @sparks, @sourcePrompt, @pages, @cost, @localJobs, @planningTrace,
+                        @sourcePrompt, @pages, @cost, @localJobs, @details,
                         @status, @errorMessage
                     )
                     ON CONFLICT(id) DO UPDATE SET
                         created_at_utc = excluded.created_at_utc,
                         title = excluded.title,
                         kind = excluded.kind,
-                        mode = excluded.mode,
                         style_label = excluded.style_label,
                         author_model = excluded.author_model,
                         image_models_json = excluded.image_models_json,
                         split_writer_model = excluded.split_writer_model,
                         studio_note = excluded.studio_note,
-                        sparks_json = excluded.sparks_json,
                         source_prompt = excluded.source_prompt,
                         pages_json = excluded.pages_json,
                         estimated_cost_usd = excluded.estimated_cost_usd,
                         local_job_ids_json = excluded.local_job_ids_json,
-                        planning_trace_json = excluded.planning_trace_json,
+                        details_json = excluded.details_json,
                         status = excluded.status,
                         error_message = excluded.error_message;
                     """;
@@ -474,18 +903,16 @@ namespace MultiImageClient
                 cmd.Parameters.AddWithValue("@created", createdAt);
                 cmd.Parameters.AddWithValue("@title", title);
                 cmd.Parameters.AddWithValue("@kind", kind);
-                cmd.Parameters.AddWithValue("@mode", mode);
                 cmd.Parameters.AddWithValue("@style", styleLabel);
                 cmd.Parameters.AddWithValue("@author", authorModel);
                 cmd.Parameters.AddWithValue("@imageModels", JsonSerializer.Serialize(imageModels));
                 cmd.Parameters.AddWithValue("@splitWriter", splitWriter);
                 cmd.Parameters.AddWithValue("@note", studioNote);
-                cmd.Parameters.AddWithValue("@sparks", JsonSerializer.Serialize(sparks));
                 cmd.Parameters.AddWithValue("@sourcePrompt", sourcePrompt);
                 cmd.Parameters.AddWithValue("@pages", JsonSerializer.Serialize(pages));
                 cmd.Parameters.AddWithValue("@cost", input.EstimatedCostUsd);
                 cmd.Parameters.AddWithValue("@localJobs", JsonSerializer.Serialize(localJobIds));
-                cmd.Parameters.AddWithValue("@planningTrace", planningTraceJson);
+                cmd.Parameters.AddWithValue("@details", detailsJson);
                 cmd.Parameters.AddWithValue("@status", status);
                 cmd.Parameters.AddWithValue("@errorMessage", errorMessage);
                 cmd.ExecuteNonQuery();
@@ -508,13 +935,13 @@ namespace MultiImageClient
             return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
         }
 
-        public StudioCreationsPage ListCreations(string filter = "all", int limit = 25, string? beforeCreatedUtc = null)
+        public StudioCreationsPage ListCreations(string filter = "all", int limit = 30, string? beforeCreatedUtc = null)
         {
             var cleanFilter = (filter ?? "all").Trim().ToLowerInvariant();
             if (!AllowedFilters.Contains(cleanFilter))
                 throw new InvalidDataException($"Unknown filter '{filter}'. Expected unread, all, or loved.");
-            if (limit < 1 || limit > MaxPageSize)
-                throw new InvalidDataException($"limit must be between 1 and {MaxPageSize}.");
+            if (limit < 1)
+                throw new InvalidDataException("limit must be >= 1.");
 
             string? normalizedBefore = null;
             if (!string.IsNullOrWhiteSpace(beforeCreatedUtc))
@@ -556,11 +983,11 @@ namespace MultiImageClient
             cmd.CommandText =
                 $"""
                 SELECT
-                    id, created_at_utc, title, kind, mode, style_label,
+                    id, created_at_utc, title, kind, style_label,
                     author_model, image_models_json, split_writer_model, studio_note,
-                    sparks_json, source_prompt, pages_json, estimated_cost_usd,
+                    source_prompt, pages_json, estimated_cost_usd,
                     local_job_ids_json, seen_at_utc, rating, rating_updated_at_utc,
-                    planning_trace_json, status, error_message
+                    details_json, status, error_message
                 FROM studio_creations
                 {whereSql}
                 ORDER BY created_at_utc DESC, id DESC
@@ -568,7 +995,7 @@ namespace MultiImageClient
                 """;
             cmd.Parameters.AddWithValue("@limit", limit);
 
-            var rawRows = new List<(string Id, string CreatedAt, string Title, string Kind, string Mode, string Style, string Author, string ImageModelsJson, string SplitWriter, string Note, string SparksJson, string SourcePrompt, string PagesJson, double Cost, string LocalJobsJson, string? SeenAt, string Rating, string? RatingAt, string PlanningTraceJson, string Status, string ErrorMessage)>();
+            var rawRows = new List<(string Id, string CreatedAt, string Title, string Kind, string Style, string Author, string ImageModelsJson, string SplitWriter, string Note, string SourcePrompt, string PagesJson, double Cost, string LocalJobsJson, string? SeenAt, string Rating, string? RatingAt, string DetailsJson, string Status, string ErrorMessage)>();
             using (var reader = cmd.ExecuteReader())
             {
                 while (reader.Read())
@@ -585,16 +1012,14 @@ namespace MultiImageClient
                         reader.GetString(8),
                         reader.GetString(9),
                         reader.GetString(10),
-                        reader.GetString(11),
+                        reader.GetDouble(11),
                         reader.GetString(12),
-                        reader.GetDouble(13),
+                        reader.IsDBNull(13) ? null : reader.GetString(13),
                         reader.GetString(14),
                         reader.IsDBNull(15) ? null : reader.GetString(15),
                         reader.GetString(16),
-                        reader.IsDBNull(17) ? null : reader.GetString(17),
-                        reader.GetString(18),
-                        reader.GetString(19),
-                        reader.GetString(20)));
+                        reader.GetString(17),
+                        reader.GetString(18)));
                 }
             }
 
@@ -604,13 +1029,11 @@ namespace MultiImageClient
                 CreatedAtUtc: r.CreatedAt,
                 Title: r.Title,
                 Kind: r.Kind,
-                Mode: r.Mode,
                 StyleLabel: r.Style,
                 AuthorModel: r.Author,
                 ImageModels: JsonSerializer.Deserialize<List<string>>(r.ImageModelsJson, ReadJsonOptions) ?? new List<string>(),
                 SplitWriterModel: r.SplitWriter,
                 StudioNote: r.Note,
-                Sparks: JsonSerializer.Deserialize<List<string>>(r.SparksJson, ReadJsonOptions) ?? new List<string>(),
                 SourcePrompt: r.SourcePrompt,
                 Pages: JsonSerializer.Deserialize<List<StudioPageInput>>(r.PagesJson, ReadJsonOptions) ?? new List<StudioPageInput>(),
                 EstimatedCostUsd: r.Cost,
@@ -619,7 +1042,7 @@ namespace MultiImageClient
                 Rating: r.Rating,
                 RatingUpdatedAtUtc: r.RatingAt,
                 Replies: repliesByCreation.TryGetValue(r.Id, out var list) ? list : Array.Empty<StudioCreationReply>(),
-                PlanningTrace: ParsePlanningTrace(r.PlanningTraceJson),
+                Details: ParseDetails(r.DetailsJson),
                 Status: r.Status,
                 ErrorMessage: r.ErrorMessage)).ToList();
 
@@ -635,11 +1058,11 @@ namespace MultiImageClient
             cmd.CommandText =
                 """
                 SELECT
-                    id, created_at_utc, title, kind, mode, style_label,
+                    id, created_at_utc, title, kind, style_label,
                     author_model, image_models_json, split_writer_model, studio_note,
-                    sparks_json, source_prompt, pages_json, estimated_cost_usd,
+                    source_prompt, pages_json, estimated_cost_usd,
                     local_job_ids_json, seen_at_utc, rating, rating_updated_at_utc,
-                    planning_trace_json, status, error_message
+                    details_json, status, error_message
                 FROM studio_creations
                 WHERE id = @id
                 LIMIT 1;
@@ -652,23 +1075,21 @@ namespace MultiImageClient
             var createdAt = reader.GetString(1);
             var title = reader.GetString(2);
             var kind = reader.GetString(3);
-            var mode = reader.GetString(4);
-            var style = reader.GetString(5);
-            var author = reader.GetString(6);
-            var imageModelsJson = reader.GetString(7);
-            var splitWriter = reader.GetString(8);
-            var note = reader.GetString(9);
-            var sparksJson = reader.GetString(10);
-            var sourcePrompt = reader.GetString(11);
-            var pagesJson = reader.GetString(12);
-            var cost = reader.GetDouble(13);
-            var localJobsJson = reader.GetString(14);
-            var seenAt = reader.IsDBNull(15) ? null : reader.GetString(15);
-            var rating = reader.GetString(16);
-            var ratingAt = reader.IsDBNull(17) ? null : reader.GetString(17);
-            var planningTraceJson = reader.GetString(18);
-            var status = reader.GetString(19);
-            var errorMessage = reader.GetString(20);
+            var style = reader.GetString(4);
+            var author = reader.GetString(5);
+            var imageModelsJson = reader.GetString(6);
+            var splitWriter = reader.GetString(7);
+            var note = reader.GetString(8);
+            var sourcePrompt = reader.GetString(9);
+            var pagesJson = reader.GetString(10);
+            var cost = reader.GetDouble(11);
+            var localJobsJson = reader.GetString(12);
+            var seenAt = reader.IsDBNull(13) ? null : reader.GetString(13);
+            var rating = reader.GetString(14);
+            var ratingAt = reader.IsDBNull(15) ? null : reader.GetString(15);
+            var detailsJson = reader.GetString(16);
+            var status = reader.GetString(17);
+            var errorMessage = reader.GetString(18);
             reader.Close();
 
             var repliesByCreation = FetchRepliesByCreation(conn, new[] { rowId });
@@ -677,13 +1098,11 @@ namespace MultiImageClient
                 CreatedAtUtc: createdAt,
                 Title: title,
                 Kind: kind,
-                Mode: mode,
                 StyleLabel: style,
                 AuthorModel: author,
                 ImageModels: JsonSerializer.Deserialize<List<string>>(imageModelsJson, ReadJsonOptions) ?? new List<string>(),
                 SplitWriterModel: splitWriter,
                 StudioNote: note,
-                Sparks: JsonSerializer.Deserialize<List<string>>(sparksJson, ReadJsonOptions) ?? new List<string>(),
                 SourcePrompt: sourcePrompt,
                 Pages: JsonSerializer.Deserialize<List<StudioPageInput>>(pagesJson, ReadJsonOptions) ?? new List<StudioPageInput>(),
                 EstimatedCostUsd: cost,
@@ -692,7 +1111,7 @@ namespace MultiImageClient
                 Rating: rating,
                 RatingUpdatedAtUtc: ratingAt,
                 Replies: repliesByCreation.TryGetValue(rowId, out var list) ? list : Array.Empty<StudioCreationReply>(),
-                PlanningTrace: ParsePlanningTrace(planningTraceJson),
+                Details: ParseDetails(detailsJson),
                 Status: status,
                 ErrorMessage: errorMessage);
         }
@@ -799,7 +1218,7 @@ namespace MultiImageClient
         public StudioCreationReply? AddReply(string creationId, string? body)
         {
             var cleanId = ValidateCreationId(creationId);
-            var cleanBody = ValidateRequiredText(body, "body", MaxBodyChars);
+            var cleanBody = ValidateRequiredText(body, "body");
             lock (_writeGate)
             {
                 using var conn = OpenConnection();
@@ -840,7 +1259,7 @@ namespace MultiImageClient
 
         public StudioIdea AddIdea(string? body)
         {
-            var cleanBody = ValidateRequiredText(body, "body", MaxBodyChars);
+            var cleanBody = ValidateRequiredText(body, "body");
             lock (_writeGate)
             {
                 using var conn = OpenConnection();
@@ -865,8 +1284,8 @@ namespace MultiImageClient
 
         public IReadOnlyList<StudioIdea> ListIdeas(int limit = 25)
         {
-            if (limit < 1 || limit > MaxPageSize)
-                throw new InvalidDataException($"limit must be between 1 and {MaxPageSize}.");
+            if (limit < 1)
+                throw new InvalidDataException("limit must be >= 1.");
             using var conn = OpenConnection();
             VerifySchemaVersion(conn);
             using var cmd = conn.CreateCommand();
@@ -895,8 +1314,8 @@ namespace MultiImageClient
 
         public StudioFeedbackPayload GetFeedback(bool unconsumedOnly = true, int limit = 25)
         {
-            if (limit < 1 || limit > MaxPageSize)
-                throw new InvalidDataException($"limit must be between 1 and {MaxPageSize}.");
+            if (limit < 1)
+                throw new InvalidDataException("limit must be >= 1.");
             using var conn = OpenConnection();
             VerifySchemaVersion(conn);
 
@@ -957,7 +1376,7 @@ namespace MultiImageClient
             {
                 cmd.CommandText =
                     """
-                    SELECT id, title, kind, mode, style_label, rating, rating_updated_at_utc
+                    SELECT id, title, kind, style_label, rating, rating_updated_at_utc
                     FROM studio_creations
                     WHERE rating != ''
                     ORDER BY rating_updated_at_utc DESC, created_at_utc DESC
@@ -973,8 +1392,7 @@ namespace MultiImageClient
                         reader.GetString(2),
                         reader.GetString(3),
                         reader.GetString(4),
-                        reader.GetString(5),
-                        reader.IsDBNull(6) ? null : reader.GetString(6)));
+                        reader.IsDBNull(5) ? null : reader.GetString(5)));
                 }
             }
 
@@ -990,8 +1408,8 @@ namespace MultiImageClient
             if (!string.IsNullOrWhiteSpace(creationId))
                 cleanCreationId = ValidateCreationId(creationId);
 
-            var cleanIdeaIds = (ideaIds ?? Array.Empty<long>()).Where(id => id > 0).Distinct().Take(100).ToList();
-            var cleanReplyIds = (replyIds ?? Array.Empty<long>()).Where(id => id > 0).Distinct().Take(100).ToList();
+            var cleanIdeaIds = (ideaIds ?? Array.Empty<long>()).Where(id => id > 0).Distinct().ToList();
+            var cleanReplyIds = (replyIds ?? Array.Empty<long>()).Where(id => id > 0).Distinct().ToList();
 
             lock (_writeGate)
             {
@@ -1050,9 +1468,9 @@ namespace MultiImageClient
             object? renderJobMeta = null)
         {
             var cleanId = ValidateCreationId(creationId);
-            var cleanJobId = ValidateRequiredText(jobId, "jobId", 64);
-            if (!double.IsFinite(addedCostUsd) || addedCostUsd < 0 || addedCostUsd > 500)
-                throw new InvalidDataException("addedCostUsd must be between 0 and 500.");
+            var cleanJobId = ValidateRequiredText(jobId, "jobId");
+            if (!double.IsFinite(addedCostUsd) || addedCostUsd < 0)
+                throw new InvalidDataException("addedCostUsd must be a finite number >= 0.");
 
             lock (_writeGate)
             {
@@ -1063,7 +1481,7 @@ namespace MultiImageClient
                 string imageModelsJson;
                 string pagesJson;
                 string localJobsJson;
-                string planningTraceJson;
+                string detailsJson;
                 double existingCost;
                 using (var readCmd = conn.CreateCommand())
                 {
@@ -1071,7 +1489,7 @@ namespace MultiImageClient
                     readCmd.CommandText =
                         """
                         SELECT image_models_json, pages_json, local_job_ids_json,
-                               estimated_cost_usd, planning_trace_json
+                               estimated_cost_usd, details_json
                         FROM studio_creations
                         WHERE id = @id
                         LIMIT 1;
@@ -1084,14 +1502,11 @@ namespace MultiImageClient
                     pagesJson = r.GetString(1);
                     localJobsJson = r.GetString(2);
                     existingCost = r.GetDouble(3);
-                    planningTraceJson = r.GetString(4);
+                    detailsJson = r.GetString(4);
                 }
 
                 var pages = JsonSerializer.Deserialize<List<StudioPageInput>>(pagesJson, ReadJsonOptions) ?? new List<StudioPageInput>();
                 var nextPageNum = pages.Count + 1;
-                if (nextPageNum > MaxCreationPages)
-                    throw new InvalidDataException($"Image creation already has the maximum of {MaxCreationPages} pages/takes.");
-
                 var validatedList = ValidatePages(new[] { page with { PageNum = nextPageNum } }, allowEmpty: false);
                 var validatedPage = validatedList[0];
                 pages.Add(validatedPage);
@@ -1109,7 +1524,7 @@ namespace MultiImageClient
                     localJobs.Add(cleanJobId);
                 }
 
-                var updatedTraceJson = AppendRenderJobToPlanningTrace(planningTraceJson, renderJobMeta);
+                var updatedDetailsJson = AppendRenderJobToDetails(detailsJson, renderJobMeta, nextPageNum);
                 var nextCost = Math.Round(existingCost + addedCostUsd, 4);
 
                 using (var upd = conn.CreateCommand())
@@ -1122,7 +1537,7 @@ namespace MultiImageClient
                             image_models_json = @imageModels,
                             local_job_ids_json = @localJobs,
                             estimated_cost_usd = @cost,
-                            planning_trace_json = @trace,
+                            details_json = @details,
                             status = 'published',
                             error_message = ''
                         WHERE id = @id;
@@ -1131,7 +1546,7 @@ namespace MultiImageClient
                     upd.Parameters.AddWithValue("@imageModels", JsonSerializer.Serialize(imageModels));
                     upd.Parameters.AddWithValue("@localJobs", JsonSerializer.Serialize(localJobs));
                     upd.Parameters.AddWithValue("@cost", nextCost);
-                    upd.Parameters.AddWithValue("@trace", updatedTraceJson);
+                    upd.Parameters.AddWithValue("@details", updatedDetailsJson);
                     upd.Parameters.AddWithValue("@id", cleanId);
                     upd.ExecuteNonQuery();
                 }
@@ -1142,39 +1557,46 @@ namespace MultiImageClient
             return GetCreation(cleanId);
         }
 
-        private static string AppendRenderJobToPlanningTrace(string existingJson, object? renderJobMeta)
+        private static string AppendRenderJobToDetails(string existingJson, object? renderJobMeta, int pageNum)
         {
             if (renderJobMeta == null) return existingJson;
-            Dictionary<string, object?> traceObj;
+            Dictionary<string, object?> detailsObj;
             if (string.IsNullOrWhiteSpace(existingJson))
             {
-                traceObj = new Dictionary<string, object?>(StringComparer.Ordinal);
+                detailsObj = new Dictionary<string, object?>(StringComparer.Ordinal);
             }
             else
             {
                 using var doc = JsonDocument.Parse(existingJson);
                 if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                    return existingJson;
-                traceObj = new Dictionary<string, object?>(StringComparer.Ordinal);
+                    throw new InvalidDataException("Stored details_json is not a JSON object.");
+                detailsObj = new Dictionary<string, object?>(StringComparer.Ordinal);
                 foreach (var prop in doc.RootElement.EnumerateObject())
                 {
-                    traceObj[prop.Name] = prop.Value.Clone();
+                    detailsObj[prop.Name] = prop.Value.Clone();
                 }
             }
 
             var renderJobs = new List<JsonElement>();
-            if (traceObj.TryGetValue("renderJobs", out var existingJobsObj)
+            if (detailsObj.TryGetValue("renderJobs", out var existingJobsObj)
                 && existingJobsObj is JsonElement existingJobsEl
                 && existingJobsEl.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in existingJobsEl.EnumerateArray())
                     renderJobs.Add(item.Clone());
             }
-            renderJobs.Add(JsonSerializer.SerializeToElement(renderJobMeta));
-            traceObj["renderJobs"] = renderJobs;
 
-            var serialized = JsonSerializer.Serialize(traceObj);
-            return serialized.Length <= MaxPlanningTraceChars ? serialized : existingJson;
+            var metaDict = new Dictionary<string, object?>(StringComparer.Ordinal);
+            using (var metaDoc = JsonDocument.Parse(JsonSerializer.Serialize(renderJobMeta)))
+            {
+                foreach (var prop in metaDoc.RootElement.EnumerateObject())
+                    metaDict[prop.Name] = prop.Value.Clone();
+            }
+            metaDict["pageNum"] = pageNum;
+            renderJobs.Add(JsonSerializer.SerializeToElement(metaDict));
+            detailsObj["renderJobs"] = renderJobs;
+
+            return JsonSerializer.Serialize(detailsObj);
         }
     }
 }

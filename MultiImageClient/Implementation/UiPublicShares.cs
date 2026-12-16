@@ -340,7 +340,7 @@ namespace MultiImageClient
                 throw new InvalidOperationException("Select an image model for this series share.");
             var firstSplit = parts[0].Split ?? throw new InvalidDataException("The first part is missing split metadata.");
             var expectedCount = firstSplit.Count;
-            if (expectedCount < 2 || expectedCount > PromptSplit.MaxImages || parts.Count != expectedCount)
+            if (expectedCount < 2 || parts.Count != expectedCount)
                 throw new InvalidOperationException($"This series has {parts.Count} part(s), but its plan expects {expectedCount}.");
             if (imageIndices == null || imageIndices.Count != expectedCount)
                 throw new InvalidOperationException($"Select exactly one image per page ({expectedCount} pages).");

@@ -35,15 +35,32 @@ public sealed class UiStudioTests
 
     private static StudioCreationUpsert SampleCreation(string id = "st-001", string kind = "comic", int pages = 2)
     {
-        using var traceDoc = JsonDocument.Parse(
+        using var detailsDoc = JsonDocument.Parse(
             """
             {
-              "triggeredBy": "schedule",
-              "planningNotes": "Chose the flood diary spark after rejecting a static diagram.",
-              "ideationSteps": [
-                { "stepIndex": 1, "thinking": "Checking historical sea wall heights.", "toolCalls": [{ "name": "search_web", "summary": "1953 sea wall" }] }
+              "teaser": "A seawall diary meets three years later.",
+              "sources": [
+                { "category": "my writing", "id": "note:1", "label": "1953 flood diary", "year": 2024, "url": "", "imageUrl": "" }
               ],
-              "splitPlan": { "model": "manager-gemini-4-neon", "imageCount": 2, "suggestedShape": "portrait", "reason": "Before and after eras" }
+              "renderJobs": [
+                { "jobId": "abc123", "pageNum": 1, "generator": "google3", "role": "primary", "detail": "high", "size": "1024x1536", "costUsd": 0.058, "ok": true }
+              ],
+              "sections": [
+                {
+                  "title": "Run & Parameters",
+                  "badge": "Gemini 4 Neon · 2:3",
+                  "blocks": [
+                    { "type": "kv", "items": [["Triggered by", "schedule"], ["Aspect ratio", "2:3"]] }
+                  ]
+                },
+                {
+                  "title": "Model Reasoning",
+                  "badge": "1 block",
+                  "blocks": [
+                    { "type": "code", "label": "Gemini 4 Neon", "text": "Checking historical sea wall heights." }
+                  ]
+                }
+              ]
             }
             """);
         return new(
@@ -51,13 +68,11 @@ public sealed class UiStudioTests
             CreatedAtUtc: "2026-12-10T18:00:00Z",
             Title: kind == "comic" ? "After the Sea Wall Held" : "Far Side Bench",
             Kind: kind,
-            Mode: kind == "comic" ? "Historical Echo" : "Single-Panel Wit",
             StyleLabel: kind == "comic" ? "1970s Marvel" : "Far Side Single Panel",
-            AuthorModel: "gemini-4-neon-xhigh",
+            AuthorModel: "gemini-4-neon",
             ImageModels: new[] { "google3" },
             SplitWriterModel: kind == "comic" ? "manager-gemini-4-neon" : "",
             StudioNote: "Question from the night watch.",
-            Sparks: new[] { "1953 flood diary", "Bay seawall" },
             SourcePrompt: "A town prepares for a flood and shows life three years later.",
             Pages: Enumerable.Range(1, pages).Select(i => new StudioPageInput(
                 PageNum: i,
@@ -69,24 +84,49 @@ public sealed class UiStudioTests
                 Generator: "google3")).ToList(),
             EstimatedCostUsd: 0.116,
             LocalJobIds: new[] { "abc123" },
-            PlanningTrace: traceDoc.RootElement.Clone());
+            Details: detailsDoc.RootElement.Clone());
     }
 
     [Fact]
-    public void StorePersistsCreationsPreservesRatingsAndTracksFeedbackAcrossReopen()
+    public void OpenAspectRatioMappingSupportsArbitraryPositiveRatios()
+    {
+        Assert.True(UiShapeMapping.IsKnownShape("4:1"));
+        Assert.True(UiShapeMapping.IsKnownShape("1:8"));
+        Assert.True(UiShapeMapping.IsKnownShape("4:5"));
+        Assert.True(UiShapeMapping.IsKnownShape("21:9"));
+        Assert.False(UiShapeMapping.IsKnownShape("0:4"));
+        Assert.False(UiShapeMapping.IsKnownShape("-2:3"));
+        Assert.False(UiShapeMapping.IsKnownShape("tallish"));
+
+        Assert.Equal("4:1", UiShapeMapping.GoogleAspect("4:1", includeExtremeRatios: true));
+        Assert.Equal("21:9", UiShapeMapping.GoogleAspect("4:1", includeExtremeRatios: false));
+        Assert.Equal("4:5", UiShapeMapping.GoogleAspect("4:5", includeExtremeRatios: true));
+        Assert.Equal("21:9", UiShapeMapping.GrokAspect("21:9"));
+        Assert.Equal("1536x1024", UiShapeMapping.Gpt1Size("16:9"));
+        Assert.Equal("1024x1536", UiShapeMapping.Gpt1Size("2:3"));
+        Assert.Equal("1024x1024", UiShapeMapping.Gpt1Size("1:1"));
+        var gpt2 = UiShapeMapping.Gpt2Size("4:5", "high");
+        Assert.True(GptImage2Generator.TryNormalizeSize(gpt2, out var normGpt2, out _, out _) && normGpt2 == gpt2);
+        Assert.Equal("3072x1024", UiShapeMapping.IdeogramV46Size("3:1", "high"));
+        Assert.Equal("5120x2880", UiShapeMapping.IdeogramV46Size("16:9", "max"));
+    }
+
+    [Fact]
+    public void StorePersistsCreationsPreservesRatingsAndSupportsUncappedPagesAndLimits()
     {
         using var tmp = new TempStudioDir();
         var store = new UiStudioStore(tmp.DbPath);
 
         Assert.Equal(1, store.UpsertCreation(SampleCreation("st-a", "comic", 3)));
         Assert.Equal(2, store.UpsertCreation(SampleCreation("st-b", "single", 1)));
+        // Uncapped page count (> old 24 cap) and cost (> old 500 cap) work cleanly
+        Assert.Equal(3, store.UpsertCreation(SampleCreation("st-big", "comic", 30) with { EstimatedCostUsd = 650.0 }));
 
         var (foundSeen, seenAt, unreadAfterSeen) = store.MarkSeen("st-a");
         Assert.True(foundSeen);
         Assert.False(string.IsNullOrEmpty(seenAt));
-        Assert.Equal(1, unreadAfterSeen);
+        Assert.Equal(2, unreadAfterSeen);
 
-        // Idempotent MarkSeen preserves original timestamp
         var (_, seenAt2, _) = store.MarkSeen("st-a");
         Assert.Equal(seenAt, seenAt2);
 
@@ -94,16 +134,14 @@ public sealed class UiStudioTests
         Assert.True(foundRating);
         Assert.Equal("love", rating);
 
-        // Upsert on existing image creation preserves seen_at_utc and rating
         var updatedCreation = SampleCreation("st-a", "comic", 3) with { Title = "Revised Title" };
-        Assert.Equal(1, store.UpsertCreation(updatedCreation));
+        Assert.Equal(2, store.UpsertCreation(updatedCreation));
 
         var reply = store.AddReply("st-b", "Turn page 2 into an aftermath museum tour.");
         Assert.NotNull(reply);
         var idea = store.AddIdea("Draw a Victorian weather bureau predicting meme tides.");
         Assert.Equal("queued", idea.Status);
 
-        // Reopen DB cleanly from disk
         var reopened = new UiStudioStore(tmp.DbPath);
         var fetched = reopened.GetCreation("st-a");
         Assert.NotNull(fetched);
@@ -111,13 +149,17 @@ public sealed class UiStudioTests
         Assert.Equal("love", fetched.Rating);
         Assert.Equal(seenAt, fetched.SeenAtUtc);
         Assert.Equal(3, fetched.Pages.Count);
-        Assert.True(fetched.PlanningTrace.HasValue);
-        Assert.Equal("Before and after eras", fetched.PlanningTrace!.Value.GetProperty("splitPlan").GetProperty("reason").GetString());
+        Assert.True(fetched.Details.HasValue);
+        Assert.Equal("A seawall diary meets three years later.", fetched.Details!.Value.GetProperty("teaser").GetString());
+
+        // Uncapped limit (> old 50 cap) works cleanly
+        var all = reopened.ListCreations("all", 200);
+        Assert.Equal(3, all.Creations.Count);
+        Assert.Equal(30, reopened.GetCreation("st-big")!.Pages.Count);
 
         var loved = reopened.ListCreations("loved", 10);
         Assert.Single(loved.Creations);
         Assert.Equal("st-a", loved.Creations[0].Id);
-        Assert.Equal(0, loved.UnreadCount);
 
         var feedback = reopened.GetFeedback(unconsumedOnly: true, limit: 25);
         Assert.Single(feedback.Ideas);
@@ -148,31 +190,11 @@ public sealed class UiStudioTests
         var store = new UiStudioStore(tmp.DbPath);
 
         Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("bad id!")));
-        using (var badTraceDoc = JsonDocument.Parse("[1, 2, 3]"))
+        using (var badDetailsDoc = JsonDocument.Parse("[1, 2, 3]"))
         {
-            Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("st-bad-trace") with
+            Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("st-bad-details") with
             {
-                PlanningTrace = badTraceDoc.RootElement.Clone(),
-            }));
-        }
-        var largeValidString = JsonSerializer.Serialize(new { padding = new string('x', 250_000) });
-        using (var largeValidDoc = JsonDocument.Parse(largeValidString))
-        {
-            store.UpsertCreation(SampleCreation("st-large-trace") with
-            {
-                PlanningTrace = largeValidDoc.RootElement.Clone(),
-            });
-            var storedLarge = store.GetCreation("st-large-trace");
-            Assert.NotNull(storedLarge);
-            Assert.True(storedLarge!.PlanningTrace.HasValue);
-            Assert.Equal(250_000, storedLarge.PlanningTrace!.Value.GetProperty("padding").GetString()!.Length);
-        }
-        var giantString = JsonSerializer.Serialize(new { padding = new string('x', 515_000) });
-        using (var giantDoc = JsonDocument.Parse(giantString))
-        {
-            Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("st-huge-trace") with
-            {
-                PlanningTrace = giantDoc.RootElement.Clone(),
+                Details = badDetailsDoc.RootElement.Clone(),
             }));
         }
         Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("st-bad-url") with
@@ -184,12 +206,11 @@ public sealed class UiStudioTests
             Pages = Array.Empty<StudioPageInput>(),
         }));
         Assert.Throws<InvalidDataException>(() => store.ListCreations("bogus", 10));
-        Assert.Throws<InvalidDataException>(() => store.ListCreations("all", 99));
+        Assert.Throws<InvalidDataException>(() => store.ListCreations("all", 0));
         Assert.Throws<InvalidDataException>(() => store.SetRating("st-x", "great"));
         Assert.Throws<InvalidDataException>(() => store.AddIdea("   "));
         Assert.Null(store.AddReply("missing-creation", "hello"));
 
-        // Wrong status or empty published fails closed
         Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("st-bad-status") with
         {
             Status = "unknown",
@@ -200,7 +221,6 @@ public sealed class UiStudioTests
             Pages = Array.Empty<StudioPageInput>(),
         }));
 
-        // Rejected image creations can persist with zero rendered pages and surface their exact reason
         store.UpsertCreation(SampleCreation("st-rejected-1", "single", 1) with
         {
             Pages = Array.Empty<StudioPageInput>(),
@@ -213,7 +233,6 @@ public sealed class UiStudioTests
         Assert.Contains("safety system", rejected.ErrorMessage);
         Assert.Empty(rejected.Pages);
 
-        // Wrong schema_version fails closed on reopen
         var csb = new SqliteConnectionStringBuilder { DataSource = tmp.DbPath, Pooling = false };
         using (var conn = new SqliteConnection(csb.ConnectionString))
         {
@@ -223,6 +242,108 @@ public sealed class UiStudioTests
             cmd.ExecuteNonQuery();
         }
         Assert.Throws<InvalidDataException>(() => new UiStudioStore(tmp.DbPath));
+    }
+
+    // One-shot migration test for Commit 1; deleted in Commit 2 alongside MigrateV4ToV5IfNeeded.
+    [Fact]
+    public void MigratesV4DatabaseLosslesslyToV5AndPreservesReplies()
+    {
+        using var tmp = new TempStudioDir();
+        GenerationArchive.EnsureSqliteAvailable();
+        var csb = new SqliteConnectionStringBuilder { DataSource = tmp.DbPath, Pooling = false };
+        using (var conn = new SqliteConnection(csb.ConnectionString))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText =
+                """
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO meta (key, value) VALUES ('schema_version', '4');
+                CREATE TABLE studio_creations (
+                    id TEXT PRIMARY KEY,
+                    created_at_utc TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    style_label TEXT NOT NULL,
+                    author_model TEXT NOT NULL,
+                    image_models_json TEXT NOT NULL,
+                    split_writer_model TEXT NOT NULL DEFAULT '',
+                    studio_note TEXT NOT NULL,
+                    sparks_json TEXT NOT NULL,
+                    source_prompt TEXT NOT NULL,
+                    pages_json TEXT NOT NULL,
+                    estimated_cost_usd REAL NOT NULL DEFAULT 0,
+                    local_job_ids_json TEXT NOT NULL DEFAULT '[]',
+                    planning_trace_json TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'published',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    seen_at_utc TEXT,
+                    rating TEXT NOT NULL DEFAULT '',
+                    rating_updated_at_utc TEXT
+                );
+                CREATE TABLE studio_creation_replies (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    creation_id TEXT NOT NULL REFERENCES studio_creations(id) ON DELETE CASCADE,
+                    created_at_utc TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    consumed_at_utc TEXT,
+                    consumed_by_creation_id TEXT
+                );
+                CREATE TABLE studio_ideas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at_utc TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    consumed_at_utc TEXT,
+                    consumed_by_creation_id TEXT
+                );
+                INSERT INTO studio_creations (
+                    id, created_at_utc, title, kind, mode, style_label, author_model,
+                    image_models_json, split_writer_model, studio_note, sparks_json, source_prompt,
+                    pages_json, estimated_cost_usd, local_job_ids_json, planning_trace_json,
+                    status, error_message, seen_at_utc, rating, rating_updated_at_utc
+                ) VALUES (
+                    'st-old-1', '2026-12-01T10:00:00Z', 'Legacy Print', 'single', 'Historical Echo',
+                    'Woodcut', 'opus', '["google3"]', '', 'An old note.', '["1920 bridge"]', 'Draw a bridge.',
+                    '[{"pageNum":1,"title":"Legacy Print","imageUrl":"https://f004.backblazeb2.com/file/b/1.png","prompt":"Draw a bridge.","width":1024,"height":1024,"generator":"google3"}]',
+                    0.06, '["job-old-1"]',
+                    '{"teaser":"Bridge across time","triggeredBy":"schedule","styleNote":"Carved ink","planningNotes":"Checked bridge history.","contextSummary":{"notes":["Old note about bridge"]},"renderJobs":[{"jobId":"job-old-1","pageNum":1,"generator":"google3","ok":true}]}',
+                    'published', '', '2026-12-02T00:00:00Z', 'love', '2026-12-02T00:00:00Z'
+                );
+                INSERT INTO studio_creation_replies (creation_id, created_at_utc, body)
+                VALUES ('st-old-1', '2026-12-02T01:00:00Z', 'Make a sequel.');
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        var migrated = new UiStudioStore(tmp.DbPath);
+        var item = migrated.GetCreation("st-old-1");
+        Assert.NotNull(item);
+        Assert.Equal("claude-opus-5-5", item!.AuthorModel);
+        Assert.Equal("love", item.Rating);
+        Assert.Single(item.Replies);
+        Assert.Equal("Make a sequel.", item.Replies[0].Body);
+        Assert.True(item.Details.HasValue);
+        var d = item.Details!.Value;
+        Assert.Equal("Bridge across time", d.GetProperty("teaser").GetString());
+        Assert.Equal("1920 bridge", d.GetProperty("sources")[0].GetProperty("label").GetString());
+        Assert.Equal(1, d.GetProperty("renderJobs").GetArrayLength());
+        Assert.True(d.GetProperty("sections").GetArrayLength() >= 4);
+
+        using (var conn = new SqliteConnection(csb.ConnectionString))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT name FROM pragma_table_info('studio_creations');";
+            using var r = cmd.ExecuteReader();
+            var cols = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            while (r.Read()) cols.Add(r.GetString(0));
+            Assert.DoesNotContain("mode", cols);
+            Assert.DoesNotContain("sparks_json", cols);
+            Assert.DoesNotContain("planning_trace_json", cols);
+            Assert.Contains("details_json", cols);
+        }
     }
 
     [Fact]
@@ -306,11 +427,9 @@ public sealed class UiStudioTests
         await app.StartAsync();
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
 
-        // 1. Unauthenticated -> 401
         using (var r = await http.GetAsync("/api/admin/studio/creations"))
             Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode);
 
-        // 2. Non-admin member cookie -> 403 on both API and studio.html
         using (var req = new HttpRequestMessage(HttpMethod.Get, "/api/admin/studio/creations"))
         {
             req.Headers.Add("Cookie", $"{auth.SessionCookieName}={memberCookie}");
@@ -324,7 +443,6 @@ public sealed class UiStudioTests
             Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
         }
 
-        // 3. Invalid Bearer -> 401 fail-closed even with valid owner cookie
         using (var req = new HttpRequestMessage(HttpMethod.Get, "/api/admin/studio/creations"))
         {
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "wrong-token");
@@ -333,7 +451,6 @@ public sealed class UiStudioTests
             Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode);
         }
 
-        // 4. Valid Bearer does NOT grant access outside /api/admin/studio/*
         using (var req = new HttpRequestMessage(HttpMethod.Get, "/api/admin/summary"))
         {
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -341,7 +458,6 @@ public sealed class UiStudioTests
             Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode);
         }
 
-        // 5. Valid Bearer publishes image creation & lists it
         var creationJson = JsonSerializer.Serialize(SampleCreation("http-st-1", "single", 1));
         using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations"))
         {
@@ -351,7 +467,6 @@ public sealed class UiStudioTests
             Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         }
 
-        // 6. Owner cookie write without X-Mic-Manage -> 403 CSRF guard
         using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/ideas"))
         {
             req.Headers.Add("Cookie", $"{auth.SessionCookieName}={ownerCookie}");
@@ -360,7 +475,6 @@ public sealed class UiStudioTests
             Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
         }
 
-        // 7. Owner cookie write WITH X-Mic-Manage: 1 -> 200 OK
         using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/ideas"))
         {
             req.Headers.Add("Cookie", $"{auth.SessionCookieName}={ownerCookie}");
@@ -370,11 +484,10 @@ public sealed class UiStudioTests
             Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         }
 
-        // 8. Regenerate route fails closed without runner configured (503) and enforces CSRF (403)
         using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations/http-st-1/regenerate"))
         {
             req.Headers.Add("Cookie", $"{auth.SessionCookieName}={ownerCookie}");
-            req.Content = new StringContent("{\"generator\":\"google3\",\"prompt\":\"hello\"}", Encoding.UTF8, "application/json");
+            req.Content = new StringContent("{\"generator\":\"google3\",\"prompt\":\"hello\",\"detail\":\"high\"}", Encoding.UTF8, "application/json");
             using var r = await http.SendAsync(req);
             Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
         }
@@ -382,7 +495,7 @@ public sealed class UiStudioTests
         {
             req.Headers.Add("Cookie", $"{auth.SessionCookieName}={ownerCookie}");
             req.Headers.Add("X-Mic-Manage", "1");
-            req.Content = new StringContent("{\"generator\":\"google3\",\"prompt\":\"hello\"}", Encoding.UTF8, "application/json");
+            req.Content = new StringContent("{\"generator\":\"google3\",\"prompt\":\"hello\",\"detail\":\"high\"}", Encoding.UTF8, "application/json");
             using var r = await http.SendAsync(req);
             Assert.Equal(HttpStatusCode.ServiceUnavailable, r.StatusCode);
         }
@@ -391,19 +504,14 @@ public sealed class UiStudioTests
     }
 
     [Fact]
-    public void StoreAllowsEmptyModeAndAppendsRegeneratedPagesAtomically()
+    public void StoreAppendsRegeneratedPagesAtomicallyIntoDetailsRenderJobs()
     {
         using var tmp = new TempStudioDir();
         var store = new UiStudioStore(tmp.DbPath);
 
-        // Mode is optional for new AI Art Studio image creations
-        var initial = SampleCreation("st-regen-1", "single", 1) with { Mode = "" };
+        var initial = SampleCreation("st-regen-1", "single", 1);
         store.UpsertCreation(initial);
-        var fetched = store.GetCreation("st-regen-1");
-        Assert.NotNull(fetched);
-        Assert.Equal("", fetched!.Mode);
 
-        // Appending a regenerated take updates pages, imageModels, localJobIds, cost, and planningTrace.renderJobs
         var regenPage = new StudioPageInput(
             PageNum: 1,
             Title: "Regen · GPT Image 2.6 Flare",
@@ -417,7 +525,7 @@ public sealed class UiStudioTests
             regenPage,
             "job-regen-99",
             0.09,
-            new { jobId = "job-regen-99", generator = "gpt26-flare", role = "regenerated", ok = true });
+            new { jobId = "job-regen-99", generator = "gpt26-flare", role = "regenerated", detail = "high", ok = true });
         Assert.NotNull(updated);
         Assert.Equal(2, updated!.Pages.Count);
         Assert.Equal(2, updated.Pages[1].PageNum);
@@ -425,13 +533,12 @@ public sealed class UiStudioTests
         Assert.Contains("gpt26-flare", updated.ImageModels);
         Assert.Contains("job-regen-99", updated.LocalJobIds);
         Assert.True(updated.EstimatedCostUsd > initial.EstimatedCostUsd);
-        Assert.True(updated.PlanningTrace.HasValue);
-        Assert.Equal(1, updated.PlanningTrace!.Value.GetProperty("renderJobs").GetArrayLength());
+        Assert.True(updated.Details.HasValue);
+        Assert.Equal(2, updated.Details!.Value.GetProperty("renderJobs").GetArrayLength());
+        Assert.Equal(2, updated.Details!.Value.GetProperty("renderJobs")[1].GetProperty("pageNum").GetInt32());
 
-        // Appending a regenerated page onto a rejected image creation promotes it to published
         store.UpsertCreation(SampleCreation("st-rejected-regen", "single", 1) with
         {
-            Mode = "",
             Pages = Array.Empty<StudioPageInput>(),
             Status = "rejected",
             ErrorMessage = "upstream safety filter",
@@ -441,13 +548,12 @@ public sealed class UiStudioTests
             regenPage,
             "job-regen-100",
             0.09,
-            new { jobId = "job-regen-100", generator = "gpt26-flare", role = "regenerated", ok = true });
+            new { jobId = "job-regen-100", generator = "gpt26-flare", role = "regenerated", detail = "high", ok = true });
         Assert.NotNull(promoted);
         Assert.Equal("published", promoted!.Status);
         Assert.Equal("", promoted.ErrorMessage);
         Assert.Single(promoted.Pages);
 
-        // Missing image creation returns null
         Assert.Null(store.AppendRegeneratedPage("no-such-creation", regenPage, "job-x", 0.0, null));
     }
 }

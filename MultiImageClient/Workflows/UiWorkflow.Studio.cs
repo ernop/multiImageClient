@@ -18,7 +18,7 @@ namespace MultiImageClient
 {
     public partial class UiWorkflow
     {
-        private const int MaxStudioBodyBytes = 1024 * 1024;
+        private const int MaxStudioBodyBytes = 16 * 1024 * 1024;
         private static readonly Regex StudioSizeRegex = new(@"\A\s*(\d+)x(\d+)\s*\z", RegexOptions.Compiled);
 
         private sealed record StudioRatingRequest(string? Rating);
@@ -87,7 +87,7 @@ namespace MultiImageClient
         {
             if (ctx.Request.ContentLength is > MaxStudioBodyBytes)
             {
-                return (false, default, RejectStudio(ctx, 413, "payload_too_large", "Request payload exceeds 1 MiB limit."));
+                return (false, default, RejectStudio(ctx, 413, "payload_too_large", "Request payload exceeds 16 MiB limit."));
             }
             string raw;
             using (var ms = new MemoryStream())
@@ -97,7 +97,7 @@ namespace MultiImageClient
                 while ((read = await ctx.Request.Body.ReadAsync(buffer, 0, buffer.Length, ctx.RequestAborted)) > 0)
                 {
                     if (ms.Length + read > MaxStudioBodyBytes)
-                        return (false, default, RejectStudio(ctx, 413, "payload_too_large", "Request payload exceeds 1 MiB limit."));
+                        return (false, default, RejectStudio(ctx, 413, "payload_too_large", "Request payload exceeds 16 MiB limit."));
                     ms.Write(buffer, 0, read);
                 }
                 raw = Encoding.UTF8.GetString(ms.ToArray());
@@ -431,11 +431,11 @@ namespace MultiImageClient
 
                 var shape = string.IsNullOrWhiteSpace(req.Shape) ? "auto" : req.Shape.Trim().ToLowerInvariant();
                 if (!UiShapeMapping.IsKnownShape(shape))
-                    return RejectStudio(ctx, 400, "unknown_shape", $"Unknown shape '{shape}'. Expected one of: {string.Join(", ", UiShapeMapping.Shapes)}.");
+                    return RejectStudio(ctx, 400, "unknown_shape", $"Unknown shape '{shape}'. Expected positive integer W:H or one of: {string.Join(", ", UiShapeMapping.Shapes)}.");
 
-                var detail = string.IsNullOrWhiteSpace(req.Detail)
-                    ? (string.Equals(generator, "gpt26-sunburst", StringComparison.Ordinal) ? "standard" : "high")
-                    : req.Detail.Trim().ToLowerInvariant();
+                var detail = (req.Detail ?? "").Trim().ToLowerInvariant();
+                if (detail.Length == 0)
+                    return RejectStudio(ctx, 400, "missing_detail", "detail is required (standard, high, or max).");
                 if (detail is not ("standard" or "high" or "max"))
                     return RejectStudio(ctx, 400, "invalid_detail", "detail must be standard, high, or max.");
 
@@ -501,7 +501,7 @@ namespace MultiImageClient
                     at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 });
 
-                var sourcePageNum = req.SourcePageNum is > 0 and <= 24 ? req.SourcePageNum : null;
+                var sourcePageNum = req.SourcePageNum is > 0 ? req.SourcePageNum : null;
                 var targetCreationId = creation.Id;
                 var genDisplayName = GeneratorPresentation.UiDisplayName(generator);
                 activeJobs[job.Id] = Task.Run(async () =>
@@ -663,9 +663,7 @@ namespace MultiImageClient
             foreach (var rawLine in events)
             {
                 if (string.IsNullOrWhiteSpace(rawLine)) continue;
-                try
-                {
-                    using var doc = JsonDocument.Parse(rawLine);
+                using var doc = JsonDocument.Parse(rawLine);
                     var root = doc.RootElement;
                     if (!root.TryGetProperty("type", out var typeEl)
                         || !string.Equals(typeEl.GetString(), "gen-result", StringComparison.Ordinal))
@@ -721,11 +719,6 @@ namespace MultiImageClient
                     {
                         return (true, imageUrl, size, w, h, costTotal, "");
                     }
-                }
-                catch (JsonException)
-                {
-                    // Skip non-JSON lines if any
-                }
             }
             return (false, "", "", null, null, costTotal, errorText);
         }

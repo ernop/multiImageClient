@@ -3,6 +3,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -10,6 +11,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -27,6 +29,16 @@ namespace MultiImageClient
     {
         public static readonly string[] Shapes = { "auto", "square", "landscape", "portrait", "wide", "tall" };
         public static readonly string[] Details = { "standard", "high", "max" };
+        private static readonly Regex AspectRatioRegex = new(@"\A([1-9]\d*):([1-9]\d*)\z", RegexOptions.Compiled);
+
+        private static readonly (string Name, int Width, int Height)[] IdeogramV464kResolutions =
+        {
+            ("4096x4096", 4096, 4096),
+            ("4800x3200", 4800, 3200),
+            ("3200x4800", 3200, 4800),
+            ("5120x2880", 5120, 2880),
+            ("2880x5120", 2880, 5120),
+        };
 
         private static readonly (string Name, int Width, int Height)[] GrokAspects =
         {
@@ -116,10 +128,23 @@ namespace MultiImageClient
             ("1024x3072", 1024, 3072), ("3072x1024", 3072, 1024),
         };
 
+        public static bool TryParseAspectRatio(string? shape, out int width, out int height)
+        {
+            width = 0;
+            height = 0;
+            var value = (shape ?? "").Trim();
+            var m = AspectRatioRegex.Match(value);
+            if (!m.Success) return false;
+            return int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out width)
+                && int.TryParse(m.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out height)
+                && width > 0
+                && height > 0;
+        }
+
         public static bool IsKnownShape(string shape)
         {
             var value = (shape ?? "").Trim().ToLowerInvariant();
-            return Array.IndexOf(Shapes, value) >= 0;
+            return Array.IndexOf(Shapes, value) >= 0 || TryParseAspectRatio(value, out _, out _);
         }
 
         public static string GrokAspectForInput(int width, int height)
@@ -153,32 +178,15 @@ namespace MultiImageClient
             int inputWidth = 0,
             int inputHeight = 0)
         {
-            var normalizedShape = Norm(shape, Shapes);
             var normalizedDetail = Norm(detail, Details);
+            if (TryParseAspectRatio(shape, out var rw, out var rh))
+            {
+                return Gpt2SizeForRatio(rw, rh, normalizedDetail);
+            }
+            var normalizedShape = Norm(shape, Shapes);
             if (normalizedShape == "auto" && (inputWidth != 0 || inputHeight != 0))
             {
-                var targetPixels = normalizedDetail switch
-                {
-                    "high" => 4194304,
-                    "max" => GptImage2Generator.SizeMaxPixels,
-                    _ => 1048576,
-                };
-                var (width, height) = SizeMatchingInput(
-                    inputWidth,
-                    inputHeight,
-                    targetPixels,
-                    multiple: GptImage2Generator.SizeEdgeMultiple,
-                    maxPixels: GptImage2Generator.SizeMaxPixels,
-                    maxEdgeExclusive: GptImage2Generator.SizeMaxEdge,
-                    maxLongShortRatio: GptImage2Generator.SizeMaxAspectRatio);
-                var requested = $"{width}x{height}";
-                if (!GptImage2Generator.TryNormalizeSize(requested, out var normalized, out _, out var error)
-                    || normalized != requested)
-                {
-                    throw new InvalidOperationException(
-                        $"Could not map input aspect ratio to a valid gpt-image-2 size: {error ?? $"{requested} normalized to {normalized}"}");
-                }
-                return requested;
+                return Gpt2SizeForRatio(inputWidth, inputHeight, normalizedDetail);
             }
 
             return (normalizedShape, normalizedDetail) switch
@@ -203,9 +211,41 @@ namespace MultiImageClient
             };
         }
 
+        private static string Gpt2SizeForRatio(int ratioWidth, int ratioHeight, string normalizedDetail)
+        {
+            var targetPixels = normalizedDetail switch
+            {
+                "high" => 4194304,
+                "max" => GptImage2Generator.SizeMaxPixels,
+                _ => 1048576,
+            };
+            var (width, height) = SizeMatchingInput(
+                ratioWidth,
+                ratioHeight,
+                targetPixels,
+                multiple: GptImage2Generator.SizeEdgeMultiple,
+                maxPixels: GptImage2Generator.SizeMaxPixels,
+                maxEdgeExclusive: GptImage2Generator.SizeMaxEdge,
+                maxLongShortRatio: GptImage2Generator.SizeMaxAspectRatio);
+            var requested = $"{width}x{height}";
+            if (!GptImage2Generator.TryNormalizeSize(requested, out var normalized, out _, out var error)
+                || normalized != requested)
+            {
+                throw new InvalidOperationException(
+                    $"Could not map aspect ratio {ratioWidth}:{ratioHeight} to a valid gpt-image-2 size: {error ?? $"{requested} normalized to {normalized}"}");
+            }
+            return requested;
+        }
+
         /// gpt-image-1 / mini support the three canonical 1024-edge sizes.
         public static string Gpt1Size(string shape)
         {
+            if (TryParseAspectRatio(shape, out var rw, out var rh))
+            {
+                if (rw > rh) return "1536x1024";
+                if (rh > rw) return "1024x1536";
+                return "1024x1024";
+            }
             return Norm(shape, Shapes) switch
             {
                 "landscape" or "wide" => "1536x1024",
@@ -219,6 +259,10 @@ namespace MultiImageClient
         /// closest ratio accepted by Grok.
         public static string GrokAspect(string shape, int inputWidth = 0, int inputHeight = 0)
         {
+            if (TryParseAspectRatio(shape, out var rw, out var rh))
+            {
+                return GrokAspectForInput(rw, rh);
+            }
             var normalizedShape = Norm(shape, Shapes);
             if (normalizedShape == "auto" && (inputWidth != 0 || inputHeight != 0))
             {
@@ -239,6 +283,10 @@ namespace MultiImageClient
         /// square; image jobs map auto to the nearest native Krea ratio.
         public static string KreaAspect(string shape, int inputWidth = 0, int inputHeight = 0)
         {
+            if (TryParseAspectRatio(shape, out var rw, out var rh))
+            {
+                return KreaAspectForInput(rw, rh);
+            }
             var normalizedShape = Norm(shape, Shapes);
             if (normalizedShape == "auto" && (inputWidth != 0 || inputHeight != 0))
             {
@@ -267,6 +315,10 @@ namespace MultiImageClient
             int inputWidth = 0,
             int inputHeight = 0)
         {
+            if (TryParseAspectRatio(shape, out var rw, out var rh))
+            {
+                return IdeogramV4ResolutionForInput(rw, rh);
+            }
             var normalizedShape = Norm(shape, Shapes);
             if (normalizedShape == "auto" && (inputWidth != 0 || inputHeight != 0))
             {
@@ -288,7 +340,12 @@ namespace MultiImageClient
         /// presets. Detail has no effect: 1K costs the same as 2K. Precise
         /// Edit keeps the source size and never calls this.
         public static string IdeogramV45Size(string shape)
-            => Norm(shape, Shapes) switch
+        {
+            if (TryParseAspectRatio(shape, out var rw, out var rh))
+            {
+                return IdeogramV4ResolutionForInput(rw, rh);
+            }
+            return Norm(shape, Shapes) switch
             {
                 "square" => "2048x2048",
                 "landscape" => "2496x1664",
@@ -297,6 +354,7 @@ namespace MultiImageClient
                 "tall" => "1440x2560",
                 _ => "",
             };
+        }
 
         /// Ideogram 4.6 text-to-image size. Auto lets Ideogram pick a 2K or 4K
         /// size depending on detail ("max" selects 4K). Explicit shapes use
@@ -304,6 +362,12 @@ namespace MultiImageClient
         public static string IdeogramV46Size(string shape, string detail)
         {
             var is4k = Norm(detail, Details) == "max";
+            if (TryParseAspectRatio(shape, out var rw, out var rh))
+            {
+                return is4k
+                    ? NearestAspect(rw, rh, IdeogramV464kResolutions)
+                    : IdeogramV4ResolutionForInput(rw, rh);
+            }
             var normalizedShape = Norm(shape, Shapes);
             if (is4k)
             {
@@ -335,7 +399,7 @@ namespace MultiImageClient
             var d = Norm(detail, Details);
             if (hasInputImage)
             {
-                if (Norm(shape, Shapes) == "auto" && d == "high")
+                if (!TryParseAspectRatio(shape, out _, out _) && Norm(shape, Shapes) == "auto" && d == "high")
                 {
                     return "match_input";
                 }
@@ -355,6 +419,10 @@ namespace MultiImageClient
             int inputWidth = 0,
             int inputHeight = 0)
         {
+            if (TryParseAspectRatio(shape, out var rw, out var rh))
+            {
+                return IdeogramV3AspectForInput(rw, rh);
+            }
             var normalizedShape = Norm(shape, Shapes);
             if (normalizedShape == "auto" && (inputWidth != 0 || inputHeight != 0))
             {
@@ -379,6 +447,17 @@ namespace MultiImageClient
             int inputHeight = 0)
         {
             var big = Norm(detail, Details) != "standard";
+            if (TryParseAspectRatio(shape, out var rw, out var rh))
+            {
+                return SizeMatchingInput(
+                    rw,
+                    rh,
+                    targetPixels: big ? 4000000 : 1048576,
+                    multiple: 32,
+                    maxPixels: 4000000,
+                    maxEdgeExclusive: 2592,
+                    maxLongShortRatio: 3.0);
+            }
             var normalizedShape = Norm(shape, Shapes);
             if (normalizedShape == "auto" && (inputWidth != 0 || inputHeight != 0))
             {
@@ -408,6 +487,17 @@ namespace MultiImageClient
             int inputWidth = 0,
             int inputHeight = 0)
         {
+            if (TryParseAspectRatio(shape, out var rw, out var rh))
+            {
+                return SizeMatchingInput(
+                    rw,
+                    rh,
+                    targetPixels: 1048576,
+                    multiple: 32,
+                    maxPixels: 1440 * 1440,
+                    maxEdgeExclusive: 1441,
+                    maxLongShortRatio: 1440.0 / 256.0);
+            }
             var normalizedShape = Norm(shape, Shapes);
             if (normalizedShape == "auto" && (inputWidth != 0 || inputHeight != 0))
             {
@@ -440,6 +530,10 @@ namespace MultiImageClient
             int inputHeight = 0,
             bool includeExtremeRatios = false)
         {
+            if (TryParseAspectRatio(shape, out var rw, out var rh))
+            {
+                return GoogleAspectForInput(rw, rh, includeExtremeRatios);
+            }
             var normalizedShape = Norm(shape, Shapes);
             if (normalizedShape == "auto" && (inputWidth != 0 || inputHeight != 0))
             {

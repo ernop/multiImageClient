@@ -605,13 +605,45 @@
     border: 2px solid var(--line);
     border-radius: 6px;
   }
-  .studio-select:focus {
+  .studio-select:focus,
+  .studio-text-input:focus {
     outline: none;
     border-color: var(--accent);
+  }
+  .studio-text-input {
+    min-height: 36px;
+    padding: 5px 10px;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ink);
+    background: var(--paper);
+    border: 2px solid var(--line);
+    border-radius: 6px;
+    width: 112px;
+    box-sizing: border-box;
   }
   .studio-pill.source-tag {
     background: var(--paper);
     border-color: var(--accent);
+    text-decoration: none;
+  }
+  a.studio-pill.source-tag:hover {
+    text-decoration: underline;
+  }
+  .studio-detail-thumb {
+    display: block;
+    max-width: 120px;
+    max-height: 84px;
+    margin-top: 4px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    object-fit: cover;
+  }
+  .studio-load-more-wrap {
+    display: flex;
+    justify-content: center;
+    padding: 12px 0 24px;
   }
   .studio-pill.is-err {
     background: var(--err-bg);
@@ -811,10 +843,27 @@
   </div>
 
   <div id="studio-feed" aria-live="polite"></div>
+  <div id="studio-load-more-wrap" class="studio-load-more-wrap" hidden>
+    <button id="studio-load-more" type="button" class="studio-btn">Load more</button>
+  </div>
 </main>
+
+<datalist id="studio-shape-presets">
+  <option value="auto"></option>
+  <option value="1:1"></option>
+  <option value="3:2"></option>
+  <option value="2:3"></option>
+  <option value="16:9"></option>
+  <option value="9:16"></option>
+  <option value="4:5"></option>
+  <option value="5:4"></option>
+  <option value="21:9"></option>
+  <option value="4:1"></option>
+  <option value="1:4"></option>
+</datalist>
 
 <script src="telemetry.js?v=20261126"></script>
 <script src="viewer.js?v=20261215-viewer-provenance"></script>
-<script src="studio.js?v=20261216-creations"></script>
+<script src="studio.js?v=20261216-v5"></script>
 </body>
 </html>

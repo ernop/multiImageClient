@@ -35,6 +35,17 @@ public sealed class PromptSplitTests
         var caseFoldedShape = PromptSplit.ParseReply(Reply(2, "r", "Wide", ("a", "x"), ("b", "y")), 1_000, "Opus 5.5");
         Assert.Equal("wide", caseFoldedShape.SuggestedShape);
 
+        var openAspectShape = PromptSplit.ParseReply(Reply(2, "r", "16:9", ("a", "x"), ("b", "y")), 1_000, "Opus 5.5");
+        Assert.Equal("16:9", openAspectShape.SuggestedShape);
+
+        var extremeAspectShape = PromptSplit.ParseReply(Reply(2, "r", "4:1", ("a", "x"), ("b", "y")), 1_000, "Opus 5.5");
+        Assert.Equal("4:1", extremeAspectShape.SuggestedShape);
+
+        var tenPages = Enumerable.Range(1, 10).Select(i => ($"Page {i}", $"Prompt {i}")).ToArray();
+        var tenPlan = PromptSplit.ParseReply(Reply(10, "Ten beats.", "2:3", tenPages), 1_000, "Opus 5.5");
+        Assert.Equal(10, tenPlan.ImageCount);
+        Assert.Equal("2:3", tenPlan.SuggestedShape);
+
         var crlf = PromptSplit.ParseReply(Reply(2, "r", ("a", "line one\r\nline two "), ("b", "x")), 1_000, "Opus 5.5");
         Assert.Equal("line one\nline two", crlf.Parts[0].Prompt);
 
@@ -46,7 +57,6 @@ public sealed class PromptSplitTests
             """{"imageCount":-1,"reason":"r","images":[]}""",
             """{"imageCount":0,"reason":"r","images":[{"title":"a","prompt":"x"}]}""",
             """{"imageCount":0,"reason":"","images":[]}""",
-            """{"imageCount":9,"reason":"r","images":[]}""",
             """{"imageCount":2.5,"reason":"r","images":[]}""",
             """{"imageCount":"2","reason":"r","images":[]}""",
             """{"imageCount":1,"reason":"","images":[]}""",
@@ -54,9 +64,9 @@ public sealed class PromptSplitTests
             """{"imageCount":1,"reason":"r","images":[],"note":"x"}""",
             """{"imageCount":1,"reason":"r","reason":"again","images":[]}""",
             """{"imageCount":1,"reason":"r","images":{}}""",
-            // Live multi-image replies must include a valid canonical shape.
+            // Live multi-image replies must include a valid shape (W:H or canonical named shape).
             """{"imageCount":2,"reason":"r","images":[{"title":"a","prompt":"x"},{"title":"b","prompt":"y"}]}""",
-            """{"imageCount":2,"reason":"r","shape":"16:9","images":[{"title":"a","prompt":"x"},{"title":"b","prompt":"y"}]}""",
+            """{"imageCount":2,"reason":"r","shape":"0:9","images":[{"title":"a","prompt":"x"},{"title":"b","prompt":"y"}]}""",
             """{"imageCount":2,"reason":"r","shape":"vertical","images":[{"title":"a","prompt":"x"},{"title":"b","prompt":"y"}]}""",
             """{"imageCount":2,"reason":"r","shape":"","images":[{"title":"a","prompt":"x"},{"title":"b","prompt":"y"}]}""",
             """{"imageCount":2,"reason":"r","shape":null,"images":[{"title":"a","prompt":"x"},{"title":"b","prompt":"y"}]}""",
@@ -95,7 +105,7 @@ public sealed class PromptSplitTests
         Assert.NotNull(PromptSplit.ActionHint(new PromptSplitOutcome { Error = "Opus 5.5 request failed: credit balance is too low" }));
 
         var stored = Assert.Throws<InvalidDataException>(() => PromptSplit.ParseStored("""{"imageCount":0,"reason":"r","images":[]}"""));
-        Assert.Equal("The stored split must give imageCount as a whole number from 1 to 8.", stored.Message);
+        Assert.Equal("The stored split must give imageCount as a whole number >= 1.", stored.Message);
         Assert.Contains("If you will not write image prompts for this source, return imageCount 0", PromptSplit.SystemPrompt);
     }
 
@@ -148,7 +158,7 @@ public sealed class PromptSplitTests
         var message = PromptSplit.BuildUserMessage(PromptSplit.DefaultInstruction, "Ink and watercolor.", 990, Source);
 
         Assert.StartsWith(PromptSplit.DefaultInstruction + "\n\nStyle note for every image:\nInk and watercolor.\n\n", message);
-        Assert.Contains($"Limits: at most {PromptSplit.MaxImages} images. Each image prompt may have at most {990:N0} characters", message);
+        Assert.Contains($"Limit: each image prompt may have at most {990:N0} characters", message);
         Assert.Contains("Output frame: auto (no fixed frame chosen yet).", message);
         Assert.Contains("JSON", message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("imageCount", message);
@@ -160,6 +170,9 @@ public sealed class PromptSplitTests
         var fixedFrame = PromptSplit.BuildUserMessage("Split it.", "", 990, Source, requestedShape: "wide");
         Assert.Contains("the user selected \"wide\" (wide (16:9))", fixedFrame);
         Assert.Contains("return \"shape\": \"wide\"", fixedFrame);
+
+        var openFrame = PromptSplit.BuildUserMessage("Split it.", "", 990, Source, requestedShape: "4:1");
+        Assert.Contains("the user selected \"4:1\" (4:1)", openFrame);
 
         var attachedAuto = PromptSplit.BuildUserMessage("Split it.", "", 990, Source, requestedShape: "auto", imageAttached: true);
         Assert.Contains("match input image", attachedAuto);
@@ -173,7 +186,8 @@ public sealed class PromptSplitTests
         Assert.Contains("\"imageCount\"", PromptSplit.SystemPrompt);
         Assert.Contains("\"shape\"", PromptSplit.SystemPrompt);
         Assert.Contains("Begin every prompt with the same shared preface", PromptSplit.SystemPrompt);
-        Assert.Contains("Never make an image dim, murky, or dark unless the source asks for that.", PromptSplit.SystemPrompt);
+        Assert.DoesNotContain("Never make an image dim, murky, or dark", PromptSplit.SystemPrompt);
+        Assert.DoesNotContain("2 by 2 grid", PromptSplit.SystemPrompt);
     }
 
     [Fact]
@@ -419,7 +433,7 @@ public sealed class PromptSplitTests
     [Fact]
     public void SystemPromptAndBuiltinPresetsSupportStoryExpansionAlongsideLosslessDefault()
     {
-        Assert.Contains("or when the user's instruction asks you to develop or expand the source across a target number of pages", PromptSplit.SystemPrompt);
+        Assert.Contains("or when the user's instruction asks you to develop or expand the source across multiple pages", PromptSplit.SystemPrompt);
         Assert.Contains("Unless the user's instruction asks for a specific page count or story expansion, use the fewest images", PromptSplit.SystemPrompt);
         Assert.Contains("When the user's instruction does ask you to develop a story", PromptSplit.SystemPrompt);
         Assert.Contains("while preserving every detail and the exact tone/logic of the source", PromptSplit.SystemPrompt);
@@ -429,7 +443,7 @@ public sealed class PromptSplitTests
         Assert.Equal("default", PromptSplit.BuiltinPresets[0].Id);
         Assert.Equal(PromptSplit.DefaultInstruction, PromptSplit.BuiltinPresets[0].Text);
         Assert.Equal("story-8-pages", PromptSplit.BuiltinPresets[1].Id);
-        Assert.Contains("8 pages", PromptSplit.BuiltinPresets[1].Text);
+        Assert.Contains("multi-page visual story", PromptSplit.BuiltinPresets[1].Text);
         Assert.Contains("show, don't tell", PromptSplit.BuiltinPresets[1].Name);
 
         var configJson = JsonSerializer.Serialize(PromptSplit.Config(new Settings()));
