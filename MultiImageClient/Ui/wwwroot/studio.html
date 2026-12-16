@@ -10,7 +10,7 @@
 <title>AI Art Studio — MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="style.css?v=20261214-landscape-viewer">
-<link rel="stylesheet" href="viewer.css?v=20261214-landscape-viewer">
+<link rel="stylesheet" href="viewer.css?v=20261215-viewer-provenance">
 <style>
   body.studio-page {
     margin: 0;
@@ -604,6 +604,238 @@
     background: var(--paper);
     border-color: var(--accent);
   }
+  .miv-studio-note {
+    padding: 7px 9px;
+    border-radius: 6px;
+    background: var(--surface-alt);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+  .miv-studio-note-label {
+    font-size: 11px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--accent-dark);
+    margin-bottom: 2px;
+  }
+  .miv-studio-note-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .miv-regen-panel {
+    padding: 8px 9px;
+    border-radius: 6px;
+    background: var(--surface-alt);
+    border: 2px solid var(--accent);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    font-size: 12.5px;
+  }
+  .miv-regen-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-weight: 800;
+  }
+  .miv-regen-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .miv-regen-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .miv-regen-panel .studio-select {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 32px;
+    padding: 4px 8px;
+    font-size: 13px;
+  }
+  .miv-regen-panel .studio-textarea {
+    min-height: 92px;
+    padding: 7px 8px;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.4;
+  }
+  .miv-regen-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .miv-regen-actions .studio-btn {
+    min-height: 30px;
+    padding: 4px 9px;
+    font-size: 12px;
+  }
+  .miv-regen-meta {
+    font-size: 11.5px;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+  .miv-regen-meta.ok { color: var(--ok); }
+  .miv-regen-meta.err { color: var(--err-ink); }
+  .miv-accordion {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    overflow: hidden;
+    font-size: 12px;
+  }
+  .miv-accordion > summary {
+    cursor: pointer;
+    padding: 6px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    font-weight: 700;
+    background: var(--surface-hover);
+    list-style: none;
+  }
+  .miv-accordion > summary::-webkit-details-marker {
+    display: none;
+  }
+  .miv-accordion > summary::before {
+    content: "▸";
+    margin-right: 4px;
+    display: inline-block;
+    transition: transform 0.12s ease;
+  }
+  .miv-accordion[open] > summary::before {
+    transform: rotate(90deg);
+  }
+  .miv-accordion-title {
+    flex: 1 1 110px;
+    min-width: 0;
+  }
+  .miv-accordion-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    color: var(--ink);
+    white-space: normal;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .miv-accordion-body {
+    padding: 8px;
+    border-top: 1px solid var(--line-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    line-height: 1.45;
+  }
+  .miv-stage-step {
+    padding: 6px 7px;
+    border-radius: 5px;
+    background: var(--surface-alt);
+    border: 1px solid var(--line-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .miv-stage-step-head {
+    font-weight: 800;
+    font-size: 12px;
+  }
+  .miv-stage-step-body {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .miv-mini-pre {
+    margin: 0;
+    padding: 6px 7px;
+    border-radius: 5px;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .miv-kv {
+    margin: 0;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 3px 8px;
+    font-size: 12px;
+  }
+  .miv-kv dt { font-weight: 700; }
+  .miv-kv dd {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  .miv-pill-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+  }
+  .miv-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--surface-selected);
+    border: 1px solid var(--line);
+    color: var(--ink);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .miv-pill.is-source {
+    background: var(--paper);
+    border-color: var(--accent);
+  }
+  .miv-pill.is-err {
+    background: var(--err-bg);
+    border-color: var(--err);
+    color: var(--err-ink);
+  }
+  .miv-accordion-body .studio-context-list {
+    margin: 2px 0 4px 15px;
+  }
+  .miv-accordion-body .studio-context-list li {
+    margin: 5px 0;
+    font-size: 12px;
+  }
+  .miv-accordion-body .studio-trace-step {
+    margin: 2px 0;
+    padding: 6px 7px;
+  }
+  .miv-accordion-body .studio-thinking-pre {
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .miv-prompt-label {
+    font-size: 11px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--accent-dark);
+    margin-top: 2px;
+  }
   .studio-empty {
     text-align: center;
     padding: 28px 16px;
@@ -647,6 +879,10 @@
     body.studio-page .studio-media-img {
       max-height: 76vh;
       max-height: 76dvh;
+    }
+    .miv-regen-panel .studio-select,
+    .miv-regen-panel .studio-textarea {
+      font-size: 16px;
     }
   }
 </style>
@@ -695,7 +931,7 @@
 </main>
 
 <script src="telemetry.js?v=20261126"></script>
-<script src="viewer.js?v=20261214-landscape-viewer"></script>
-<script src="studio.js?v=20261215-ai-art-studio"></script>
+<script src="viewer.js?v=20261215-viewer-provenance"></script>
+<script src="studio.js?v=20261215-viewer-provenance"></script>
 </body>
 </html>

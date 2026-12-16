@@ -86,9 +86,27 @@ function makeSampleDrops() {
       sparks: ['zoning', 'easements'],
       sourcePrompt: "A single-panel Far Side style gag cartoon: 'The Moon's easement predates the subdivision.'",
       planningTrace: {
+        triggeredBy: 'schedule',
+        ideationClient: 'llm-kit',
+        authorProvider: 'google',
+        ideationTokens: { input: 3200, output: 640, costUsd: 0.041 },
+        styleNote: 'Ink crosshatch with warm watercolor wash.',
+        shape: 'landscape',
         sources: [
           { category: 'my writing', label: 'zoning board sketch', year: 2024 },
           { category: 'older prompt', label: 'sky easement note', year: 2023 },
+        ],
+        ideationSteps: [
+          { stepIndex: 0, thinking: 'Drafting zoning hearing gag for lunar easement.', toolCalls: [] },
+        ],
+        contextSummary: {
+          sampledFamilies: ['my_writing_voice', 'older_prompts'],
+          notes: ['Zoning board sketch about lunar easement'],
+          gmailQuery: 'lunar easement',
+          emails: ['[email] Zoning agenda memo'],
+        },
+        renderJobs: [
+          { jobId: 'studio-test-sky', pageNum: 1, generator: 'google3', size: '600x400', detail: '2K', costUsd: 0.04, ok: true },
         ],
       },
       pages: [
@@ -634,33 +652,105 @@ async function dispatchStageSwipe(page, direction) {
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 7');
         assert.equal(await page.locator('.miv-title').textContent(), 'Prior Use of the Sky');
 
-        // Viewer details show Written by, Image tool, and Sources.
-        const viewerMetaText = await page.locator('.miv-status').textContent();
-        assert.ok(viewerMetaText.includes('Written by'), `${run.name}: viewer details show Written by.`);
-        assert.ok(viewerMetaText.includes('Gemini 4 Neon'), `${run.name}: viewer details show writer model.`);
-        assert.ok(viewerMetaText.includes('Image tool'), `${run.name}: viewer details show Image tool.`);
-        assert.ok(viewerMetaText.includes('Nano Banana 3'), `${run.name}: viewer details show image tool name.`);
-        assert.ok(viewerMetaText.includes('Sources'), `${run.name}: viewer details show Sources.`);
-        assert.ok(viewerMetaText.includes('my writing (2024)'), `${run.name}: viewer details show structured source.`);
+        // Viewer details show Artist note, Written by, Image tool (with endpoint), and Sources ABOVE the prompt.
+        const viewerLayout = await page.evaluate(() => {
+          const noteEl = document.querySelector('.miv-studio-note');
+          const metaEl = document.querySelector('.miv-meta');
+          const promptEl = document.querySelector('.miv-prompt');
+          const accs = [...document.querySelectorAll('.miv-accordion')];
+          return {
+            statusText: document.querySelector('.miv-status').textContent,
+            noteAboveMeta: Boolean(noteEl && metaEl && noteEl.getBoundingClientRect().bottom <= metaEl.getBoundingClientRect().top + 2),
+            metaAbovePrompt: Boolean(metaEl && promptEl && metaEl.getBoundingClientRect().bottom <= promptEl.getBoundingClientRect().top + 2),
+            accordionCount: accs.length,
+            openAccordions: accs.filter((a) => a.open).length,
+          };
+        });
+        assert.equal(viewerLayout.noteAboveMeta, true, `${run.name}: Artist note appears above provenance metadata.`);
+        assert.equal(viewerLayout.metaAbovePrompt, true, `${run.name}: provenance metadata appears above prompt.`);
+        assert.equal(viewerLayout.accordionCount, 3, `${run.name}: viewer renders 3 deep-dive accordions.`);
+        assert.equal(viewerLayout.openAccordions, 0, `${run.name}: viewer deep-dive accordions start collapsed.`);
+        assert.ok(viewerLayout.statusText.includes('Written by'), `${run.name}: viewer details show Written by.`);
+        assert.ok(viewerLayout.statusText.includes('Gemini 4 Neon'), `${run.name}: viewer details show writer model.`);
+        assert.ok(viewerLayout.statusText.includes('Image tool'), `${run.name}: viewer details show Image tool.`);
+        assert.ok(viewerLayout.statusText.includes('Nano Banana 3'), `${run.name}: viewer details show image tool name.`);
+        assert.ok(viewerLayout.statusText.includes('endpoint: google3'), `${run.name}: viewer details identify exact endpoint key.`);
+        assert.ok(viewerLayout.statusText.includes('Sources'), `${run.name}: viewer details show Sources.`);
+        assert.ok(viewerLayout.statusText.includes('my writing (2024)'), `${run.name}: viewer details show structured source.`);
+
+        // Expand all 3 deep-dive accordions and verify prompt transformation, contents, and synthesis process details.
+        await page.locator('.miv-accordion[data-viewer-section="transform"] > summary').click();
+        const transformText = await page.locator('.miv-accordion[data-viewer-section="transform"]').textContent();
+        assert.ok(transformText.includes('Ink crosshatch with warm watercolor wash.'), `${run.name}: Prompt transformation shows style note.`);
+        assert.ok(transformText.includes('None — sent directly'), `${run.name}: Prompt transformation explains direct single render.`);
+
+        await page.locator('.miv-accordion[data-viewer-section="contents"] > summary').click();
+        const contentsText = await page.locator('.miv-accordion[data-viewer-section="contents"]').textContent();
+        assert.ok(contentsText.includes('Zoning board sketch about lunar easement'), `${run.name}: Contents accordion shows sampled note.`);
+        assert.ok(contentsText.includes('lunar easement'), `${run.name}: Contents accordion shows live Gmail query.`);
+        assert.ok(contentsText.includes('Zoning agenda memo'), `${run.name}: Contents accordion shows sampled email.`);
+
+        await page.locator('.miv-accordion[data-viewer-section="process"] > summary').click();
+        const processText = await page.locator('.miv-accordion[data-viewer-section="process"]').textContent();
+        assert.ok(processText.includes('llm-kit'), `${run.name}: Synthesis accordion shows llm-kit engine.`);
+        assert.ok(processText.includes('3,200 in'), `${run.name}: Synthesis accordion shows ideation tokens.`);
+        assert.ok(processText.includes('Drafting zoning hearing gag'), `${run.name}: Synthesis accordion shows model thinking trace.`);
+        assert.ok(processText.includes('studio-test-sky'), `${run.name}: Synthesis accordion shows render job ID.`);
+
+        // Atomic step check: stepping to comic drop clears previous drop's open accordions and shows comic's reviser/split plan.
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 7');
+        const comicViewerState = await page.evaluate(() => ({
+          openAccordions: [...document.querySelectorAll('.miv-accordion')].filter((a) => a.open).length,
+          statusText: document.querySelector('.miv-status').textContent,
+        }));
+        assert.equal(comicViewerState.openAccordions, 0, `${run.name}: stepping items atomically clears open accordions.`);
+        assert.ok(comicViewerState.statusText.includes('Revised / split by'), `${run.name}: comic item shows Revised / split by.`);
+        await page.locator('.miv-accordion[data-viewer-section="transform"] > summary').click();
+        const comicTransformText = await page.locator('.miv-accordion[data-viewer-section="transform"]').textContent();
+        assert.ok(comicTransformText.includes('Two beats fit boarding and mid-channel.'), `${run.name}: comic Prompt transformation shows PromptSplit decision.`);
+
+        // Step back to first drop and test inline Regenerate right inside the viewer!
+        await page.keyboard.press('ArrowLeft');
+        await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 7');
 
         // Love action inside viewer updates button state live.
         await page.locator('.miv-actions button', { hasText: 'Love' }).click();
         await page.waitForFunction(() =>
           [...document.querySelectorAll('.miv-actions button')].some((b) => b.textContent === 'Loved'));
 
+        await page.locator('.miv-actions button', { hasText: 'Regenerate' }).click();
+        await page.waitForSelector('[data-viewer-regen="drop-sky-01"]');
+        assert.equal(await page.evaluate(() => document.querySelector('.miv-overlay').hidden), false, `${run.name}: clicking Regenerate inside viewer keeps viewer open.`);
+        await page.locator('[data-viewer-regen-model="drop-sky-01"]').selectOption('gpt26-flare');
+        const viewerPromptBox = page.locator('[data-viewer-regen-prompt="drop-sky-01"]');
+        await viewerPromptBox.fill('Viewer regen prompt');
+        // Typing space/f/? and ArrowRight in the prompt box must NOT navigate away or close the viewer.
+        await viewerPromptBox.type(' with f? test');
+        await page.keyboard.press('ArrowRight');
+        assert.equal(await page.locator('.miv-place').textContent(), '1 / 7', `${run.name}: typing/arrows in viewer regen prompt does not step items.`);
+        assert.equal(await page.evaluate(() => document.querySelector('.miv-help').hidden), true, `${run.name}: typing ? in viewer regen prompt does not open help.`);
+
+        await page.locator('[data-viewer-regen="drop-sky-01"] button', { hasText: 'Generate' }).click();
+        await page.waitForFunction(() =>
+          document.querySelector('.miv-place').textContent === '2 / 8' &&
+          document.querySelector('.miv-title').textContent.includes('Regen · gpt-image-2.6 flare'),
+        { timeout: 6000 });
+        const regenViewerText = await page.locator('.miv-status').textContent();
+        assert.ok(regenViewerText.includes('endpoint: gpt26-flare'), `${run.name}: viewer switches to new regen take with endpoint metadata.`);
+        assert.ok(regenViewerText.includes('Viewer regen prompt with f? test'), `${run.name}: new regen take displays edited prompt.`);
+
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
 
-        // Inline Regenerate drawer lets user choose a target model, edit the prompt, and append a new take.
+        // Feed card synced with the take generated inside the viewer, and feed Regenerate drawer still works too.
+        assert.equal(
+          await page.evaluate(() => [...document.querySelectorAll('#drop-drop-sky-01 .studio-variant-tab')].some((t) => t.textContent.includes('Regen · gpt-image-2.6 flare'))),
+          true,
+          `${run.name}: feed card reflects take generated inside viewer.`
+        );
         await page.locator('#drop-drop-sky-01 .studio-actions button', { hasText: 'Regenerate' }).click();
         await page.waitForSelector('[data-regen-drawer="drop-sky-01"]');
-        await page.locator('[data-regen-drawer="drop-sky-01"] select').first().selectOption('gpt26-flare');
-        await page.locator('[data-regen-drawer="drop-sky-01"] textarea').fill('Edited prompt for Flare regen.');
-        await page.locator('[data-regen-drawer="drop-sky-01"] button', { hasText: 'Generate' }).click();
-        await page.waitForFunction(() => {
-          const tabs = [...document.querySelectorAll('#drop-drop-sky-01 .studio-variant-tab')];
-          return tabs.some((t) => t.textContent.includes('Regen · gpt-image-2.6 flare'));
-        }, { timeout: 6000 });
         await page.locator('[data-regen-drawer="drop-sky-01"] button', { hasText: 'Close' }).click();
 
         // Clicking "Open in composer" from a Studio drop loads its sourcePrompt into #prompt without error.
@@ -814,6 +904,13 @@ async function dispatchStageSwipe(page, direction) {
       await page.locator('.miv-actions button', { hasText: 'Love' }).click();
       await page.waitForFunction(() =>
         [...document.querySelectorAll('.miv-actions button')].some((b) => b.textContent === 'Loved'));
+
+      // Tap Regenerate inside mobile viewer details -> stays open inline without sideways overflow.
+      await page.locator('.miv-actions button', { hasText: 'Regenerate' }).click();
+      await page.waitForSelector('[data-viewer-regen="drop-comic-02"]');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${run.name}: in-viewer Regenerate causes no horizontal overflow.`);
+      await page.locator('[data-viewer-regen="drop-comic-02"] button', { hasText: 'Close' }).click();
+      await page.waitForFunction(() => !document.querySelector('[data-viewer-regen="drop-comic-02"]'));
 
       // Return to fullscreen via sticky fullscreen button, then test load error + retry recovery on page 2.
       await page.locator('.miv-enter-fullscreen').click();

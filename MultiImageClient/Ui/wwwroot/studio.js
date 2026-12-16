@@ -33,7 +33,9 @@
     openTraceIds: new Set(),
     openReplyDrops: new Set(),
     openRegenDrops: new Set(),
-    regenDraftByDrop: new Map(), // dropId -> { generator, shape, prompt, sourcePageNum, running, statusText, statusKind, error }
+    regenDraftByDrop: new Map(), // dropId -> { generator, shape, prompt, defaultPrompt, sourcePageNum, sourceItemId, running, statusText, statusKind, error }
+    viewerRegenItemId: null,
+    viewerOpenSections: new Set(),
     imageGenerators: [],
     generatorLabels: new Map(),
     llmLabels: new Map(),
@@ -381,12 +383,77 @@
     return `Take ${idx + 1}`;
   }
 
-  function openRegenerateForDrop(drop, pageIdx = null) {
-    if (!drop) return;
+  function formatModelWithRaw(idOrKey, explicitLabel = "") {
+    const label = formatLlmLabel(idOrKey, explicitLabel);
+    const raw = String(idOrKey || "").trim();
+    if (label && raw && label.toLowerCase() !== raw.toLowerCase()) {
+      return `${label} (${raw})`;
+    }
+    return label || raw;
+  }
+
+  function findRenderJobForPage(drop, page, pageIdx) {
+    const trace = drop?.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+    const jobs = Array.isArray(trace.renderJobs) ? trace.renderJobs : [];
+    const okJobs = jobs.filter((j) => j && j.ok !== false);
+    if (okJobs.length === 0) return null;
+    const pageNum = page?.pageNum ?? (pageIdx + 1);
+    const gen = String(page?.generator || "").trim();
+    const exact = okJobs.find((j) => Number(j.pageNum) === Number(pageNum) && (!gen || j.generator === gen));
+    if (exact) return exact;
+    if (isExplainerTake(page)) {
+      const exp = okJobs.find((j) => j.role === "explainer");
+      if (exp) return exp;
+    }
+    if (isRegeneratedTake(page)) {
+      const reg = okJobs.find((j) => j.role === "regen" && (!gen || j.generator === gen));
+      if (reg) return reg;
+    }
+    if ((drop.pages?.length || 0) === 1 && okJobs.length === 1) return okJobs[0];
+    return okJobs.find((j) => gen && j.generator === gen) || okJobs.find((j) => Number(j.pageNum) === Number(pageNum)) || null;
+  }
+
+  function describePageEndpoint(drop, page, pageIdx) {
+    const rj = findRenderJobForPage(drop, page, pageIdx);
+    const genKey = String(page?.generator || rj?.generator || (drop.imageModels?.length === 1 ? drop.imageModels[0] : "") || "").trim();
+    const genDisplay = genKey
+      ? formatGeneratorLabel(genKey)
+      : (drop.imageModels?.length ? drop.imageModels.map(formatGeneratorLabel).join(", ") : "");
+    const role = (isExplainerTake(page) || rj?.role === "explainer")
+      ? "explainer edit"
+      : (isRegeneratedTake(page) || rj?.role === "regen")
+        ? "regenerated"
+        : "primary";
+    const detail = rj?.detail ? String(rj.detail).trim() : "";
+    const jobId = String(
+      rj?.jobId || (drop.kind === "comic" ? drop.localJobIds?.[pageIdx] : (pageIdx === 0 ? drop.localJobIds?.[0] : "")) || ""
+    ).trim();
+    const qualifiers = [role, detail].filter(Boolean).join(", ");
+    let label = "";
+    if (genDisplay) {
+      if (genKey && genDisplay.toLowerCase() !== genKey.toLowerCase()) {
+        label = `${genDisplay} · endpoint: ${genKey}${qualifiers ? ` (${qualifiers})` : ""}`;
+      } else {
+        label = `${genDisplay}${qualifiers ? ` (${qualifiers})` : ""}`;
+      }
+    }
+    return { genKey, genDisplay, role, detail, jobId, rj, label };
+  }
+
+  function ensureRegenDraft(drop, pageIdx = null, { forceReset = false } = {}) {
+    if (!drop) return null;
     const pages = Array.isArray(drop.pages) ? drop.pages : [];
     const idx = pageIdx != null
       ? Math.max(0, Math.min(pageIdx, Math.max(0, pages.length - 1)))
       : (state.pageIndexByDrop.get(drop.id) || 0);
+    const itemId = studioItemId(drop.id, idx);
+    const existing = state.regenDraftByDrop.get(drop.id);
+    if (existing && existing.running) {
+      return existing;
+    }
+    if (existing && !forceReset && existing.sourceItemId === itemId) {
+      return existing;
+    }
     const activePage = pages[idx] || null;
     const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
     const defaultGen = activePage?.generator && state.imageGenerators.some((g) => g.key === activePage.generator)
@@ -400,19 +467,530 @@
       : "auto";
     const sourcePageNum = drop.kind === "comic" && activePage ? (activePage.pageNum ?? (idx + 1)) : null;
 
-    state.regenDraftByDrop.set(drop.id, {
+    const draft = {
       generator: defaultGen,
       shape: defaultShape,
       prompt: defaultPrompt,
+      defaultPrompt,
       sourcePageNum,
+      sourceItemId: itemId,
       running: false,
       statusText: "",
       statusKind: "",
       error: "",
-    });
+    };
+    state.regenDraftByDrop.set(drop.id, draft);
+    return draft;
+  }
+
+  function openRegenerateForDrop(drop, pageIdx = null) {
+    if (!drop) return;
+    ensureRegenDraft(drop, pageIdx, { forceReset: true });
     state.openRegenDrops.add(drop.id);
     renderDrops();
     scrollToDrop(drop.id);
+  }
+
+  function toggleViewerRegenerate(drop, pageIdx, itemId) {
+    if (!drop) return;
+    if (state.viewerRegenItemId === itemId) {
+      state.viewerRegenItemId = null;
+      studioViewer?.refresh();
+      return;
+    }
+    ensureRegenDraft(drop, pageIdx, { forceReset: false });
+    state.viewerRegenItemId = itemId;
+    studioViewer?.refresh();
+  }
+
+  function renderViewerRegeneratePanel(drop, pageIdx, itemId) {
+    const panel = el("div", "miv-regen-panel");
+    panel.dataset.viewerRegen = drop.id;
+    const draft = ensureRegenDraft(drop, pageIdx, { forceReset: false });
+    if (!draft) return panel;
+
+    const head = el("div", "miv-regen-head");
+    head.append(el("span", null, "Remake image"));
+    if (drop.kind === "comic" && draft.sourcePageNum) {
+      head.append(el("span", "miv-pill", `from page ${draft.sourcePageNum}`));
+    }
+    panel.append(head);
+
+    const grid = el("div", "miv-regen-grid");
+    const available = state.imageGenerators || [];
+
+    const modelWrap = el("label", "miv-regen-field");
+    modelWrap.append(el("span", null, "Target image model"));
+    const modelSel = el("select", "studio-select");
+    modelSel.dataset.viewerRegenModel = drop.id;
+    modelSel.disabled = Boolean(draft.running);
+    if (available.length > 0) {
+      for (const g of available) {
+        const opt = el("option", null, `${g.label} (${g.key})`);
+        opt.value = g.key;
+        if (g.key === draft.generator) opt.selected = true;
+        modelSel.append(opt);
+      }
+      if (!available.some((g) => g.key === draft.generator)) {
+        draft.generator = available[0].key;
+        modelSel.value = draft.generator;
+      }
+    } else {
+      const opt = el("option", null, "No image models loaded");
+      opt.value = "";
+      modelSel.append(opt);
+    }
+    modelWrap.append(modelSel);
+    grid.append(modelWrap);
+
+    const shapeWrap = el("label", "miv-regen-field");
+    shapeWrap.append(el("span", null, "Shape"));
+    const shapeSel = el("select", "studio-select");
+    shapeSel.dataset.viewerRegenShape = drop.id;
+    shapeSel.disabled = Boolean(draft.running);
+    for (const s of state.shapes || []) {
+      const opt = el("option", null, s.label);
+      opt.value = s.key;
+      if (s.key === draft.shape) opt.selected = true;
+      shapeSel.append(opt);
+    }
+    shapeSel.addEventListener("change", () => {
+      draft.shape = shapeSel.value;
+    });
+    shapeWrap.append(shapeSel);
+    grid.append(shapeWrap);
+    panel.append(grid);
+
+    if (available.length === 0) {
+      const reloadRow = el("div", "miv-regen-actions");
+      reloadRow.append(el("span", "miv-regen-meta err", "Could not load image models."));
+      const retryCfg = el("button", "studio-btn", "Reload models");
+      retryCfg.type = "button";
+      retryCfg.addEventListener("click", async () => {
+        await loadStudioConfig();
+        if (studioViewer?.isOpen()) studioViewer.refresh();
+        else renderDrops();
+      });
+      reloadRow.append(retryCfg);
+      panel.append(reloadRow);
+    }
+
+    const promptWrap = el("label", "miv-regen-field");
+    promptWrap.append(el("span", null, "Prompt (optional edit)"));
+    const ta = el("textarea", "studio-textarea");
+    ta.dataset.viewerRegenPrompt = drop.id;
+    ta.rows = 5;
+    ta.disabled = Boolean(draft.running);
+    ta.value = draft.prompt || "";
+    ta.placeholder = "Edit prompt (optional) and click Generate...";
+    promptWrap.append(ta);
+    panel.append(promptWrap);
+
+    const charHint = el("span", "miv-regen-meta");
+    const updateCharHint = () => {
+      const selectedGen = available.find((g) => g.key === draft.generator) || null;
+      const len = [...String(draft.prompt || "")].length;
+      if (selectedGen?.maxPromptChars) {
+        charHint.textContent = `${len.toLocaleString()} / ${selectedGen.maxPromptChars.toLocaleString()} chars`;
+        charHint.className = len > selectedGen.maxPromptChars ? "miv-regen-meta err" : "miv-regen-meta";
+      } else {
+        charHint.textContent = `${len.toLocaleString()} chars`;
+        charHint.className = "miv-regen-meta";
+      }
+    };
+    updateCharHint();
+
+    const feedbackRow = el("div", "miv-regen-actions");
+    const renderFeedback = () => {
+      feedbackRow.textContent = "";
+      if (draft.error) {
+        feedbackRow.append(el("span", "miv-regen-meta err", draft.error));
+        if (!draft.running) {
+          const retryBtn = el("button", "studio-btn", "Retry");
+          retryBtn.type = "button";
+          retryBtn.addEventListener("click", () => startRegenerate(drop));
+          feedbackRow.append(retryBtn);
+        }
+      } else if (draft.statusText) {
+        feedbackRow.append(el("span", `miv-regen-meta${draft.statusKind ? ` ${draft.statusKind}` : ""}`, draft.statusText));
+      }
+      feedbackRow.hidden = feedbackRow.childNodes.length === 0;
+    };
+    renderFeedback();
+
+    modelSel.addEventListener("change", () => {
+      draft.generator = modelSel.value;
+      draft.error = "";
+      updateCharHint();
+      renderFeedback();
+    });
+    ta.addEventListener("input", () => {
+      draft.prompt = ta.value;
+      draft.error = "";
+      updateCharHint();
+      renderFeedback();
+    });
+
+    const actionRow = el("div", "miv-regen-actions");
+    const genBtn = el("button", "studio-btn studio-btn-primary", draft.running ? "Generating..." : "Generate");
+    genBtn.type = "button";
+    genBtn.disabled = Boolean(draft.running) || available.length === 0;
+    genBtn.addEventListener("click", () => startRegenerate(drop));
+
+    const resetBtn = el("button", "studio-btn", "Reset prompt");
+    resetBtn.type = "button";
+    resetBtn.disabled = Boolean(draft.running);
+    resetBtn.addEventListener("click", () => {
+      draft.prompt = draft.defaultPrompt || "";
+      draft.error = "";
+      ta.value = draft.prompt;
+      updateCharHint();
+      renderFeedback();
+    });
+
+    const closeBtn = el("button", "studio-btn", "Close");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", () => {
+      state.viewerRegenItemId = null;
+      studioViewer?.refresh();
+    });
+
+    actionRow.append(genBtn, resetBtn, closeBtn, charHint);
+    panel.append(actionRow, feedbackRow);
+    return panel;
+  }
+
+  function buildViewerAccordion(title, badgeText, sectionKey, itemId) {
+    const stateKey = `${itemId}::${sectionKey}`;
+    const details = el("details", "miv-accordion");
+    details.dataset.viewerSection = sectionKey;
+    if (state.viewerOpenSections.has(stateKey)) details.open = true;
+    details.addEventListener("toggle", () => {
+      if (details.open) state.viewerOpenSections.add(stateKey);
+      else state.viewerOpenSections.delete(stateKey);
+    });
+    const summary = el("summary");
+    summary.append(el("span", "miv-accordion-title", title));
+    if (badgeText) summary.append(el("span", "miv-accordion-badge", badgeText));
+    const body = el("div", "miv-accordion-body");
+    details.append(summary, body);
+    return { details, body };
+  }
+
+  function countContextItems(ctx) {
+    if (!ctx || typeof ctx !== "object") return 0;
+    const arrayKeys = [
+      "phoneIdeas", "dropReplies", "miicRecentSamples", "miicArchiveSamples",
+      "miicFavorites", "miicExchanges", "miicGoalLoops", "ownTweets",
+      "xBookmarks", "xLikes", "chats", "chatgptChats", "grokChats",
+      "notes", "recordings", "youtube", "emails", "rephoto",
+      "placesTravel", "strava", "mattersEvents", "manifoldMarkets", "gitCommits",
+    ];
+    let total = 0;
+    for (const key of arrayKeys) {
+      if (Array.isArray(ctx[key])) total += ctx[key].length;
+    }
+    return total;
+  }
+
+  function renderViewerDeepDive(container, drop, page, pageIdx, itemId, endpointInfo) {
+    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+    const writerFull = formatModelWithRaw(drop.authorModel, trace.authorModelLabel);
+    const splitPlan = trace.splitPlan && typeof trace.splitPlan === "object" ? trace.splitPlan : null;
+    const reviserRaw = drop.splitWriterModel || splitPlan?.model || "";
+    const reviserFull = reviserRaw ? formatModelWithRaw(reviserRaw, trace.splitWriterLabel) : "";
+    const structuredSources = extractStructuredSources(drop);
+    const ctx = trace.contextSummary && typeof trace.contextSummary === "object" ? trace.contextSummary : null;
+    const pagePrompt = String(page.prompt || "").trim();
+    const sourcePrompt = String(drop.sourcePrompt || "").trim();
+    const styleNote = String(trace.styleNote || "").trim();
+
+    // 1. Prompt transformation accordion
+    let transformBadge = "";
+    if (isRegeneratedTake(page)) {
+      transformBadge = "regenerated";
+    } else if (isExplainerTake(page)) {
+      transformBadge = "explainer edit";
+    } else if (splitPlan?.imageCount) {
+      transformBadge = `split ${splitPlan.imageCount}p · ${splitPlan.suggestedShape || trace.shape || "auto"}`;
+    } else if (drop.kind === "comic") {
+      transformBadge = `comic · ${drop.pages?.length || 0}p`;
+    } else if (trace.explainerPrompt || drop.pages?.some(isExplainerTake)) {
+      transformBadge = `direct + explainer${trace.shape ? ` · ${trace.shape}` : ""}`;
+    } else {
+      transformBadge = `direct${trace.shape ? ` · ${trace.shape}` : ""}`;
+    }
+    const transformSec = buildViewerAccordion("Prompt transformation", transformBadge, "transform", itemId);
+    const addStage = (stepTitle, desc, preText = "") => {
+      const box = el("div", "miv-stage-step");
+      box.append(el("div", "miv-stage-step-head", stepTitle));
+      if (desc) box.append(el("div", "miv-stage-step-body", desc));
+      if (preText) box.append(el("pre", "miv-mini-pre", preText));
+      transformSec.body.append(box);
+    };
+
+    const stylePrepended = Boolean(styleNote && pagePrompt && sourcePrompt &&
+      pagePrompt.startsWith(styleNote) && pagePrompt.includes(sourcePrompt));
+    const promptIdentical = Boolean(pagePrompt && sourcePrompt && pagePrompt === sourcePrompt);
+
+    if (drop.kind === "comic") {
+      addStage(
+        `1. Ideation premise${writerFull ? ` (${writerFull})` : ""}`,
+        sourcePrompt ? "Source premise handed to PromptSplit:" : "No separate source premise recorded.",
+        sourcePrompt
+      );
+    } else if (isExplainerTake(page)) {
+      addStage(
+        `1. Primary scene prompt${writerFull ? ` (${writerFull})` : ""}`,
+        sourcePrompt ? "Original scene prompt before the explainer overlay edit:" : "No separate source prompt recorded.",
+        sourcePrompt
+      );
+    } else if (isRegeneratedTake(page)) {
+      addStage(
+        `1. Original ideation prompt${writerFull ? ` (${writerFull})` : ""}`,
+        sourcePrompt ? "Original drop prompt before manual regeneration:" : "No separate source prompt recorded.",
+        sourcePrompt
+      );
+    } else if (promptIdentical) {
+      addStage(
+        `1. Ideation prompt${writerFull ? ` (${writerFull})` : ""}`,
+        "Wrote the final image prompt below verbatim."
+      );
+    } else if (stylePrepended) {
+      addStage(
+        `1. Ideation prompt${writerFull ? ` (${writerFull})` : ""}`,
+        "Wrote the scene prompt below; Overseer prepended the style note to form the final prompt."
+      );
+    } else if (sourcePrompt) {
+      addStage(
+        `1. Ideation prompt${writerFull ? ` (${writerFull})` : ""}`,
+        "Original source prompt:",
+        sourcePrompt
+      );
+    }
+
+    if (styleNote) {
+      addStage(
+        stylePrepended ? "2. Style note (prepended)" : "2. Style note",
+        styleNote
+      );
+    }
+
+    const splitStepNum = styleNote ? 3 : 2;
+    if (splitPlan || trace.splitInstruction || reviserFull) {
+      const bits = [];
+      if (reviserFull) bits.push(`Model: ${reviserFull}`);
+      if (splitPlan?.imageCount) {
+        bits.push(`Output: ${splitPlan.imageCount} page${splitPlan.imageCount === 1 ? "" : "s"} · shape ${splitPlan.suggestedShape || trace.shape || "auto"}`);
+      }
+      if (splitPlan?.reason) bits.push(`Decision: ${splitPlan.reason}`);
+      addStage(
+        `${splitStepNum}. Revision / PromptSplit`,
+        bits.join("\n") || "Split into per-page image prompts.",
+        trace.splitInstruction || ""
+      );
+    } else {
+      const targetName = endpointInfo.genDisplay || endpointInfo.genKey || "image endpoint";
+      addStage(
+        `${splitStepNum}. Revision / PromptSplit`,
+        `None — sent directly to ${targetName}${trace.shape ? ` (shape: ${trace.shape})` : ""}.`
+      );
+    }
+
+    const finalStepNum = splitStepNum + 1;
+    const renderLabel = endpointInfo.label || "image endpoint";
+    if (isExplainerTake(page)) {
+      addStage(
+        `${finalStepNum}. Explainer edit pass`,
+        `Image-to-image edit applied over the primary artwork via ${renderLabel}. Exact edit prompt shown below.`
+      );
+    } else if (isRegeneratedTake(page)) {
+      addStage(
+        `${finalStepNum}. Manual regeneration take`,
+        `Remade via ${renderLabel}. Edited prompt sent for this take is shown below.`
+      );
+    } else if (drop.kind === "comic") {
+      addStage(
+        `${finalStepNum}. Page ${page.pageNum ?? pageIdx + 1} render`,
+        `Rendered via ${renderLabel}. Final split page prompt shown below.`
+      );
+    } else {
+      addStage(
+        `${finalStepNum}. Single artwork render`,
+        `Rendered via ${renderLabel}. Final prompt shown below.`
+      );
+    }
+
+    const explainerTake = drop.pages?.find(isExplainerTake) || null;
+    const explainerText = explainerTake?.prompt || trace.explainerPrompt || "";
+    if (!isExplainerTake(page) && explainerText) {
+      addStage("Follow-up Explainer edit prompt", "", explainerText);
+    }
+    container.append(transformSec.details);
+
+    // 2. What made up the contents accordion
+    const ctxCount = countContextItems(ctx);
+    const familiesCount = Array.isArray(ctx?.sampledFamilies) ? ctx.sampledFamilies.length : 0;
+    const contentBadgeBits = [];
+    if (structuredSources.length) {
+      contentBadgeBits.push(`${structuredSources.length} source${structuredSources.length === 1 ? "" : "s"}`);
+    }
+    if (familiesCount) contentBadgeBits.push(`${familiesCount} families`);
+    if (ctxCount) contentBadgeBits.push(`${ctxCount} sampled`);
+    const contentsSec = buildViewerAccordion(
+      "What made up the contents",
+      contentBadgeBits.join(" · ") || "sources",
+      "contents",
+      itemId
+    );
+    if (structuredSources.length) {
+      contentsSec.body.append(el("strong", null, "Cited sparks / sources"));
+      const srcRow = el("div", "miv-pill-row");
+      for (const s of structuredSources) {
+        const extraId = s.id ? ` [${s.id}]` : "";
+        srcRow.append(el("span", s.category ? "miv-pill is-source" : "miv-pill", `${formatSourceBadge(s)}${extraId}`));
+      }
+      contentsSec.body.append(srcRow);
+    }
+    if (ctx) {
+      appendAllContextGroups(contentsSec.body, drop, ctx);
+    }
+    if (!structuredSources.length && !ctx) {
+      contentsSec.body.append(el("div", null, "No source or context trace recorded for this drop."));
+    }
+    container.append(contentsSec.details);
+
+    // 3. Synthesis & process review accordion
+    const procBadgeBits = [];
+    if (trace.triggeredBy) procBadgeBits.push(trace.triggeredBy);
+    if (trace.ideationClient) procBadgeBits.push(trace.ideationClient);
+    if (typeof drop.estimatedCostUsd === "number") procBadgeBits.push(`$${drop.estimatedCostUsd.toFixed(3)}`);
+    const processSec = buildViewerAccordion(
+      "Synthesis & process",
+      procBadgeBits.join(" · ") || "trace",
+      "process",
+      itemId
+    );
+
+    const kv = el("dl", "miv-kv");
+    const addKv = (k, v) => {
+      if (v === undefined || v === null || v === "") return;
+      kv.append(el("dt", null, k), el("dd", null, String(v)));
+    };
+    addKv("Trigger", trace.triggeredBy || "");
+    const engineBits = [trace.ideationClient, trace.authorProvider].filter(Boolean).join(" · ");
+    addKv("Ideation engine", engineBits);
+    addKv("Writer model", writerFull);
+    if (reviserFull) addKv("Reviser / split", reviserFull);
+    addKv("This image", endpointInfo.label);
+    if (endpointInfo.jobId) addKv("Job ID", endpointInfo.jobId);
+    if (trace.ideationTokens && typeof trace.ideationTokens === "object") {
+      const tok = trace.ideationTokens;
+      const tokBits = [];
+      if (typeof tok.input === "number") tokBits.push(`${tok.input.toLocaleString()} in`);
+      if (typeof tok.output === "number") tokBits.push(`${tok.output.toLocaleString()} out`);
+      if (typeof tok.costUsd === "number") tokBits.push(`$${tok.costUsd.toFixed(4)}`);
+      addKv("Ideation usage", tokBits.join(" / "));
+    }
+    if (typeof trace.boldPush === "boolean") {
+      addKv("Bold visual push", trace.boldPush ? "yes" : "no");
+    }
+    if (splitPlan?.suggestedShape || trace.shape) {
+      addKv("Shape", splitPlan?.suggestedShape || trace.shape);
+    }
+    if (typeof drop.estimatedCostUsd === "number") {
+      addKv("Total est. cost", `$${drop.estimatedCostUsd.toFixed(3)}`);
+    }
+    if (trace.ideationConversationId) {
+      addKv("Session ID", String(trace.ideationConversationId));
+    }
+    if (kv.childNodes.length > 0) processSec.body.append(kv);
+
+    if (trace.planningNotes) {
+      const box = el("div", "miv-stage-step");
+      box.append(el("div", "miv-stage-step-head", "Planning reasoning"));
+      box.append(el("div", "miv-stage-step-body", trace.planningNotes));
+      processSec.body.append(box);
+    }
+
+    const steps = Array.isArray(trace.ideationSteps) ? trace.ideationSteps : [];
+    if (steps.length > 0) {
+      processSec.body.append(el("strong", null, `Model thinking & research (${steps.length} step${steps.length === 1 ? "" : "s"})`));
+      steps.forEach((step, idx) => {
+        const card = el("div", "studio-trace-step");
+        const header = el("div", "miv-pill-row");
+        header.append(el("strong", null, `Step ${step.stepIndex ?? idx}`));
+        if (Array.isArray(step.toolCalls)) {
+          for (const tc of step.toolCalls) {
+            const label = tc.summary ? `${tc.name}: ${tc.summary}` : String(tc.name || "tool");
+            header.append(el("span", "studio-tool-pill", label));
+          }
+        }
+        card.append(header);
+        if (step.thinking) {
+          card.append(el("pre", "studio-thinking-pre", step.thinking));
+        }
+        processSec.body.append(card);
+      });
+    }
+
+    const renderJobs = Array.isArray(trace.renderJobs) ? trace.renderJobs : [];
+    if (renderJobs.length > 0) {
+      processSec.body.append(el("strong", null, `Render jobs (${renderJobs.length})`));
+      const jobList = el("div", "miv-pill-row");
+      for (const rj of renderJobs) {
+        if (!rj) continue;
+        const gLabel = formatGeneratorLabel(rj.generator);
+        const gRaw = rj.generator && gLabel !== rj.generator ? `${gLabel} (${rj.generator})` : (gLabel || rj.generator || "model");
+        const roleTag = rj.role ? ` · ${rj.role}` : (rj.pageNum ? ` · p${rj.pageNum}` : "");
+        const sizeTag = rj.size ? ` · ${rj.size}` : "";
+        const detailTag = rj.detail ? ` · ${rj.detail}` : "";
+        const costTag = typeof rj.costUsd === "number" ? ` · $${rj.costUsd.toFixed(3)}` : "";
+        const idTag = rj.jobId ? ` · ${rj.jobId}` : "";
+        if (rj.ok === false) {
+          jobList.append(el("span", "miv-pill is-err", `${gRaw} failed: ${rj.error || "no output"}`));
+        } else {
+          jobList.append(el("span", "miv-pill", `${gRaw}${roleTag}${sizeTag}${detailTag}${costTag}${idTag}`));
+        }
+      }
+      processSec.body.append(jobList);
+    } else if (drop.localJobIds?.length) {
+      processSec.body.append(el("strong", null, "Job IDs"));
+      const jobList = el("div", "miv-pill-row");
+      for (const jid of drop.localJobIds) {
+        jobList.append(el("span", "miv-pill", jid));
+      }
+      processSec.body.append(jobList);
+    }
+
+    const copyRow = el("div", "miv-regen-actions");
+    const copyChainBtn = el("button", "studio-btn", "Copy full chain");
+    copyChainBtn.type = "button";
+    const copyMsg = el("span", "miv-regen-meta");
+    copyChainBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(formatFullChainText(drop));
+        copyMsg.className = "miv-regen-meta ok";
+        copyMsg.textContent = "Copied chain";
+      } catch (err) {
+        copyMsg.className = "miv-regen-meta err";
+        copyMsg.textContent = `Copy failed: ${err?.message || "blocked"}`;
+      }
+    });
+    copyRow.append(copyChainBtn, copyMsg);
+    processSec.body.append(copyRow);
+    container.append(processSec.details);
+
+    if (pagePrompt || sourcePrompt) {
+      const promptHeading = isExplainerTake(page)
+        ? "Explainer edit prompt"
+        : isRegeneratedTake(page)
+          ? "Regenerated prompt"
+          : drop.kind === "comic"
+            ? `Page ${page.pageNum ?? pageIdx + 1} prompt`
+            : "Final image prompt";
+      container.append(el("div", "miv-prompt-label", promptHeading));
+    }
   }
 
   function formatViewerTitle(drop, page, pageIdx, totalPages) {
@@ -443,16 +1021,21 @@
       const statusBits = [drop.seenAtUtc ? "seen" : "unread"];
       if (drop.rating === "love") statusBits.push("loved");
       else if (drop.rating === "meh") statusBits.push("mehed");
+      if (typeof drop.estimatedCostUsd === "number") {
+        statusBits.push(`est. $${drop.estimatedCostUsd.toFixed(3)}`);
+      }
 
-      const writerLabel = formatLlmLabel(drop.authorModel, trace.authorModelLabel);
-      const reviserLabel = drop.splitWriterModel
-        ? formatLlmLabel(drop.splitWriterModel, trace.splitWriterLabel)
-        : "";
+      const writerFull = formatModelWithRaw(drop.authorModel, trace.authorModelLabel);
+      const splitPlan = trace.splitPlan && typeof trace.splitPlan === "object" ? trace.splitPlan : null;
+      const reviserRaw = drop.splitWriterModel || splitPlan?.model || "";
+      const reviserFull = reviserRaw ? formatModelWithRaw(reviserRaw, trace.splitWriterLabel) : "";
       const structuredSources = extractStructuredSources(drop);
       const sourcesText = structuredSources.map(formatSourceBadge).filter(Boolean).join(" · ");
+      const regenDraft = state.regenDraftByDrop.get(drop.id) || null;
 
       pages.forEach((page, pageIdx) => {
         if (!page || !page.imageUrl) return;
+        const itemId = studioItemId(drop.id, pageIdx);
         const takeKindLabel = total > 1
           ? (multiTake
             ? (isExplainerTake(page) ? "Explainer" : isRegeneratedTake(page) ? "Regenerated" : `Take ${pageIdx + 1} of ${total}`)
@@ -465,26 +1048,16 @@
           formatRelTime(drop.createdAtUtc),
         ].filter(Boolean).join(" · ");
 
-        const genKey = page.generator || (drop.imageModels?.length ? drop.imageModels.join(", ") : "");
-        const genDisplay = page.generator
-          ? formatGeneratorLabel(page.generator)
-          : (drop.imageModels?.length ? drop.imageModels.map(formatGeneratorLabel).join(", ") : "");
-        const toolRole = isExplainerTake(page)
-          ? " (explainer edit)"
-          : isRegeneratedTake(page)
-            ? " (regenerated)"
-            : "";
-        const imageToolValue = genDisplay
-          ? (genKey && genDisplay !== genKey ? `${genDisplay} (${genKey})${toolRole}` : `${genDisplay}${toolRole}`)
-          : "";
+        const endpointInfo = describePageEndpoint(drop, page, pageIdx);
+        const regenRunningHere = Boolean(regenDraft?.running && regenDraft.sourceItemId === itemId);
+        const regenOpenHere = state.viewerRegenItemId === itemId || regenRunningHere;
 
         const meta = [
-          { label: "Written by", value: writerLabel },
-          { label: "Revised / split by", value: reviserLabel },
-          { label: "Image tool", value: imageToolValue },
+          { label: "Written by", value: writerFull },
+          { label: "Revised / split by", value: reviserFull },
+          { label: "Image tool", value: endpointInfo.label },
           { label: "Sources", value: sourcesText },
           { label: "Status", value: statusBits.join(" · ") },
-          { label: "Artist note", value: drop.studioNote || "" },
         ];
         const actions = [
           {
@@ -511,12 +1084,11 @@
         }
         actions.push(
           {
-            label: "Regenerate",
-            title: "Pick a target image model, optionally edit the prompt, and generate a new image",
-            run: () => {
-              studioViewer?.close();
-              openRegenerateForDrop(drop, pageIdx);
-            },
+            label: regenDraft?.running ? "Regenerating..." : "Regenerate",
+            title: "Pick a target image model, optionally edit the prompt, and generate a new image right here",
+            pressed: regenOpenHere,
+            variant: regenOpenHere ? "primary" : "",
+            run: () => { toggleViewerRegenerate(drop, pageIdx, itemId); },
           },
           {
             label: "Open in composer",
@@ -538,7 +1110,7 @@
           },
         );
         items.push({
-          id: studioItemId(drop.id, pageIdx),
+          id: itemId,
           groupId: drop.id,
           dropId: drop.id,
           pageIndex: pageIdx,
@@ -551,6 +1123,22 @@
           prompt: page.prompt || drop.sourcePrompt || "",
           meta,
           actions,
+          renderTopExtra: (slotEl) => {
+            if (regenOpenHere) {
+              slotEl.append(renderViewerRegeneratePanel(drop, pageIdx, itemId));
+            }
+            if (drop.studioNote) {
+              const noteBox = el("div", "miv-studio-note");
+              noteBox.append(
+                el("div", "miv-studio-note-label", "Artist note"),
+                el("div", "miv-studio-note-text", drop.studioNote)
+              );
+              slotEl.append(noteBox);
+            }
+          },
+          renderMidExtra: (slotEl) => {
+            renderViewerDeepDive(slotEl, drop, page, pageIdx, itemId, endpointInfo);
+          },
         });
       });
     }
@@ -559,6 +1147,8 @@
 
   function handleViewerChange(item, isOpen) {
     if (!isOpen) {
+      state.viewerRegenItemId = null;
+      state.viewerOpenSections.clear();
       if (state.viewerNeedsFeedSync) {
         state.viewerNeedsFeedSync = false;
         renderDrops();
@@ -566,6 +1156,13 @@
       return;
     }
     if (!item) return;
+    if (state.viewerRegenItemId && state.viewerRegenItemId !== item.id) {
+      state.viewerRegenItemId = null;
+    }
+    const keepPrefix = `${item.id}::`;
+    for (const key of [...state.viewerOpenSections]) {
+      if (!key.startsWith(keepPrefix)) state.viewerOpenSections.delete(key);
+    }
     if (state.pageIndexByDrop.get(item.dropId) !== item.pageIndex) {
       state.pageIndexByDrop.set(item.dropId, item.pageIndex);
       state.viewerNeedsFeedSync = true;
@@ -963,10 +1560,19 @@
     }
   }
 
-  function updateRegenDraft(dropId, patch) {
+  function updateRegenDraft(dropId, patch, { syncUi = true } = {}) {
     const prev = state.regenDraftByDrop.get(dropId) || {};
     state.regenDraftByDrop.set(dropId, { ...prev, ...patch });
-    renderDrops();
+    if (!syncUi) return;
+    if (studioViewer?.isOpen()) {
+      state.viewerNeedsFeedSync = true;
+      const curId = String(studioViewer.currentId() || "");
+      if (curId.startsWith(`${dropId}::`)) {
+        studioViewer.refresh();
+      }
+    } else {
+      renderDrops();
+    }
   }
 
   async function startRegenerate(drop) {
@@ -1084,9 +1690,18 @@
             error: "",
             statusKind: "ok",
             statusText: `Added ${formatGeneratorLabel(draft.generator)} take.`,
-          });
+          }, { syncUi: false });
           if (studioViewer?.isOpen()) {
-            studioViewer.refresh();
+            state.viewerNeedsFeedSync = true;
+            const curId = String(studioViewer.currentId() || "");
+            if (curId.startsWith(`${dropId}::`)) {
+              state.viewerRegenItemId = null;
+              studioViewer.open(studioItemId(dropId, newPageIdx));
+            } else {
+              studioViewer.refresh();
+            }
+          } else {
+            renderDrops();
           }
           return;
         }
@@ -1399,6 +2014,41 @@
     parent.append(ul);
   }
 
+  function appendAllContextGroups(parent, drop, ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    if (Array.isArray(ctx.sampledFamilies) && ctx.sampledFamilies.length) {
+      const famRow = el("div", "miv-pill-row");
+      famRow.append(el("strong", null, "Sampled families:"));
+      for (const fam of ctx.sampledFamilies) {
+        famRow.append(el("span", "miv-pill", String(fam)));
+      }
+      parent.append(famRow);
+    }
+    if (ctx.gmailQuery) {
+      const gRow = el("div", "miv-pill-row");
+      gRow.append(el("strong", null, "Live Gmail query:"), el("span", "miv-pill is-source", String(ctx.gmailQuery)));
+      parent.append(gRow);
+    }
+    appendContextGroup(parent, "Phone ideas / explicit seeds", ctx.phoneIdeas);
+    appendContextGroup(parent, "Recent drop replies", ctx.dropReplies);
+    appendContextGroup(parent, "Recent MultiImageClient prompts", ctx.miicRecentSamples, { dropId: drop.id, groupKey: "miicRecentSamples" });
+    appendContextGroup(parent, "Older prompt archive samples", ctx.miicArchiveSamples, { dropId: drop.id, groupKey: "miicArchiveSamples" });
+    appendContextGroup(parent, "Favorited MultiImageClient prompts", ctx.miicFavorites, { dropId: drop.id, groupKey: "miicFavorites" });
+    appendContextGroup(parent, "Recent MultiImageClient exchanges", ctx.miicExchanges, { dropId: drop.id, groupKey: "miicExchanges" });
+    appendContextGroup(parent, "MultiImageClient goal loops", ctx.miicGoalLoops, { dropId: drop.id, groupKey: "miicGoalLoops" });
+    appendContextGroup(parent, "Your own tweets", ctx.ownTweets);
+    appendContextGroup(parent, "X bookmarks & likes", [...(ctx.xBookmarks || []), ...(ctx.xLikes || [])]);
+    appendContextGroup(parent, "AI chats (Claude / ChatGPT / Grok)", [...(ctx.chats || []), ...(ctx.chatgptChats || []), ...(ctx.grokChats || [])]);
+    appendContextGroup(parent, "Your writing, voice notes & recordings", [...(ctx.notes || []), ...(ctx.recordings || [])]);
+    appendContextGroup(parent, "YouTube watch, search, playlists & archive", ctx.youtube);
+    appendContextGroup(parent, "Emails", ctx.emails);
+    appendContextGroup(parent, "Rephoto pairs & landmarks", ctx.rephoto);
+    appendContextGroup(parent, "Places, travel & Strava", [...(ctx.placesTravel || []), ...(ctx.strava || [])]);
+    appendContextGroup(parent, "Matters, life events & Q&A", ctx.mattersEvents);
+    appendContextGroup(parent, "Manifold markets", ctx.manifoldMarkets);
+    appendContextGroup(parent, "Local project commits", ctx.gitCommits);
+  }
+
   function formatFullChainText(drop) {
     const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
     const headerBits = [drop.kind, drop.mode, drop.styleLabel].filter(Boolean).join(" · ");
@@ -1540,24 +2190,7 @@
         counts.push(`${ctx.sampledFamilies.length} families`);
       }
       const ctxSec = buildTraceSection("Context fed into ideation", counts.join(" · ") || "sources", false, `drop-${drop.id}-context`);
-      appendContextGroup(ctxSec.body, "Phone ideas / explicit seeds", ctx.phoneIdeas);
-      appendContextGroup(ctxSec.body, "Recent drop replies", ctx.dropReplies);
-      appendContextGroup(ctxSec.body, "Recent MultiImageClient prompts", ctx.miicRecentSamples, { dropId: drop.id, groupKey: "miicRecentSamples" });
-      appendContextGroup(ctxSec.body, "Older prompt archive samples", ctx.miicArchiveSamples, { dropId: drop.id, groupKey: "miicArchiveSamples" });
-      appendContextGroup(ctxSec.body, "Favorited MultiImageClient prompts", ctx.miicFavorites, { dropId: drop.id, groupKey: "miicFavorites" });
-      appendContextGroup(ctxSec.body, "Recent MultiImageClient exchanges", ctx.miicExchanges, { dropId: drop.id, groupKey: "miicExchanges" });
-      appendContextGroup(ctxSec.body, "MultiImageClient goal loops", ctx.miicGoalLoops, { dropId: drop.id, groupKey: "miicGoalLoops" });
-      appendContextGroup(ctxSec.body, "Your own tweets", ctx.ownTweets);
-      appendContextGroup(ctxSec.body, "X bookmarks & likes", [...(ctx.xBookmarks || []), ...(ctx.xLikes || [])]);
-      appendContextGroup(ctxSec.body, "AI chats (Claude / ChatGPT / Grok)", [...(ctx.chats || []), ...(ctx.chatgptChats || []), ...(ctx.grokChats || [])]);
-      appendContextGroup(ctxSec.body, "Your writing, voice notes & recordings", [...(ctx.notes || []), ...(ctx.recordings || [])]);
-      appendContextGroup(ctxSec.body, "YouTube watch, search, playlists & archive", ctx.youtube);
-      appendContextGroup(ctxSec.body, "Emails", ctx.emails);
-      appendContextGroup(ctxSec.body, "Rephoto pairs & landmarks", ctx.rephoto);
-      appendContextGroup(ctxSec.body, "Places, travel & Strava", [...(ctx.placesTravel || []), ...(ctx.strava || [])]);
-      appendContextGroup(ctxSec.body, "Matters, life events & Q&A", ctx.mattersEvents);
-      appendContextGroup(ctxSec.body, "Manifold markets", ctx.manifoldMarkets);
-      appendContextGroup(ctxSec.body, "Local project commits", ctx.gitCommits);
+      appendAllContextGroups(ctxSec.body, drop, ctx);
       drawer.append(ctxSec.details);
     }
 
@@ -1803,7 +2436,14 @@
       renderIdeas();
     });
     loadStudioConfig().then(() => {
-      if (state.drops.length > 0) renderDrops();
+      if (state.drops.length > 0) {
+        if (studioViewer?.isOpen()) {
+          state.viewerNeedsFeedSync = true;
+          studioViewer.refresh();
+        } else {
+          renderDrops();
+        }
+      }
     });
     loadDrops();
   }

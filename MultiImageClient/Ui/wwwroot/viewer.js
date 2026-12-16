@@ -9,7 +9,10 @@
 //   const viewer = MultiImageViewer.create({
 //     items: () => [{ id, groupId, url, thumbUrl, width, height, title,
 //                     subtitle, prompt, meta: [{ label, value }],
-//                     actions: [{ label, title, pressed, variant, run }] }],
+//                     actions: [{ label, title, pressed, variant, run }],
+//                     renderTopExtra: (el, item) => {},
+//                     renderMidExtra: (el, item) => {},
+//                     renderBottomExtra: (el, item) => {} }],
 //     resolveUrl: (u) => u,          // page-relative URL resolver
 //     onChange: (item, open) => {},  // optional
 //   });
@@ -110,9 +113,12 @@
           </div>
           <div class="miv-subtitle"></div>
           <div class="miv-actions"></div>
+          <div class="miv-extra-top" hidden></div>
           <div class="miv-dims"></div>
-          <pre class="miv-prompt"></pre>
           <dl class="miv-meta"></dl>
+          <div class="miv-extra-mid" hidden></div>
+          <pre class="miv-prompt"></pre>
+          <div class="miv-extra-bottom" hidden></div>
           <div class="miv-help-line"><kbd>←</kbd> <kbd>→</kbd> step · <kbd>Ctrl+←/→</kbd> jump group · <kbd>Home</kbd> <kbd>End</kbd> · wheel · <kbd>f</kbd> fullscreen · <kbd>Esc</kbd> close · <kbd>?</kbd> help</div>
         </div>
       </div>`;
@@ -137,9 +143,12 @@
     const titleEl = overlay.querySelector(".miv-title");
     const subtitleEl = overlay.querySelector(".miv-subtitle");
     const actionsEl = overlay.querySelector(".miv-actions");
+    const extraTopEl = overlay.querySelector(".miv-extra-top");
     const dimsEl = overlay.querySelector(".miv-dims");
-    const promptEl = overlay.querySelector(".miv-prompt");
     const metaEl = overlay.querySelector(".miv-meta");
+    const extraMidEl = overlay.querySelector(".miv-extra-mid");
+    const promptEl = overlay.querySelector(".miv-prompt");
+    const extraBottomEl = overlay.querySelector(".miv-extra-bottom");
     const helpEl = overlay.querySelector(".miv-help");
     const copyBtn = overlay.querySelector(".miv-copy");
     const helpToggleBtn = overlay.querySelector(".miv-help-toggle");
@@ -425,6 +434,21 @@
     }
 
     // ---- painting ----
+    function clearExtraSlot(slotEl) {
+      slotEl.textContent = "";
+      slotEl.hidden = true;
+    }
+
+    function paintExtraSlot(slotEl, renderer, item) {
+      slotEl.textContent = "";
+      if (typeof renderer === "function") {
+        renderer(slotEl, item);
+      } else if (renderer instanceof Node) {
+        slotEl.appendChild(renderer);
+      }
+      slotEl.hidden = slotEl.childNodes.length === 0;
+    }
+
     function clearPresentation() {
       paintedId = null;
       img.removeAttribute("src");
@@ -435,11 +459,15 @@
       titleEl.textContent = "";
       subtitleEl.textContent = "";
       actionsEl.textContent = "";
+      clearExtraSlot(extraTopEl);
       dimsEl.textContent = "";
+      metaEl.textContent = "";
+      metaEl.hidden = true;
+      clearExtraSlot(extraMidEl);
       promptEl.textContent = "";
       promptEl.hidden = true;
       copyBtn.hidden = true;
-      metaEl.textContent = "";
+      clearExtraSlot(extraBottomEl);
       place.textContent = "";
       hud.textContent = "";
     }
@@ -478,6 +506,9 @@
         b.addEventListener("click", () => a.run(item));
         actionsEl.appendChild(b);
       }
+      paintExtraSlot(extraTopEl, item.renderTopExtra, item);
+      paintExtraSlot(extraMidEl, item.renderMidExtra, item);
+      paintExtraSlot(extraBottomEl, item.renderBottomExtra, item);
       img.alt = item.title || "image";
     }
 
@@ -590,7 +621,9 @@
       const ar = currentAspect > 0 ? currentAspect : 1;
       const sideW = isCompactLandscape
         ? Math.min(SideStatusWidth, Math.max(210, Math.round(maxW * 0.42)))
-        : SideStatusWidth;
+        : (!isPhone && vw >= 1200
+          ? Math.min(340, Math.max(SideStatusWidth, Math.round(maxW * 0.28)))
+          : SideStatusWidth);
       // Candidate A: status bar under the stage; B: side column.
       const statusH = isPhone
         ? Math.min(Math.round(maxH * 0.36), Math.max(96, Math.round(vh * 0.3)))
@@ -784,7 +817,9 @@
       if (!open) return;
       if (event.deltaY === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
       const groupJump = event.ctrlKey || event.metaKey;
-      if (!groupJump && wheelOwnedByInnerScroller(event)) return;
+      const formOwnsWheel = event.target instanceof Element &&
+        event.target.closest("input, textarea, select, [contenteditable]");
+      if (!groupJump && (formOwnsWheel || wheelOwnedByInnerScroller(event))) return;
       event.preventDefault();
       if (!helpEl.hidden) helpEl.hidden = true;
       if (wheelGroupJump !== groupJump) {

@@ -246,10 +246,15 @@ body.miv-open { overflow: hidden; }
 .miv-prompt[hidden] { display: none; }
 .miv-meta {
   margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-alt, #f5f7fc);
+  border: 1px solid var(--line-subtle, #dde3ef);
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  gap: 3px 10px;
+  gap: 4px 10px;
   font-size: 12px;
+  line-height: 1.4;
 }
 .miv-meta[hidden] { display: none; }
 .miv-meta dt { font-weight: 700; }
@@ -258,6 +263,19 @@ body.miv-open { overflow: hidden; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+}
+.miv-extra-top,
+.miv-extra-mid,
+.miv-extra-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.miv-extra-top[hidden],
+.miv-extra-mid[hidden],
+.miv-extra-bottom[hidden] {
+  display: none;
 }
 .miv-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .miv-actions:empty { display: none; }
