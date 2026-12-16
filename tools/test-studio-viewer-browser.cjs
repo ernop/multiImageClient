@@ -554,12 +554,12 @@ async function dispatchStageSwipe(page, direction) {
         finalOpen: Boolean(document.getElementById('drop-drop-comic-02-final-prompts')?.open),
         p1Open: Boolean(document.getElementById('drop-drop-comic-02-prompt-p1')?.open),
         p2Open: Boolean(document.getElementById('drop-drop-comic-02-prompt-p2')?.open),
-        planOpen: Boolean(document.getElementById('drop-drop-comic-02-plan')?.open),
+        processOpen: Boolean(document.getElementById('drop-drop-comic-02-process')?.open),
       }));
       assert.equal(pagePromptState.finalOpen, true, `${run.name}: Page prompt opens Final image prompts.`);
       assert.equal(pagePromptState.p1Open, true, `${run.name}: Page prompt opens the active page.`);
       assert.equal(pagePromptState.p2Open, false, `${run.name}: Page prompt keeps non-active pages closed.`);
-      assert.equal(pagePromptState.planOpen, false, `${run.name}: Page prompt keeps Planning reasoning closed.`);
+      assert.equal(pagePromptState.processOpen, false, `${run.name}: Page prompt keeps Synthesis & process closed.`);
       await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
 
       // AI Art Studio rename & provenance pills (writer, image tool, generalized sources).
@@ -654,10 +654,10 @@ async function dispatchStageSwipe(page, direction) {
 
         // Viewer details show Artist note, Written by, Image tool (with endpoint), and Sources ABOVE the prompt.
         const viewerLayout = await page.evaluate(() => {
-          const noteEl = document.querySelector('.miv-studio-note');
+          const noteEl = document.querySelector('.miv-status .studio-note-callout');
           const metaEl = document.querySelector('.miv-meta');
           const promptEl = document.querySelector('.miv-prompt');
-          const accs = [...document.querySelectorAll('.miv-accordion')];
+          const accs = [...document.querySelectorAll('.miv-status details.studio-trace-section')];
           return {
             statusText: document.querySelector('.miv-status').textContent,
             noteAboveMeta: Boolean(noteEl && metaEl && noteEl.getBoundingClientRect().bottom <= metaEl.getBoundingClientRect().top + 2),
@@ -678,36 +678,38 @@ async function dispatchStageSwipe(page, direction) {
         assert.ok(viewerLayout.statusText.includes('Sources'), `${run.name}: viewer details show Sources.`);
         assert.ok(viewerLayout.statusText.includes('my writing (2024)'), `${run.name}: viewer details show structured source.`);
 
-        // Expand all 3 deep-dive accordions and verify prompt transformation, contents, and synthesis process details.
-        await page.locator('.miv-accordion[data-viewer-section="transform"] > summary').click();
-        const transformText = await page.locator('.miv-accordion[data-viewer-section="transform"]').textContent();
+        // Expand all 3 shared deep-dive accordions and verify prompt transformation, contents, and synthesis process without repeating top metadata.
+        await page.locator('.miv-status details[data-viewer-section="transform"] > summary').click();
+        const transformText = await page.locator('.miv-status details[data-viewer-section="transform"]').textContent();
         assert.ok(transformText.includes('Ink crosshatch with warm watercolor wash.'), `${run.name}: Prompt transformation shows style note.`);
-        assert.ok(transformText.includes('None — sent directly'), `${run.name}: Prompt transformation explains direct single render.`);
+        assert.ok(transformText.includes('No PromptSplit ran'), `${run.name}: Prompt transformation explains direct single render.`);
 
-        await page.locator('.miv-accordion[data-viewer-section="contents"] > summary').click();
-        const contentsText = await page.locator('.miv-accordion[data-viewer-section="contents"]').textContent();
+        await page.locator('.miv-status details[data-viewer-section="contents"] > summary').click();
+        const contentsText = await page.locator('.miv-status details[data-viewer-section="contents"]').textContent();
         assert.ok(contentsText.includes('Zoning board sketch about lunar easement'), `${run.name}: Contents accordion shows sampled note.`);
         assert.ok(contentsText.includes('lunar easement'), `${run.name}: Contents accordion shows live Gmail query.`);
         assert.ok(contentsText.includes('Zoning agenda memo'), `${run.name}: Contents accordion shows sampled email.`);
+        assert.equal(contentsText.includes('Cited sparks'), false, `${run.name}: Contents accordion does not duplicate top Sources row.`);
 
-        await page.locator('.miv-accordion[data-viewer-section="process"] > summary').click();
-        const processText = await page.locator('.miv-accordion[data-viewer-section="process"]').textContent();
+        await page.locator('.miv-status details[data-viewer-section="process"] > summary').click();
+        const processText = await page.locator('.miv-status details[data-viewer-section="process"]').textContent();
         assert.ok(processText.includes('llm-kit'), `${run.name}: Synthesis accordion shows llm-kit engine.`);
         assert.ok(processText.includes('3,200 in'), `${run.name}: Synthesis accordion shows ideation tokens.`);
         assert.ok(processText.includes('Drafting zoning hearing gag'), `${run.name}: Synthesis accordion shows model thinking trace.`);
         assert.ok(processText.includes('studio-test-sky'), `${run.name}: Synthesis accordion shows render job ID.`);
+        assert.equal(processText.includes('Total cost'), false, `${run.name}: Synthesis accordion does not duplicate top provenance table.`);
 
         // Atomic step check: stepping to comic drop clears previous drop's open accordions and shows comic's reviser/split plan.
         await page.keyboard.press('ArrowRight');
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 7');
         const comicViewerState = await page.evaluate(() => ({
-          openAccordions: [...document.querySelectorAll('.miv-accordion')].filter((a) => a.open).length,
+          openAccordions: [...document.querySelectorAll('.miv-status details.studio-trace-section')].filter((a) => a.open).length,
           statusText: document.querySelector('.miv-status').textContent,
         }));
         assert.equal(comicViewerState.openAccordions, 0, `${run.name}: stepping items atomically clears open accordions.`);
         assert.ok(comicViewerState.statusText.includes('Revised / split by'), `${run.name}: comic item shows Revised / split by.`);
-        await page.locator('.miv-accordion[data-viewer-section="transform"] > summary').click();
-        const comicTransformText = await page.locator('.miv-accordion[data-viewer-section="transform"]').textContent();
+        await page.locator('.miv-status details[data-viewer-section="transform"] > summary').click();
+        const comicTransformText = await page.locator('.miv-status details[data-viewer-section="transform"]').textContent();
         assert.ok(comicTransformText.includes('Two beats fit boarding and mid-channel.'), `${run.name}: comic Prompt transformation shows PromptSplit decision.`);
 
         // Step back to first drop and test inline Regenerate right inside the viewer!
@@ -722,8 +724,8 @@ async function dispatchStageSwipe(page, direction) {
         await page.locator('.miv-actions button', { hasText: 'Regenerate' }).click();
         await page.waitForSelector('[data-viewer-regen="drop-sky-01"]');
         assert.equal(await page.evaluate(() => document.querySelector('.miv-overlay').hidden), false, `${run.name}: clicking Regenerate inside viewer keeps viewer open.`);
-        await page.locator('[data-viewer-regen-model="drop-sky-01"]').selectOption('gpt26-flare');
-        const viewerPromptBox = page.locator('[data-viewer-regen-prompt="drop-sky-01"]');
+        await page.locator('[data-viewer-regen="drop-sky-01"] [data-regen-model="drop-sky-01"]').selectOption('gpt26-flare');
+        const viewerPromptBox = page.locator('[data-viewer-regen="drop-sky-01"] [data-regen-prompt="drop-sky-01"]');
         await viewerPromptBox.fill('Viewer regen prompt');
         // Typing space/f/? and ArrowRight in the prompt box must NOT navigate away or close the viewer.
         await viewerPromptBox.type(' with f? test');
@@ -743,7 +745,7 @@ async function dispatchStageSwipe(page, direction) {
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
 
-        // Feed card synced with the take generated inside the viewer, and feed Regenerate drawer still works too.
+        // Feed card synced with the take generated inside the viewer, and feed Regenerate drawer shares the same form component.
         assert.equal(
           await page.evaluate(() => [...document.querySelectorAll('#drop-drop-sky-01 .studio-variant-tab')].some((t) => t.textContent.includes('Regen · gpt-image-2.6 flare'))),
           true,
@@ -751,6 +753,7 @@ async function dispatchStageSwipe(page, direction) {
         );
         await page.locator('#drop-drop-sky-01 .studio-actions button', { hasText: 'Regenerate' }).click();
         await page.waitForSelector('[data-regen-drawer="drop-sky-01"]');
+        assert.equal(await page.locator('[data-regen-drawer="drop-sky-01"] button', { hasText: 'Reset prompt' }).count(), 1, `${run.name}: feed card and viewer share the same Regenerate component.`);
         await page.locator('[data-regen-drawer="drop-sky-01"] button', { hasText: 'Close' }).click();
 
         // Clicking "Open in composer" from a Studio drop loads its sourcePrompt into #prompt without error.

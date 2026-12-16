@@ -483,46 +483,49 @@
     return draft;
   }
 
-  function openRegenerateForDrop(drop, pageIdx = null) {
-    if (!drop) return;
-    ensureRegenDraft(drop, pageIdx, { forceReset: true });
-    state.openRegenDrops.add(drop.id);
-    renderDrops();
-    scrollToDrop(drop.id);
-  }
-
-  function toggleViewerRegenerate(drop, pageIdx, itemId) {
-    if (!drop) return;
-    if (state.viewerRegenItemId === itemId) {
-      state.viewerRegenItemId = null;
-      studioViewer?.refresh();
-      return;
+  function buildAccordion(title, badgeText, { id = "", openSet = state.openTraceIds, openByDefault = false, sectionKey = "" } = {}) {
+    const details = el("details", "studio-trace-section");
+    if (id && openSet === state.openTraceIds) details.id = id;
+    if (sectionKey) details.dataset.viewerSection = sectionKey;
+    if (openByDefault || (id && openSet && openSet.has(id))) details.open = true;
+    if (id && openSet) {
+      details.addEventListener("toggle", () => {
+        if (details.open) openSet.add(id);
+        else openSet.delete(id);
+      });
     }
-    ensureRegenDraft(drop, pageIdx, { forceReset: false });
-    state.viewerRegenItemId = itemId;
-    studioViewer?.refresh();
+    const summary = el("summary");
+    summary.append(el("span", "studio-trace-summary-title", title));
+    if (badgeText) summary.append(el("span", "studio-pill", badgeText));
+    const body = el("div", "studio-trace-body");
+    details.append(summary, body);
+    return { details, body };
   }
 
-  function renderViewerRegeneratePanel(drop, pageIdx, itemId) {
-    const panel = el("div", "miv-regen-panel");
-    panel.dataset.viewerRegen = drop.id;
+  function renderNoteCallout(noteText) {
+    const noteBox = el("div", "studio-note-callout");
+    noteBox.append(
+      el("div", "studio-note-callout-label", "Artist note"),
+      el("div", "studio-note-callout-text", noteText)
+    );
+    return noteBox;
+  }
+
+  function renderRegenerateForm(drop, { pageIdx = null, inViewer = false, onClose } = {}) {
+    const root = el("div", inViewer ? "studio-regen-form is-compact" : "studio-drawer studio-regen-form");
+    if (inViewer) root.dataset.viewerRegen = drop.id;
+    else root.dataset.regenDrawer = drop.id;
+
     const draft = ensureRegenDraft(drop, pageIdx, { forceReset: false });
-    if (!draft) return panel;
+    if (!draft) return root;
 
-    const head = el("div", "miv-regen-head");
-    head.append(el("span", null, "Remake image"));
-    if (drop.kind === "comic" && draft.sourcePageNum) {
-      head.append(el("span", "miv-pill", `from page ${draft.sourcePageNum}`));
-    }
-    panel.append(head);
-
-    const grid = el("div", "miv-regen-grid");
+    const controls = el("div", "studio-regen-controls");
     const available = state.imageGenerators || [];
 
-    const modelWrap = el("label", "miv-regen-field");
+    const modelWrap = el("label", "studio-regen-field");
     modelWrap.append(el("span", null, "Target image model"));
     const modelSel = el("select", "studio-select");
-    modelSel.dataset.viewerRegenModel = drop.id;
+    modelSel.dataset.regenModel = drop.id;
     modelSel.disabled = Boolean(draft.running);
     if (available.length > 0) {
       for (const g of available) {
@@ -541,12 +544,12 @@
       modelSel.append(opt);
     }
     modelWrap.append(modelSel);
-    grid.append(modelWrap);
+    controls.append(modelWrap);
 
-    const shapeWrap = el("label", "miv-regen-field");
+    const shapeWrap = el("label", "studio-regen-field");
     shapeWrap.append(el("span", null, "Shape"));
     const shapeSel = el("select", "studio-select");
-    shapeSel.dataset.viewerRegenShape = drop.id;
+    shapeSel.dataset.regenShape = drop.id;
     shapeSel.disabled = Boolean(draft.running);
     for (const s of state.shapes || []) {
       const opt = el("option", null, s.label);
@@ -558,12 +561,16 @@
       draft.shape = shapeSel.value;
     });
     shapeWrap.append(shapeSel);
-    grid.append(shapeWrap);
-    panel.append(grid);
+    controls.append(shapeWrap);
+
+    if (drop.kind === "comic" && draft.sourcePageNum) {
+      controls.append(el("span", "studio-pill", `from page ${draft.sourcePageNum}`));
+    }
+    root.append(controls);
 
     if (available.length === 0) {
-      const reloadRow = el("div", "miv-regen-actions");
-      reloadRow.append(el("span", "miv-regen-meta err", "Could not load image models."));
+      const reloadRow = el("div", "studio-idea-actions");
+      reloadRow.append(el("span", "studio-status-inline err", "Could not load available image models."));
       const retryCfg = el("button", "studio-btn", "Reload models");
       retryCfg.type = "button";
       retryCfg.addEventListener("click", async () => {
@@ -572,39 +579,36 @@
         else renderDrops();
       });
       reloadRow.append(retryCfg);
-      panel.append(reloadRow);
+      root.append(reloadRow);
     }
 
-    const promptWrap = el("label", "miv-regen-field");
-    promptWrap.append(el("span", null, "Prompt (optional edit)"));
     const ta = el("textarea", "studio-textarea");
-    ta.dataset.viewerRegenPrompt = drop.id;
+    ta.dataset.regenPrompt = drop.id;
     ta.rows = 5;
     ta.disabled = Boolean(draft.running);
     ta.value = draft.prompt || "";
-    ta.placeholder = "Edit prompt (optional) and click Generate...";
-    promptWrap.append(ta);
-    panel.append(promptWrap);
+    ta.placeholder = "Edit the prompt (optional) and click Generate to attach a new image take...";
+    root.append(ta);
 
-    const charHint = el("span", "miv-regen-meta");
+    const charHint = el("span", "studio-status-inline");
     const updateCharHint = () => {
       const selectedGen = available.find((g) => g.key === draft.generator) || null;
       const len = [...String(draft.prompt || "")].length;
       if (selectedGen?.maxPromptChars) {
         charHint.textContent = `${len.toLocaleString()} / ${selectedGen.maxPromptChars.toLocaleString()} chars`;
-        charHint.className = len > selectedGen.maxPromptChars ? "miv-regen-meta err" : "miv-regen-meta";
+        charHint.className = len > selectedGen.maxPromptChars ? "studio-status-inline err" : "studio-status-inline";
       } else {
         charHint.textContent = `${len.toLocaleString()} chars`;
-        charHint.className = "miv-regen-meta";
+        charHint.className = "studio-status-inline";
       }
     };
     updateCharHint();
 
-    const feedbackRow = el("div", "miv-regen-actions");
+    const feedbackRow = el("div", "studio-idea-actions");
     const renderFeedback = () => {
       feedbackRow.textContent = "";
       if (draft.error) {
-        feedbackRow.append(el("span", "miv-regen-meta err", draft.error));
+        feedbackRow.append(el("span", "studio-status-inline err", draft.error));
         if (!draft.running) {
           const retryBtn = el("button", "studio-btn", "Retry");
           retryBtn.type = "button";
@@ -612,7 +616,7 @@
           feedbackRow.append(retryBtn);
         }
       } else if (draft.statusText) {
-        feedbackRow.append(el("span", `miv-regen-meta${draft.statusKind ? ` ${draft.statusKind}` : ""}`, draft.statusText));
+        feedbackRow.append(el("span", `studio-status-inline${draft.statusKind ? ` ${draft.statusKind}` : ""}`, draft.statusText));
       }
       feedbackRow.hidden = feedbackRow.childNodes.length === 0;
     };
@@ -631,7 +635,7 @@
       renderFeedback();
     });
 
-    const actionRow = el("div", "miv-regen-actions");
+    const actionRow = el("div", "studio-idea-actions");
     const genBtn = el("button", "studio-btn studio-btn-primary", draft.running ? "Generating..." : "Generate");
     genBtn.type = "button";
     genBtn.disabled = Boolean(draft.running) || available.length === 0;
@@ -650,31 +654,11 @@
 
     const closeBtn = el("button", "studio-btn", "Close");
     closeBtn.type = "button";
-    closeBtn.addEventListener("click", () => {
-      state.viewerRegenItemId = null;
-      studioViewer?.refresh();
-    });
+    closeBtn.addEventListener("click", () => { if (onClose) onClose(); });
 
     actionRow.append(genBtn, resetBtn, closeBtn, charHint);
-    panel.append(actionRow, feedbackRow);
-    return panel;
-  }
-
-  function buildViewerAccordion(title, badgeText, sectionKey, itemId) {
-    const stateKey = `${itemId}::${sectionKey}`;
-    const details = el("details", "miv-accordion");
-    details.dataset.viewerSection = sectionKey;
-    if (state.viewerOpenSections.has(stateKey)) details.open = true;
-    details.addEventListener("toggle", () => {
-      if (details.open) state.viewerOpenSections.add(stateKey);
-      else state.viewerOpenSections.delete(stateKey);
-    });
-    const summary = el("summary");
-    summary.append(el("span", "miv-accordion-title", title));
-    if (badgeText) summary.append(el("span", "miv-accordion-badge", badgeText));
-    const body = el("div", "miv-accordion-body");
-    details.append(summary, body);
-    return { details, body };
+    root.append(actionRow, feedbackRow);
+    return root;
   }
 
   function countContextItems(ctx) {
@@ -693,232 +677,154 @@
     return total;
   }
 
-  function renderViewerDeepDive(container, drop, page, pageIdx, itemId, endpointInfo) {
+  function appendPromptTransformationSection(container, drop, { page = null, pageIdx = 0, endpointInfo = null, id = "", openSet = state.openTraceIds, sectionKey = "" } = {}) {
     const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
-    const writerFull = formatModelWithRaw(drop.authorModel, trace.authorModelLabel);
     const splitPlan = trace.splitPlan && typeof trace.splitPlan === "object" ? trace.splitPlan : null;
     const reviserRaw = drop.splitWriterModel || splitPlan?.model || "";
     const reviserFull = reviserRaw ? formatModelWithRaw(reviserRaw, trace.splitWriterLabel) : "";
-    const structuredSources = extractStructuredSources(drop);
-    const ctx = trace.contextSummary && typeof trace.contextSummary === "object" ? trace.contextSummary : null;
-    const pagePrompt = String(page.prompt || "").trim();
+    const activePage = page || drop.pages?.[pageIdx] || null;
+    const pagePrompt = String(activePage?.prompt || "").trim();
     const sourcePrompt = String(drop.sourcePrompt || "").trim();
     const styleNote = String(trace.styleNote || "").trim();
+    const explainerTake = drop.pages?.find(isExplainerTake) || null;
+    const explainerText = explainerTake?.prompt || trace.explainerPrompt || "";
 
-    // 1. Prompt transformation accordion
-    let transformBadge = "";
-    if (isRegeneratedTake(page)) {
-      transformBadge = "regenerated";
-    } else if (isExplainerTake(page)) {
-      transformBadge = "explainer edit";
+    let badge = "";
+    if (page && isRegeneratedTake(page)) {
+      badge = "regenerated";
+    } else if (page && isExplainerTake(page)) {
+      badge = "explainer edit";
     } else if (splitPlan?.imageCount) {
-      transformBadge = `split ${splitPlan.imageCount}p · ${splitPlan.suggestedShape || trace.shape || "auto"}`;
+      badge = `split ${splitPlan.imageCount}p · ${splitPlan.suggestedShape || trace.shape || "auto"}`;
     } else if (drop.kind === "comic") {
-      transformBadge = `comic · ${drop.pages?.length || 0}p`;
-    } else if (trace.explainerPrompt || drop.pages?.some(isExplainerTake)) {
-      transformBadge = `direct + explainer${trace.shape ? ` · ${trace.shape}` : ""}`;
+      badge = `comic · ${drop.pages?.length || 0}p`;
+    } else if (explainerText) {
+      badge = `direct + explainer${trace.shape ? ` · ${trace.shape}` : ""}`;
     } else {
-      transformBadge = `direct${trace.shape ? ` · ${trace.shape}` : ""}`;
+      badge = `direct${trace.shape ? ` · ${trace.shape}` : ""}`;
     }
-    const transformSec = buildViewerAccordion("Prompt transformation", transformBadge, "transform", itemId);
-    const addStage = (stepTitle, desc, preText = "") => {
-      const box = el("div", "miv-stage-step");
-      box.append(el("div", "miv-stage-step-head", stepTitle));
-      if (desc) box.append(el("div", "miv-stage-step-body", desc));
-      if (preText) box.append(el("pre", "miv-mini-pre", preText));
-      transformSec.body.append(box);
+
+    const sec = buildAccordion("Prompt transformation", badge, { id, openSet, sectionKey });
+    const addStage = (head, desc, preText = "") => {
+      const box = el("div", "studio-stage-step");
+      box.append(el("div", "studio-stage-step-head", head));
+      if (desc) box.append(el("div", "studio-stage-step-body", desc));
+      if (preText) box.append(el("pre", "studio-prompt-pre", preText));
+      sec.body.append(box);
     };
 
     const stylePrepended = Boolean(styleNote && pagePrompt && sourcePrompt &&
       pagePrompt.startsWith(styleNote) && pagePrompt.includes(sourcePrompt));
     const promptIdentical = Boolean(pagePrompt && sourcePrompt && pagePrompt === sourcePrompt);
 
-    if (drop.kind === "comic") {
-      addStage(
-        `1. Ideation premise${writerFull ? ` (${writerFull})` : ""}`,
-        sourcePrompt ? "Source premise handed to PromptSplit:" : "No separate source premise recorded.",
-        sourcePrompt
-      );
-    } else if (isExplainerTake(page)) {
-      addStage(
-        `1. Primary scene prompt${writerFull ? ` (${writerFull})` : ""}`,
-        sourcePrompt ? "Original scene prompt before the explainer overlay edit:" : "No separate source prompt recorded.",
-        sourcePrompt
-      );
-    } else if (isRegeneratedTake(page)) {
-      addStage(
-        `1. Original ideation prompt${writerFull ? ` (${writerFull})` : ""}`,
-        sourcePrompt ? "Original drop prompt before manual regeneration:" : "No separate source prompt recorded.",
-        sourcePrompt
-      );
-    } else if (promptIdentical) {
-      addStage(
-        `1. Ideation prompt${writerFull ? ` (${writerFull})` : ""}`,
-        "Wrote the final image prompt below verbatim."
-      );
-    } else if (stylePrepended) {
-      addStage(
-        `1. Ideation prompt${writerFull ? ` (${writerFull})` : ""}`,
-        "Wrote the scene prompt below; Overseer prepended the style note to form the final prompt."
-      );
-    } else if (sourcePrompt) {
-      addStage(
-        `1. Ideation prompt${writerFull ? ` (${writerFull})` : ""}`,
-        "Original source prompt:",
-        sourcePrompt
-      );
-    }
-
-    if (styleNote) {
-      addStage(
-        stylePrepended ? "2. Style note (prepended)" : "2. Style note",
-        styleNote
-      );
-    }
-
-    const splitStepNum = styleNote ? 3 : 2;
-    if (splitPlan || trace.splitInstruction || reviserFull) {
-      const bits = [];
-      if (reviserFull) bits.push(`Model: ${reviserFull}`);
+    if (page && isExplainerTake(page)) {
+      addStage("Explainer edit pass", "Image-to-image overlay edit applied over the primary artwork (edit prompt below).");
+      if (sourcePrompt) addStage("Original scene prompt", "", sourcePrompt);
+    } else if (page && isRegeneratedTake(page)) {
+      const ep = endpointInfo?.label || formatGeneratorLabel(page.generator) || "image endpoint";
+      addStage("Manual regeneration", `Remade via ${ep} with an edited prompt (shown below).`);
+      if (sourcePrompt) addStage("Original ideation prompt", "", sourcePrompt);
+    } else if (drop.kind === "comic" || splitPlan || trace.splitInstruction || reviserFull) {
+      if (sourcePrompt) addStage("Source premise", "", sourcePrompt);
+      if (styleNote) addStage("Style note", styleNote);
+      const splitBits = [];
+      if (reviserFull) splitBits.push(`Splitter: ${reviserFull}`);
       if (splitPlan?.imageCount) {
-        bits.push(`Output: ${splitPlan.imageCount} page${splitPlan.imageCount === 1 ? "" : "s"} · shape ${splitPlan.suggestedShape || trace.shape || "auto"}`);
+        splitBits.push(`${splitPlan.imageCount} page${splitPlan.imageCount === 1 ? "" : "s"} · shape ${splitPlan.suggestedShape || trace.shape || "auto"}`);
       }
-      if (splitPlan?.reason) bits.push(`Decision: ${splitPlan.reason}`);
-      addStage(
-        `${splitStepNum}. Revision / PromptSplit`,
-        bits.join("\n") || "Split into per-page image prompts.",
-        trace.splitInstruction || ""
-      );
+      if (splitPlan?.reason) splitBits.push(splitPlan.reason);
+      addStage("PromptSplit decision", splitBits.join("\n") || "Split into per-page prompts.", trace.splitInstruction || "");
     } else {
-      const targetName = endpointInfo.genDisplay || endpointInfo.genKey || "image endpoint";
-      addStage(
-        `${splitStepNum}. Revision / PromptSplit`,
-        `None — sent directly to ${targetName}${trace.shape ? ` (shape: ${trace.shape})` : ""}.`
-      );
+      const shapeBit = trace.shape ? ` (${trace.shape})` : "";
+      const prependBit = stylePrepended ? "style note prepended to source prompt" : (promptIdentical ? "sent verbatim" : "no PromptSplit");
+      addStage("Direct single render", `No PromptSplit ran${shapeBit} — ${prependBit}.`);
+      if (styleNote) addStage(stylePrepended ? "Style note (prepended)" : "Style note", styleNote);
+      if (sourcePrompt && !promptIdentical && !stylePrepended) {
+        addStage("Original source prompt", "", sourcePrompt);
+      }
     }
 
-    const finalStepNum = splitStepNum + 1;
-    const renderLabel = endpointInfo.label || "image endpoint";
-    if (isExplainerTake(page)) {
-      addStage(
-        `${finalStepNum}. Explainer edit pass`,
-        `Image-to-image edit applied over the primary artwork via ${renderLabel}. Exact edit prompt shown below.`
-      );
-    } else if (isRegeneratedTake(page)) {
-      addStage(
-        `${finalStepNum}. Manual regeneration take`,
-        `Remade via ${renderLabel}. Edited prompt sent for this take is shown below.`
-      );
-    } else if (drop.kind === "comic") {
-      addStage(
-        `${finalStepNum}. Page ${page.pageNum ?? pageIdx + 1} render`,
-        `Rendered via ${renderLabel}. Final split page prompt shown below.`
-      );
-    } else {
-      addStage(
-        `${finalStepNum}. Single artwork render`,
-        `Rendered via ${renderLabel}. Final prompt shown below.`
-      );
-    }
-
-    const explainerTake = drop.pages?.find(isExplainerTake) || null;
-    const explainerText = explainerTake?.prompt || trace.explainerPrompt || "";
-    if (!isExplainerTake(page) && explainerText) {
+    if ((!page || !isExplainerTake(page)) && explainerText) {
       addStage("Follow-up Explainer edit prompt", "", explainerText);
     }
-    container.append(transformSec.details);
+    container.append(sec.details);
+  }
 
-    // 2. What made up the contents accordion
-    const ctxCount = countContextItems(ctx);
+  function appendContentsSection(container, drop, { id = "", openSet = state.openTraceIds, sectionKey = "" } = {}) {
+    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+    const ctx = trace.contextSummary && typeof trace.contextSummary === "object" ? trace.contextSummary : null;
     const familiesCount = Array.isArray(ctx?.sampledFamilies) ? ctx.sampledFamilies.length : 0;
-    const contentBadgeBits = [];
-    if (structuredSources.length) {
-      contentBadgeBits.push(`${structuredSources.length} source${structuredSources.length === 1 ? "" : "s"}`);
+    const ctxCount = countContextItems(ctx);
+    const badgeBits = [];
+    if (familiesCount) badgeBits.push(`${familiesCount} families`);
+    if (ctxCount) badgeBits.push(`${ctxCount} sampled`);
+    if (!badgeBits.length && ctx) {
+      if (ctx.miicRecentCount) badgeBits.push(`${ctx.miicRecentCount} miic`);
+      if (ctx.xBookmarksCount) badgeBits.push(`${ctx.xBookmarksCount} bmk`);
+      if (ctx.chatsCount) badgeBits.push(`${ctx.chatsCount} chats`);
     }
-    if (familiesCount) contentBadgeBits.push(`${familiesCount} families`);
-    if (ctxCount) contentBadgeBits.push(`${ctxCount} sampled`);
-    const contentsSec = buildViewerAccordion(
-      "What made up the contents",
-      contentBadgeBits.join(" · ") || "sources",
-      "contents",
-      itemId
-    );
-    if (structuredSources.length) {
-      contentsSec.body.append(el("strong", null, "Cited sparks / sources"));
-      const srcRow = el("div", "miv-pill-row");
-      for (const s of structuredSources) {
-        const extraId = s.id ? ` [${s.id}]` : "";
-        srcRow.append(el("span", s.category ? "miv-pill is-source" : "miv-pill", `${formatSourceBadge(s)}${extraId}`));
-      }
-      contentsSec.body.append(srcRow);
-    }
+    const sec = buildAccordion("What made up the contents", badgeBits.join(" · ") || "sources", { id, openSet, sectionKey });
     if (ctx) {
-      appendAllContextGroups(contentsSec.body, drop, ctx);
+      appendAllContextGroups(sec.body, drop, ctx);
     }
-    if (!structuredSources.length && !ctx) {
-      contentsSec.body.append(el("div", null, "No source or context trace recorded for this drop."));
+    if (sec.body.childNodes.length === 0) {
+      sec.body.append(el("div", null, "No sampled context recorded for this drop."));
     }
-    container.append(contentsSec.details);
+    container.append(sec.details);
+  }
 
-    // 3. Synthesis & process review accordion
-    const procBadgeBits = [];
-    if (trace.triggeredBy) procBadgeBits.push(trace.triggeredBy);
-    if (trace.ideationClient) procBadgeBits.push(trace.ideationClient);
-    if (typeof drop.estimatedCostUsd === "number") procBadgeBits.push(`$${drop.estimatedCostUsd.toFixed(3)}`);
-    const processSec = buildViewerAccordion(
-      "Synthesis & process",
-      procBadgeBits.join(" · ") || "trace",
-      "process",
-      itemId
-    );
+  function appendSynthesisSection(container, drop, { endpointInfo = null, id = "", openSet = state.openTraceIds, sectionKey = "", omitMetaFields = false, includeCopyChain = false } = {}) {
+    const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
+    const splitPlan = trace.splitPlan && typeof trace.splitPlan === "object" ? trace.splitPlan : null;
+    const steps = Array.isArray(trace.ideationSteps) ? trace.ideationSteps : [];
+    const badgeBits = [];
+    if (trace.triggeredBy) badgeBits.push(trace.triggeredBy);
+    if (trace.ideationClient) badgeBits.push(trace.ideationClient);
+    if (steps.length > 0) badgeBits.push(`${steps.length} step${steps.length === 1 ? "" : "s"}`);
+    if (!omitMetaFields && typeof drop.estimatedCostUsd === "number") {
+      badgeBits.push(`$${drop.estimatedCostUsd.toFixed(3)}`);
+    }
+    const sec = buildAccordion("Synthesis & process", badgeBits.join(" · ") || "trace", { id, openSet, sectionKey });
 
-    const kv = el("dl", "miv-kv");
+    const kv = el("dl", "studio-kv");
     const addKv = (k, v) => {
       if (v === undefined || v === null || v === "") return;
       kv.append(el("dt", null, k), el("dd", null, String(v)));
     };
     addKv("Trigger", trace.triggeredBy || "");
-    const engineBits = [trace.ideationClient, trace.authorProvider].filter(Boolean).join(" · ");
-    addKv("Ideation engine", engineBits);
-    addKv("Writer model", writerFull);
-    if (reviserFull) addKv("Reviser / split", reviserFull);
-    addKv("This image", endpointInfo.label);
-    if (endpointInfo.jobId) addKv("Job ID", endpointInfo.jobId);
+    addKv("Engine", [trace.ideationClient, trace.authorProvider].filter(Boolean).join(" · "));
+    if (!omitMetaFields) {
+      addKv("Writer", formatModelWithRaw(drop.authorModel, trace.authorModelLabel));
+      const rev = drop.splitWriterModel || splitPlan?.model || "";
+      if (rev) addKv("Reviser", formatModelWithRaw(rev, trace.splitWriterLabel));
+      if (typeof drop.estimatedCostUsd === "number") addKv("Total cost", `$${drop.estimatedCostUsd.toFixed(3)}`);
+    }
+    if (endpointInfo?.jobId) addKv("Job ID", endpointInfo.jobId);
     if (trace.ideationTokens && typeof trace.ideationTokens === "object") {
       const tok = trace.ideationTokens;
       const tokBits = [];
       if (typeof tok.input === "number") tokBits.push(`${tok.input.toLocaleString()} in`);
       if (typeof tok.output === "number") tokBits.push(`${tok.output.toLocaleString()} out`);
       if (typeof tok.costUsd === "number") tokBits.push(`$${tok.costUsd.toFixed(4)}`);
-      addKv("Ideation usage", tokBits.join(" / "));
+      addKv("Ideation", tokBits.join(" / "));
     }
-    if (typeof trace.boldPush === "boolean") {
-      addKv("Bold visual push", trace.boldPush ? "yes" : "no");
-    }
-    if (splitPlan?.suggestedShape || trace.shape) {
-      addKv("Shape", splitPlan?.suggestedShape || trace.shape);
-    }
-    if (typeof drop.estimatedCostUsd === "number") {
-      addKv("Total est. cost", `$${drop.estimatedCostUsd.toFixed(3)}`);
-    }
-    if (trace.ideationConversationId) {
-      addKv("Session ID", String(trace.ideationConversationId));
-    }
-    if (kv.childNodes.length > 0) processSec.body.append(kv);
+    if (typeof trace.boldPush === "boolean") addKv("Bold push", trace.boldPush ? "yes" : "no");
+    if (splitPlan?.suggestedShape || trace.shape) addKv("Shape", splitPlan?.suggestedShape || trace.shape);
+    if (trace.ideationConversationId) addKv("Session", String(trace.ideationConversationId));
+    if (kv.childNodes.length > 0) sec.body.append(kv);
 
     if (trace.planningNotes) {
-      const box = el("div", "miv-stage-step");
-      box.append(el("div", "miv-stage-step-head", "Planning reasoning"));
-      box.append(el("div", "miv-stage-step-body", trace.planningNotes));
-      processSec.body.append(box);
+      const box = el("div", "studio-stage-step");
+      box.append(el("div", "studio-stage-step-head", "Planning reasoning"));
+      box.append(el("div", "studio-stage-step-body", trace.planningNotes));
+      sec.body.append(box);
     }
 
-    const steps = Array.isArray(trace.ideationSteps) ? trace.ideationSteps : [];
     if (steps.length > 0) {
-      processSec.body.append(el("strong", null, `Model thinking & research (${steps.length} step${steps.length === 1 ? "" : "s"})`));
+      sec.body.append(el("strong", null, `Model thinking & research (${steps.length} step${steps.length === 1 ? "" : "s"})`));
       steps.forEach((step, idx) => {
         const card = el("div", "studio-trace-step");
-        const header = el("div", "miv-pill-row");
+        const header = el("div", "studio-drop-meta");
         header.append(el("strong", null, `Step ${step.stepIndex ?? idx}`));
         if (Array.isArray(step.toolCalls)) {
           for (const tc of step.toolCalls) {
@@ -927,70 +833,81 @@
           }
         }
         card.append(header);
-        if (step.thinking) {
-          card.append(el("pre", "studio-thinking-pre", step.thinking));
-        }
-        processSec.body.append(card);
+        if (step.thinking) card.append(el("pre", "studio-thinking-pre", step.thinking));
+        sec.body.append(card);
       });
     }
 
     const renderJobs = Array.isArray(trace.renderJobs) ? trace.renderJobs : [];
     if (renderJobs.length > 0) {
-      processSec.body.append(el("strong", null, `Render jobs (${renderJobs.length})`));
-      const jobList = el("div", "miv-pill-row");
+      sec.body.append(el("strong", null, `Render jobs (${renderJobs.length})`));
+      const jobList = el("div", "studio-drop-meta");
       for (const rj of renderJobs) {
         if (!rj) continue;
         const gLabel = formatGeneratorLabel(rj.generator);
         const gRaw = rj.generator && gLabel !== rj.generator ? `${gLabel} (${rj.generator})` : (gLabel || rj.generator || "model");
-        const roleTag = rj.role ? ` · ${rj.role}` : (rj.pageNum ? ` · p${rj.pageNum}` : "");
-        const sizeTag = rj.size ? ` · ${rj.size}` : "";
-        const detailTag = rj.detail ? ` · ${rj.detail}` : "";
-        const costTag = typeof rj.costUsd === "number" ? ` · $${rj.costUsd.toFixed(3)}` : "";
-        const idTag = rj.jobId ? ` · ${rj.jobId}` : "";
         if (rj.ok === false) {
-          jobList.append(el("span", "miv-pill is-err", `${gRaw} failed: ${rj.error || "no output"}`));
+          jobList.append(el("span", "studio-pill is-err", `${gRaw} failed: ${rj.error || "no output"}`));
         } else {
-          jobList.append(el("span", "miv-pill", `${gRaw}${roleTag}${sizeTag}${detailTag}${costTag}${idTag}`));
+          const bits = [
+            gRaw,
+            rj.role || (rj.pageNum ? `p${rj.pageNum}` : ""),
+            rj.size || "",
+            rj.detail || "",
+            typeof rj.costUsd === "number" ? `$${rj.costUsd.toFixed(3)}` : "",
+            rj.jobId || "",
+          ].filter(Boolean).join(" · ");
+          jobList.append(el("span", "studio-pill", bits));
         }
       }
-      processSec.body.append(jobList);
+      sec.body.append(jobList);
     } else if (drop.localJobIds?.length) {
-      processSec.body.append(el("strong", null, "Job IDs"));
-      const jobList = el("div", "miv-pill-row");
-      for (const jid of drop.localJobIds) {
-        jobList.append(el("span", "miv-pill", jid));
-      }
-      processSec.body.append(jobList);
+      sec.body.append(el("strong", null, "Job IDs"));
+      const jobList = el("div", "studio-drop-meta");
+      for (const jid of drop.localJobIds) jobList.append(el("span", "studio-pill", jid));
+      sec.body.append(jobList);
     }
 
-    const copyRow = el("div", "miv-regen-actions");
-    const copyChainBtn = el("button", "studio-btn", "Copy full chain");
-    copyChainBtn.type = "button";
-    const copyMsg = el("span", "miv-regen-meta");
-    copyChainBtn.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(formatFullChainText(drop));
-        copyMsg.className = "miv-regen-meta ok";
-        copyMsg.textContent = "Copied chain";
-      } catch (err) {
-        copyMsg.className = "miv-regen-meta err";
-        copyMsg.textContent = `Copy failed: ${err?.message || "blocked"}`;
-      }
-    });
-    copyRow.append(copyChainBtn, copyMsg);
-    processSec.body.append(copyRow);
-    container.append(processSec.details);
-
-    if (pagePrompt || sourcePrompt) {
-      const promptHeading = isExplainerTake(page)
-        ? "Explainer edit prompt"
-        : isRegeneratedTake(page)
-          ? "Regenerated prompt"
-          : drop.kind === "comic"
-            ? `Page ${page.pageNum ?? pageIdx + 1} prompt`
-            : "Final image prompt";
-      container.append(el("div", "miv-prompt-label", promptHeading));
+    if (includeCopyChain) {
+      const copyRow = el("div", "studio-idea-actions");
+      const copyChainBtn = el("button", "studio-btn", "Copy full chain");
+      copyChainBtn.type = "button";
+      const copyMsg = el("span", "studio-status-inline");
+      copyChainBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(formatFullChainText(drop));
+          copyMsg.className = "studio-status-inline ok";
+          copyMsg.textContent = "Copied chain";
+        } catch (err) {
+          copyMsg.className = "studio-status-inline err";
+          copyMsg.textContent = `Copy failed: ${err?.message || "blocked"}`;
+        }
+      });
+      copyRow.append(copyChainBtn, copyMsg);
+      sec.body.append(copyRow);
     }
+
+    container.append(sec.details);
+  }
+
+  function openRegenerateForDrop(drop, pageIdx = null) {
+    if (!drop) return;
+    ensureRegenDraft(drop, pageIdx, { forceReset: true });
+    state.openRegenDrops.add(drop.id);
+    renderDrops();
+    scrollToDrop(drop.id);
+  }
+
+  function toggleViewerRegenerate(drop, pageIdx, itemId) {
+    if (!drop) return;
+    if (state.viewerRegenItemId === itemId) {
+      state.viewerRegenItemId = null;
+      studioViewer?.refresh();
+      return;
+    }
+    ensureRegenDraft(drop, pageIdx, { forceReset: false });
+    state.viewerRegenItemId = itemId;
+    studioViewer?.refresh();
   }
 
   function formatViewerTitle(drop, page, pageIdx, totalPages) {
@@ -1125,19 +1042,51 @@
           actions,
           renderTopExtra: (slotEl) => {
             if (regenOpenHere) {
-              slotEl.append(renderViewerRegeneratePanel(drop, pageIdx, itemId));
+              slotEl.append(renderRegenerateForm(drop, {
+                pageIdx,
+                inViewer: true,
+                onClose: () => {
+                  state.viewerRegenItemId = null;
+                  studioViewer?.refresh();
+                },
+              }));
             }
             if (drop.studioNote) {
-              const noteBox = el("div", "miv-studio-note");
-              noteBox.append(
-                el("div", "miv-studio-note-label", "Artist note"),
-                el("div", "miv-studio-note-text", drop.studioNote)
-              );
-              slotEl.append(noteBox);
+              slotEl.append(renderNoteCallout(drop.studioNote));
             }
           },
           renderMidExtra: (slotEl) => {
-            renderViewerDeepDive(slotEl, drop, page, pageIdx, itemId, endpointInfo);
+            appendPromptTransformationSection(slotEl, drop, {
+              page,
+              pageIdx,
+              endpointInfo,
+              id: `${itemId}::transform`,
+              openSet: state.viewerOpenSections,
+              sectionKey: "transform",
+            });
+            appendContentsSection(slotEl, drop, {
+              id: `${itemId}::contents`,
+              openSet: state.viewerOpenSections,
+              sectionKey: "contents",
+            });
+            appendSynthesisSection(slotEl, drop, {
+              endpointInfo,
+              id: `${itemId}::process`,
+              openSet: state.viewerOpenSections,
+              sectionKey: "process",
+              omitMetaFields: true,
+              includeCopyChain: true,
+            });
+            if (page.prompt || drop.sourcePrompt) {
+              const promptHeading = isExplainerTake(page)
+                ? "Explainer edit prompt"
+                : isRegeneratedTake(page)
+                  ? "Regenerated prompt"
+                  : drop.kind === "comic"
+                    ? `Page ${page.pageNum ?? pageIdx + 1} prompt`
+                    : "Final image prompt";
+              slotEl.append(el("div", "studio-prompt-label", promptHeading));
+            }
           },
         });
       });
@@ -1540,7 +1489,13 @@
     card.append(actions);
 
     if (regenOpen) {
-      card.append(renderRegenerateDrawer(drop));
+      card.append(renderRegenerateForm(drop, {
+        inViewer: false,
+        onClose: () => {
+          state.openRegenDrops.delete(drop.id);
+          renderDrops();
+        },
+      }));
     }
     if (replyOpen) {
       card.append(renderReplyDrawer(drop));
@@ -1737,138 +1692,6 @@
     activeRegenPollers.set(dropId, timer);
   }
 
-  function renderRegenerateDrawer(drop) {
-    const drawer = el("div", "studio-drawer");
-    drawer.dataset.regenDrawer = drop.id;
-    let draft = state.regenDraftByDrop.get(drop.id);
-    if (!draft) {
-      openRegenerateForDrop(drop);
-      draft = state.regenDraftByDrop.get(drop.id);
-    }
-
-    const controls = el("div", "studio-regen-controls");
-
-    const modelWrap = el("label", "studio-regen-field");
-    modelWrap.append(el("span", null, "Image model"));
-    const modelSel = el("select", "studio-select");
-    modelSel.disabled = Boolean(draft.running);
-    const available = state.imageGenerators || [];
-    if (available.length > 0) {
-      for (const g of available) {
-        const opt = el("option", null, g.label);
-        opt.value = g.key;
-        if (g.key === draft.generator) opt.selected = true;
-        modelSel.append(opt);
-      }
-      if (!available.some((g) => g.key === draft.generator)) {
-        draft.generator = available[0].key;
-        modelSel.value = draft.generator;
-      }
-    } else {
-      const opt = el("option", null, "No image models loaded");
-      opt.value = "";
-      modelSel.append(opt);
-    }
-    modelSel.addEventListener("change", () => {
-      draft.generator = modelSel.value;
-      draft.error = "";
-      renderDrops();
-    });
-    modelWrap.append(modelSel);
-    controls.append(modelWrap);
-
-    const shapeWrap = el("label", "studio-regen-field");
-    shapeWrap.append(el("span", null, "Shape"));
-    const shapeSel = el("select", "studio-select");
-    shapeSel.disabled = Boolean(draft.running);
-    for (const s of state.shapes || []) {
-      const opt = el("option", null, s.label);
-      opt.value = s.key;
-      if (s.key === draft.shape) opt.selected = true;
-      shapeSel.append(opt);
-    }
-    shapeSel.addEventListener("change", () => {
-      draft.shape = shapeSel.value;
-    });
-    shapeWrap.append(shapeSel);
-    controls.append(shapeWrap);
-
-    if (drop.kind === "comic" && draft.sourcePageNum) {
-      controls.append(el("span", "studio-pill", `from page ${draft.sourcePageNum}`));
-    }
-    drawer.append(controls);
-
-    if (available.length === 0) {
-      const reloadRow = el("div", "studio-idea-actions");
-      reloadRow.append(el("span", "studio-status-inline err", "Could not load available image models."));
-      const retryCfg = el("button", "studio-btn", "Reload models");
-      retryCfg.type = "button";
-      retryCfg.addEventListener("click", async () => {
-        await loadStudioConfig();
-        renderDrops();
-      });
-      reloadRow.append(retryCfg);
-      drawer.append(reloadRow);
-    }
-
-    const ta = el("textarea", "studio-textarea");
-    ta.rows = 5;
-    ta.disabled = Boolean(draft.running);
-    ta.value = draft.prompt || "";
-    ta.placeholder = "Edit the prompt (optional) and click Generate to attach a new image take...";
-    const selectedGen = available.find((g) => g.key === draft.generator) || null;
-    const charHint = el("span", "studio-status-inline");
-    const updateCharHint = (val) => {
-      const len = [...String(val || "")].length;
-      if (selectedGen?.maxPromptChars) {
-        charHint.textContent = `${len.toLocaleString()} / ${selectedGen.maxPromptChars.toLocaleString()} chars`;
-        charHint.className = len > selectedGen.maxPromptChars ? "studio-status-inline err" : "studio-status-inline";
-      } else {
-        charHint.textContent = `${len.toLocaleString()} chars`;
-        charHint.className = "studio-status-inline";
-      }
-    };
-    updateCharHint(ta.value);
-    ta.addEventListener("input", () => {
-      draft.prompt = ta.value;
-      draft.error = "";
-      updateCharHint(ta.value);
-    });
-    drawer.append(ta);
-
-    const actionRow = el("div", "studio-idea-actions");
-    const genBtn = el("button", "studio-btn studio-btn-primary", draft.running ? "Generating..." : "Generate");
-    genBtn.type = "button";
-    genBtn.disabled = Boolean(draft.running) || available.length === 0;
-    genBtn.addEventListener("click", () => startRegenerate(drop));
-
-    const closeBtn = el("button", "studio-btn", "Close");
-    closeBtn.type = "button";
-    closeBtn.addEventListener("click", () => {
-      state.openRegenDrops.delete(drop.id);
-      renderDrops();
-    });
-
-    actionRow.append(genBtn, closeBtn, charHint);
-
-    if (draft.error) {
-      const errSpan = el("span", "studio-status-inline err", draft.error);
-      actionRow.append(errSpan);
-      if (!draft.running) {
-        const retryBtn = el("button", "studio-btn", "Retry");
-        retryBtn.type = "button";
-        retryBtn.addEventListener("click", () => startRegenerate(drop));
-        actionRow.append(retryBtn);
-      }
-    } else if (draft.statusText) {
-      const stSpan = el("span", `studio-status-inline${draft.statusKind ? ` ${draft.statusKind}` : ""}`, draft.statusText);
-      actionRow.append(stSpan);
-    }
-
-    drawer.append(actionRow);
-    return drawer;
-  }
-
   function renderReplyDrawer(drop) {
     const drawer = el("div", "studio-drawer");
     if (drop.replies?.length) {
@@ -1912,24 +1735,6 @@
     row.append(sendBtn, status);
     drawer.append(ta, row);
     return drawer;
-  }
-
-  function buildTraceSection(title, badgeText, openByDefault, id) {
-    const details = el("details", "studio-trace-section");
-    if (id) details.id = id;
-    if (openByDefault || (id && state.openTraceIds.has(id))) details.open = true;
-    if (id) {
-      details.addEventListener("toggle", () => {
-        if (details.open) state.openTraceIds.add(id);
-        else state.openTraceIds.delete(id);
-      });
-    }
-    const summary = el("summary");
-    summary.append(el("span", "studio-trace-summary-title", title));
-    if (badgeText) summary.append(el("span", "studio-pill", badgeText));
-    const body = el("div", "studio-trace-body");
-    details.append(summary, body);
-    return { details, body };
   }
 
   function extractContextPrompt(groupKey, rawEntry) {
@@ -2017,16 +1822,16 @@
   function appendAllContextGroups(parent, drop, ctx) {
     if (!ctx || typeof ctx !== "object") return;
     if (Array.isArray(ctx.sampledFamilies) && ctx.sampledFamilies.length) {
-      const famRow = el("div", "miv-pill-row");
+      const famRow = el("div", "studio-drop-meta");
       famRow.append(el("strong", null, "Sampled families:"));
       for (const fam of ctx.sampledFamilies) {
-        famRow.append(el("span", "miv-pill", String(fam)));
+        famRow.append(el("span", "studio-pill", String(fam)));
       }
       parent.append(famRow);
     }
     if (ctx.gmailQuery) {
-      const gRow = el("div", "miv-pill-row");
-      gRow.append(el("strong", null, "Live Gmail query:"), el("span", "miv-pill is-source", String(ctx.gmailQuery)));
+      const gRow = el("div", "studio-drop-meta");
+      gRow.append(el("strong", null, "Live Gmail query:"), el("span", "studio-pill source-tag", String(ctx.gmailQuery)));
       parent.append(gRow);
     }
     appendContextGroup(parent, "Phone ideas / explicit seeds", ctx.phoneIdeas);
@@ -2109,7 +1914,9 @@
     const trace = drop.planningTrace && typeof drop.planningTrace === "object" ? drop.planningTrace : {};
 
     if (drop.studioNote) {
-      drawer.append(el("p", "studio-note-body", drop.studioNote));
+      const noteCallout = renderNoteCallout(drop.studioNote);
+      noteCallout.style.marginBottom = "10px";
+      drawer.append(noteCallout);
     }
     const structuredSources = extractStructuredSources(drop);
     if (structuredSources.length) {
@@ -2123,135 +1930,33 @@
       drawer.append(sparksRow);
     }
 
-    const writerLabel = formatLlmLabel(drop.authorModel, trace.authorModelLabel);
-    const reviserLabel = drop.splitWriterModel
-      ? formatLlmLabel(drop.splitWriterModel, trace.splitWriterLabel)
-      : "";
-    const imageTools = (drop.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
-
-    const details = el("div", "studio-drop-meta");
-    details.style.marginBottom = "10px";
-    if (trace.triggeredBy) details.append(el("span", "studio-pill", `trigger: ${trace.triggeredBy}`));
-    if (writerLabel) details.append(el("span", "studio-pill", `written by: ${writerLabel}`));
-    if (reviserLabel) details.append(el("span", "studio-pill", `revised / split by: ${reviserLabel}`));
-    if (imageTools.length) details.append(el("span", "studio-pill", `image tool: ${imageTools.join(", ")}`));
-    if (typeof drop.estimatedCostUsd === "number") {
-      details.append(el("span", "studio-pill", `est. $${drop.estimatedCostUsd.toFixed(3)}`));
-    }
-    if (trace.ideationConversationId) {
-      details.append(el("span", "studio-pill", `session: ${String(trace.ideationConversationId).slice(0, 12)}`));
-    }
-    drawer.append(details);
-
-    if (trace.planningNotes) {
-      const planSec = buildTraceSection("Planning reasoning (Why this idea?)", "author rationale", false, `drop-${drop.id}-plan`);
-      planSec.body.append(el("p", "studio-note-body", trace.planningNotes));
-      drawer.append(planSec.details);
-    }
-
-    const steps = Array.isArray(trace.ideationSteps) ? trace.ideationSteps : [];
-    if (steps.length > 0) {
-      const totalChars = steps.reduce((acc, s) => acc + (s.thinking ? String(s.thinking).length : 0), 0);
-      const badge = `${steps.length} step${steps.length === 1 ? "" : "s"} · ${Math.max(1, Math.round(totalChars / 1000))}k chars`;
-      const thinkSec = buildTraceSection("Model thinking & research trace", badge, false, `drop-${drop.id}-thinking`);
-      steps.forEach((step, idx) => {
-        const card = el("div", "studio-trace-step");
-        const header = el("div", "studio-drop-meta");
-        header.append(el("strong", null, `Step ${step.stepIndex ?? idx}`));
-        if (Array.isArray(step.toolCalls)) {
-          for (const tc of step.toolCalls) {
-            const label = tc.summary ? `${tc.name}: ${tc.summary}` : String(tc.name || "tool");
-            header.append(el("span", "studio-tool-pill", label));
-          }
-        }
-        card.append(header);
-        if (step.thinking) {
-          card.append(el("pre", "studio-thinking-pre", step.thinking));
-        }
-        thinkSec.body.append(card);
+    appendPromptTransformationSection(drawer, drop, {
+      id: `drop-${drop.id}-split`,
+      openSet: state.openTraceIds,
+    });
+    if (trace.contextSummary && typeof trace.contextSummary === "object") {
+      appendContentsSection(drawer, drop, {
+        id: `drop-${drop.id}-context`,
+        openSet: state.openTraceIds,
       });
-      drawer.append(thinkSec.details);
     }
-
-    const ctx = trace.contextSummary && typeof trace.contextSummary === "object" ? trace.contextSummary : null;
-    if (ctx) {
-      const counts = [];
-      if (ctx.phoneIdeas?.length) counts.push(`${ctx.phoneIdeas.length} idea`);
-      if (ctx.miicRecentCount) counts.push(`${ctx.miicRecentCount} miic`);
-      if (ctx.miicFavoritesCount) counts.push(`${ctx.miicFavoritesCount} fav`);
-      if (ctx.xBookmarksCount) counts.push(`${ctx.xBookmarksCount} bmk`);
-      if (ctx.xLikesCount) counts.push(`${ctx.xLikesCount} likes`);
-      if (ctx.ownTweetsCount) counts.push(`${ctx.ownTweetsCount} own tweets`);
-      if (ctx.chatsCount) counts.push(`${ctx.chatsCount} chats`);
-      if (ctx.youtubeCount) counts.push(`${ctx.youtubeCount} yt`);
-      if (ctx.emailsCount) counts.push(`${ctx.emailsCount} email`);
-      if (ctx.commitsCount) counts.push(`${ctx.commitsCount} commits`);
-      if (Array.isArray(ctx.sampledFamilies) && ctx.sampledFamilies.length) {
-        counts.push(`${ctx.sampledFamilies.length} families`);
-      }
-      const ctxSec = buildTraceSection("Context fed into ideation", counts.join(" · ") || "sources", false, `drop-${drop.id}-context`);
-      appendAllContextGroups(ctxSec.body, drop, ctx);
-      drawer.append(ctxSec.details);
-    }
+    appendSynthesisSection(drawer, drop, {
+      id: `drop-${drop.id}-process`,
+      openSet: state.openTraceIds,
+      omitMetaFields: false,
+      includeCopyChain: false,
+    });
 
     const promptText = drop.sourcePrompt || drop.pages?.[0]?.prompt || "";
-    const splitPlan = trace.splitPlan && typeof trace.splitPlan === "object" ? trace.splitPlan : null;
-    if (drop.kind === "comic" || splitPlan || trace.splitInstruction || trace.styleNote) {
-      const splitSec = buildTraceSection(
-        drop.kind === "comic" ? "Source premise & PromptSplit decision" : "Source brief & style plan",
-        splitPlan?.imageCount ? `${splitPlan.imageCount}p · ${splitPlan.suggestedShape || trace.shape || "auto"}` : (trace.shape || ""),
-        false,
-        `drop-${drop.id}-split`
-      );
-      if (trace.styleNote || trace.shape) {
-        const metaLine = el("div", "studio-drop-meta");
-        metaLine.style.marginBottom = "8px";
-        if (trace.shape) metaLine.append(el("span", "studio-pill", `shape: ${trace.shape}`));
-        if (trace.styleNote) metaLine.append(el("span", null, `Style note: ${trace.styleNote}`));
-        splitSec.body.append(metaLine);
-      }
-      if (splitPlan?.reason) {
-        const splitModelLabel = formatLlmLabel(splitPlan.model || drop.splitWriterModel || "splitter", trace.splitWriterLabel);
-        splitSec.body.append(el("strong", null, `PromptSplit reason (${splitModelLabel}):`));
-        splitSec.body.append(el("p", "studio-note-body", splitPlan.reason));
-      }
-      if (trace.splitInstruction) {
-        splitSec.body.append(el("strong", null, "Split instruction"));
-        splitSec.body.append(el("pre", "studio-prompt-pre", trace.splitInstruction));
-      }
-      if (promptText) {
-        splitSec.body.append(el("strong", null, drop.kind === "comic" ? "Source premise passed to PromptSplit" : "Source prompt"));
-        splitSec.body.append(el("pre", "studio-prompt-pre", promptText));
-      }
-      drawer.append(splitSec.details);
-    }
-
+    const imageTools = (drop.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
     const pagesCount = drop.pages?.length || 0;
-    const renderSec = buildTraceSection(
+    const renderSec = buildAccordion(
       drop.kind === "comic" ? `Final image prompts (${pagesCount} pages)` : "Final image prompt",
       imageTools.join(", ") || "",
-      false,
-      `drop-${drop.id}-final-prompts`
+      { id: `drop-${drop.id}-final-prompts`, openSet: state.openTraceIds }
     );
     const renderJobs = Array.isArray(trace.renderJobs) ? trace.renderJobs : [];
-    const jobsById = new Map(renderJobs.map((j) => [j.jobId, j]));
     if (drop.kind !== "comic" || pagesCount === 0) {
-      const p = drop.pages?.[0];
-      const jobId = drop.localJobIds?.[0];
-      const jobMeta = jobId ? jobsById.get(jobId) : null;
-      const pMeta = el("div", "studio-drop-meta");
-      if (pagesCount > 1) {
-        drop.pages.forEach((take, idx) => {
-          const dims = take.width && take.height ? ` (${take.width}×${take.height})` : "";
-          pMeta.append(el("span", "studio-pill", `${formatTakeLabel(take, idx)}${dims}`));
-        });
-      } else {
-        if (p?.generator) pMeta.append(el("span", "studio-pill", formatGeneratorLabel(p.generator)));
-        if (p?.width && p?.height) pMeta.append(el("span", "studio-pill", `${p.width}×${p.height}`));
-      }
-      if (jobMeta?.detail) pMeta.append(el("span", "studio-pill", `detail: ${jobMeta.detail}`));
-      if (jobId) pMeta.append(el("span", "studio-pill", `job: ${jobId}`));
-      if (pMeta.childNodes.length) renderSec.body.append(pMeta);
       const failedModels = renderJobs.filter((j) => j && j.ok === false);
       if (failedModels.length) {
         const failList = el("ul", "studio-context-list");
@@ -2276,11 +1981,10 @@
         const jobId = drop.localJobIds?.[idx];
         const sizeLabel = p.width && p.height ? `${p.width}×${p.height}` : "";
         const badge = [formatGeneratorLabel(p.generator), sizeLabel].filter(Boolean).join(" · ");
-        const pageSec = buildTraceSection(
+        const pageSec = buildAccordion(
           `Page ${p.pageNum ?? idx + 1}${p.title ? ` · ${p.title}` : ""}`,
           badge,
-          false,
-          `drop-${drop.id}-prompt-p${p.pageNum ?? idx + 1}`
+          { id: `drop-${drop.id}-prompt-p${p.pageNum ?? idx + 1}`, openSet: state.openTraceIds }
         );
         if (jobId) {
           const jMeta = el("div", "studio-drop-meta");
