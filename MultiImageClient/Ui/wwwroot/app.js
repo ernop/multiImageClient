@@ -9346,7 +9346,7 @@ async function openSharedJobFromUrl() {
       throw new Error(parsed.error || `Studio image creation could not load (${parsed.status}).`);
     }
     const creation = parsed.data?.creation;
-    const promptText = creation?.sourcePrompt || creation?.pages?.[0]?.prompt || "";
+    const promptText = creation?.sourcePrompt;
     if (typeof promptText !== "string" || !promptText.trim()) {
       throw new Error("Studio image creation had no source prompt.");
     }

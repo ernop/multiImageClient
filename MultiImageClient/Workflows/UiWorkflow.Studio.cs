@@ -147,7 +147,7 @@ namespace MultiImageClient
                         filter: string.IsNullOrWhiteSpace(filter) ? "all" : filter,
                         limit: limit ?? 25,
                         beforeCreatedUtc: before);
-                    var ideas = studio.ListIdeas(25);
+                    var ideas = studio.ListIdeas();
                     return Results.Json(new
                     {
                         creations = page.Creations,
@@ -343,7 +343,7 @@ namespace MultiImageClient
                 {
                     var payload = studio.GetFeedback(
                         unconsumedOnly: (unconsumed ?? 1) != 0,
-                        limit: limit ?? 25);
+                        limit: limit);
                     return Results.Json(payload);
                 }
                 catch (InvalidDataException ex)
@@ -429,7 +429,9 @@ namespace MultiImageClient
                         $"Prompt has {prompt.EnumerateRunes().Count():N0} characters; {GeneratorPresentation.UiDisplayName(generator)} accepts at most {maxChars.Value:N0}.");
                 }
 
-                var shape = string.IsNullOrWhiteSpace(req.Shape) ? "auto" : req.Shape.Trim().ToLowerInvariant();
+                var shape = (req.Shape ?? "").Trim().ToLowerInvariant();
+                if (shape.Length == 0)
+                    return RejectStudio(ctx, 400, "missing_shape", "shape is required (positive integer W:H or auto).");
                 if (!UiShapeMapping.IsKnownShape(shape))
                     return RejectStudio(ctx, 400, "unknown_shape", $"Unknown shape '{shape}'. Expected positive integer W:H or one of: {string.Join(", ", UiShapeMapping.Shapes)}.");
 
@@ -438,6 +440,9 @@ namespace MultiImageClient
                     return RejectStudio(ctx, 400, "missing_detail", "detail is required (standard, high, or max).");
                 if (detail is not ("standard" or "high" or "max"))
                     return RejectStudio(ctx, 400, "invalid_detail", "detail must be standard, high, or max.");
+
+                if (req.SourcePageNum.HasValue && req.SourcePageNum.Value <= 0)
+                    return RejectStudio(ctx, 400, "invalid_source_page_num", "sourcePageNum must be >= 1 when specified.");
 
                 if (!runner.TryAcquireJobAdmission(out var admission))
                 {
@@ -482,7 +487,8 @@ namespace MultiImageClient
                 }
                 catch (Exception ex)
                 {
-                    Logger.Log($"UI studio regen: could not record generation start for {job.Id}: {ex.Message}");
+                    admission?.Dispose();
+                    return RejectStudio(ctx, 500, "community_record_failed", $"Could not record generation start: {ex.Message}");
                 }
 
                 job.Emit(new
@@ -501,7 +507,7 @@ namespace MultiImageClient
                     at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 });
 
-                var sourcePageNum = req.SourcePageNum is > 0 ? req.SourcePageNum : null;
+                var sourcePageNum = req.SourcePageNum;
                 var targetCreationId = creation.Id;
                 var genDisplayName = GeneratorPresentation.UiDisplayName(generator);
                 activeJobs[job.Id] = Task.Run(async () =>
@@ -618,7 +624,9 @@ namespace MultiImageClient
                     });
                 }
 
-                var genKey = job.GeneratorKeys.FirstOrDefault() ?? "";
+                var genKey = job.GeneratorKeys.FirstOrDefault();
+                if (string.IsNullOrWhiteSpace(genKey))
+                    return RejectStudio(ctx, 500, "corrupt_regen_job", $"Regeneration job '{cleanJobId}' has no recorded generator key.");
                 var result = ExtractStudioGenResult(job, genKey);
                 if (result.Ok && !string.IsNullOrWhiteSpace(result.ImageUrl))
                 {

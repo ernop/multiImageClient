@@ -201,12 +201,9 @@ public sealed class PromptSplitTests
         Assert.Equal("portrait", stored.SuggestedShape);
         Assert.Equal(plan.Parts, stored.Parts);
 
-        // Legacy stored splits saved without "shape" remain readable.
-        var legacyJson = """{"imageCount":2,"reason":"Legacy plan.","images":[{"title":"a","prompt":"first"},{"title":"b","prompt":"second"}]}""";
-        var legacy = PromptSplit.ParseStored(legacyJson);
-        Assert.Equal(2, legacy.ImageCount);
-        Assert.Null(legacy.SuggestedShape);
-        Assert.Equal(2, legacy.Parts.Count);
+        // Stored multi-image splits without "shape" fail closed (no legacy shim).
+        var missingShapeJson = """{"imageCount":2,"reason":"Missing shape.","images":[{"title":"a","prompt":"first"},{"title":"b","prompt":"second"}]}""";
+        Assert.Throws<InvalidDataException>(() => PromptSplit.ParseStored(missingShapeJson));
     }
 
     [Fact]
@@ -436,13 +433,13 @@ public sealed class PromptSplitTests
         Assert.Contains("or when the user's instruction asks you to develop or expand the source across multiple pages", PromptSplit.SystemPrompt);
         Assert.Contains("Unless the user's instruction asks for a specific page count or story expansion, use the fewest images", PromptSplit.SystemPrompt);
         Assert.Contains("When the user's instruction does ask you to develop a story", PromptSplit.SystemPrompt);
-        Assert.Contains("while preserving every detail and the exact tone/logic of the source", PromptSplit.SystemPrompt);
-        Assert.Contains("never inject unsolicited moral lessons, sentimental reversals", PromptSplit.SystemPrompt);
+        Assert.Contains("while preserving every detail and the exact premise and logic of the source", PromptSplit.SystemPrompt);
+        Assert.DoesNotContain("unsolicited moral lessons", PromptSplit.SystemPrompt);
 
         Assert.Equal(2, PromptSplit.BuiltinPresets.Count);
         Assert.Equal("default", PromptSplit.BuiltinPresets[0].Id);
         Assert.Equal(PromptSplit.DefaultInstruction, PromptSplit.BuiltinPresets[0].Text);
-        Assert.Equal("story-8-pages", PromptSplit.BuiltinPresets[1].Id);
+        Assert.Equal("story-pages", PromptSplit.BuiltinPresets[1].Id);
         Assert.Contains("multi-page visual story", PromptSplit.BuiltinPresets[1].Text);
         Assert.Contains("show, don't tell", PromptSplit.BuiltinPresets[1].Name);
 
@@ -450,7 +447,7 @@ public sealed class PromptSplitTests
         using var configDoc = JsonDocument.Parse(configJson);
         var presets = configDoc.RootElement.GetProperty("presets");
         Assert.Equal(2, presets.GetArrayLength());
-        Assert.Equal("story-8-pages", presets[1].GetProperty("id").GetString());
+        Assert.Equal("story-pages", presets[1].GetProperty("id").GetString());
 
         Assert.Equal(2, DirectedPromptRewrite.BuiltinPresets.Count);
         Assert.Equal("default", DirectedPromptRewrite.BuiltinPresets[0].Id);

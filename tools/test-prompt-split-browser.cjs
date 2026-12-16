@@ -57,10 +57,10 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
         json.promptSplit = {
           available: true, availabilityProblem: null, key: 'manager-claude-opus-5-5',
           model: 'claude-opus-5-5', label: 'Opus 5.5',
-          defaultInstruction, maxImages: 8, maxInstructionChars: 4000, maxStyleNoteChars: 2000,
+          defaultInstruction, maxInstructionChars: 4000, maxStyleNoteChars: 2000,
           presets: [
             { id: 'default', name: 'Faithful split (default)', text: defaultInstruction },
-            { id: 'story-8-pages', name: '8-page visual story (show, don\'t tell)', text: 'Develop this premise into an 8-page story with clear panels and dialogue.' },
+            { id: 'story-pages', name: 'Multi-page visual story (show, don\'t tell)', text: 'Develop this premise into a multi-page story with clear panels and dialogue.' },
           ],
         };
         json.claudeAdvice = {
@@ -475,7 +475,7 @@ const split = (index, exchangeId = 'fixture-exchange', groupId = 'fixturegrp1') 
     assert.equal(await page.locator('#stage1-auto-render').isChecked(), true);
 
     // Built-in & personal presets for Split and Rewrite: select built-in, save custom, persist, delete.
-    await page.locator('#stage1-split-preset').selectOption('builtin:story-8-pages');
+    await page.locator('#stage1-split-preset').selectOption('builtin:story-pages');
     assert.match(await page.locator('#stage1-split-instruction').inputValue(), /8-page story/);
     await page.locator('#stage1-split-instruction').fill('My fearless 8-page heroine arc with vivid dialogue.');
     await page.locator('#stage1-split-preset-save').click();

@@ -215,6 +215,21 @@ public sealed class UiStudioTests
         {
             Status = "unknown",
         }));
+        Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("st-blank-status") with
+        {
+            Status = "",
+        }));
+        Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("st-blank-time") with
+        {
+            CreatedAtUtc = "",
+        }));
+        Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("st-bad-width") with
+        {
+            Pages = new[] { new StudioPageInput(1, "p1", "https://example.com/1.png", "p", Width: 0, Height: 100) },
+        }));
+        Assert.Throws<InvalidDataException>(() => store.AckFeedback(new long[] { 0 }, null, null));
+        Assert.Throws<ArgumentException>(() => UiShapeMapping.GoogleAspect("bogus"));
+        Assert.Throws<ArgumentException>(() => UiShapeMapping.GoogleImageSize("ultra"));
         Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("st-empty-published", "single", 1) with
         {
             Status = "published",

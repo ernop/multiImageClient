@@ -551,14 +551,18 @@ namespace MultiImageClient
         }
 
         /// Gemini thinkingConfig.thinkingLevel mapped from composer quality.
-        /// Nano Banana 3 supports MINIMAL, MEDIUM (default), and HIGH.
+        /// Nano Banana 3 supports MINIMAL, MEDIUM, and HIGH.
         public static string GoogleThinkingLevel(string quality)
         {
-            return (quality ?? "").Trim().ToLowerInvariant() switch
+            var normalized = (quality ?? "").Trim().ToLowerInvariant();
+            return normalized switch
             {
                 "low" => "MINIMAL",
+                "medium" or "high" => "MEDIUM",
                 "xhigh" or "max" => "HIGH",
-                _ => "MEDIUM",
+                _ => throw new ArgumentException(
+                    $"Unknown thinking quality '{quality}'. Expected low, medium, high, xhigh, or max.",
+                    nameof(quality)),
             };
         }
 
@@ -657,7 +661,10 @@ namespace MultiImageClient
         private static string Norm(string value, string[] known)
         {
             var v = (value ?? "").Trim().ToLowerInvariant();
-            return Array.IndexOf(known, v) >= 0 ? v : known[0];
+            if (Array.IndexOf(known, v) >= 0) return v;
+            throw new ArgumentException(
+                $"Unknown value '{value}'. Expected one of: {string.Join(", ", known)}.",
+                nameof(value));
         }
     }
 }

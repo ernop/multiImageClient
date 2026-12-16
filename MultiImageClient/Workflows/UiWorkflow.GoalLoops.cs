@@ -232,7 +232,7 @@ namespace MultiImageClient
                 var shape = NormalizeOption(form["shape"].ToString(), "auto");
                 if (!UiShapeMapping.IsKnownShape(shape))
                 {
-                    return Results.BadRequest(new { error = $"Unknown output shape '{shape}'. Expected one of: {string.Join(", ", UiShapeMapping.Shapes)}." });
+                    return Results.BadRequest(new { error = $"Unknown output shape '{shape}'. Expected positive integer W:H or one of: {string.Join(", ", UiShapeMapping.Shapes)}." });
                 }
                 var detail = NormalizeOption(form["detail"].ToString(), "standard");
                 if (detail is not ("standard" or "high" or "max"))

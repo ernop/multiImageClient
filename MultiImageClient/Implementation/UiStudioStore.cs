@@ -281,7 +281,8 @@ namespace MultiImageClient
 
         private static string NormalizeUtc(string? raw, string fieldName)
         {
-            if (string.IsNullOrWhiteSpace(raw)) return NowIsoUtc();
+            if (string.IsNullOrWhiteSpace(raw))
+                throw new InvalidDataException($"{fieldName} is required.");
             if (!DateTimeOffset.TryParse(
                 raw.Trim(),
                 CultureInfo.InvariantCulture,
@@ -291,6 +292,14 @@ namespace MultiImageClient
                 throw new InvalidDataException($"{fieldName} must be a valid UTC ISO-8601 timestamp.");
             }
             return parsed.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        }
+
+        private static List<T> DeserializeRequiredList<T>(string json, string columnName)
+        {
+            var parsed = JsonSerializer.Deserialize<List<T>>(json, ReadJsonOptions);
+            if (parsed == null)
+                throw new InvalidDataException($"Corrupt null JSON in studio_creations.{columnName}.");
+            return parsed;
         }
 
         private static string ValidateCreationId(string? id)
@@ -320,7 +329,8 @@ namespace MultiImageClient
                 foreach (var item in items)
                 {
                     var s = (item ?? "").Trim();
-                    if (s.Length == 0) continue;
+                    if (s.Length == 0)
+                        throw new InvalidDataException($"{field} must not contain blank items.");
                     clean.Add(s);
                 }
             }
@@ -341,6 +351,10 @@ namespace MultiImageClient
             {
                 if (page.PageNum < 1)
                     throw new InvalidDataException("Each page's pageNum must be >= 1.");
+                if (page.Width.HasValue && page.Width.Value <= 0)
+                    throw new InvalidDataException("page.width must be > 0 when specified.");
+                if (page.Height.HasValue && page.Height.Value <= 0)
+                    throw new InvalidDataException("page.height must be > 0 when specified.");
                 var url = ValidateRequiredText(page.ImageUrl, "page.imageUrl");
                 if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                     && !url.StartsWith("/api/jobs/", StringComparison.Ordinal)
@@ -353,8 +367,8 @@ namespace MultiImageClient
                     Title: ValidateOptionalText(page.Title),
                     ImageUrl: url,
                     Prompt: ValidateOptionalText(page.Prompt),
-                    Width: page.Width is > 0 ? page.Width : null,
-                    Height: page.Height is > 0 ? page.Height : null,
+                    Width: page.Width,
+                    Height: page.Height,
                     Generator: ValidateOptionalText(page.Generator)));
             }
             return clean;
@@ -389,7 +403,7 @@ namespace MultiImageClient
             var kind = (input.Kind ?? "").Trim().ToLowerInvariant();
             if (!AllowedKinds.Contains(kind))
                 throw new InvalidDataException("kind must be 'single' or 'comic'.");
-            var status = string.IsNullOrWhiteSpace(input.Status) ? "published" : input.Status.Trim().ToLowerInvariant();
+            var status = (input.Status ?? "").Trim().ToLowerInvariant();
             if (!AllowedStatuses.Contains(status))
                 throw new InvalidDataException("status must be 'published', 'rejected', or 'failed'.");
             var errorMessage = ValidateOptionalText(input.ErrorMessage);
@@ -574,13 +588,13 @@ namespace MultiImageClient
                 Kind: r.Kind,
                 StyleLabel: r.Style,
                 AuthorModel: r.Author,
-                ImageModels: JsonSerializer.Deserialize<List<string>>(r.ImageModelsJson, ReadJsonOptions) ?? new List<string>(),
+                ImageModels: DeserializeRequiredList<string>(r.ImageModelsJson, "image_models_json"),
                 SplitWriterModel: r.SplitWriter,
                 StudioNote: r.Note,
                 SourcePrompt: r.SourcePrompt,
-                Pages: JsonSerializer.Deserialize<List<StudioPageInput>>(r.PagesJson, ReadJsonOptions) ?? new List<StudioPageInput>(),
+                Pages: DeserializeRequiredList<StudioPageInput>(r.PagesJson, "pages_json"),
                 EstimatedCostUsd: r.Cost,
-                LocalJobIds: JsonSerializer.Deserialize<List<string>>(r.LocalJobsJson, ReadJsonOptions) ?? new List<string>(),
+                LocalJobIds: DeserializeRequiredList<string>(r.LocalJobsJson, "local_job_ids_json"),
                 SeenAtUtc: r.SeenAt,
                 Rating: r.Rating,
                 RatingUpdatedAtUtc: r.RatingAt,
@@ -643,13 +657,13 @@ namespace MultiImageClient
                 Kind: kind,
                 StyleLabel: style,
                 AuthorModel: author,
-                ImageModels: JsonSerializer.Deserialize<List<string>>(imageModelsJson, ReadJsonOptions) ?? new List<string>(),
+                ImageModels: DeserializeRequiredList<string>(imageModelsJson, "image_models_json"),
                 SplitWriterModel: splitWriter,
                 StudioNote: note,
                 SourcePrompt: sourcePrompt,
-                Pages: JsonSerializer.Deserialize<List<StudioPageInput>>(pagesJson, ReadJsonOptions) ?? new List<StudioPageInput>(),
+                Pages: DeserializeRequiredList<StudioPageInput>(pagesJson, "pages_json"),
                 EstimatedCostUsd: cost,
-                LocalJobIds: JsonSerializer.Deserialize<List<string>>(localJobsJson, ReadJsonOptions) ?? new List<string>(),
+                LocalJobIds: DeserializeRequiredList<string>(localJobsJson, "local_job_ids_json"),
                 SeenAtUtc: seenAt,
                 Rating: rating,
                 RatingUpdatedAtUtc: ratingAt,
@@ -825,21 +839,23 @@ namespace MultiImageClient
             }
         }
 
-        public IReadOnlyList<StudioIdea> ListIdeas(int limit = 25)
+        public IReadOnlyList<StudioIdea> ListIdeas(int? limit = null)
         {
-            if (limit < 1)
+            if (limit.HasValue && limit.Value < 1)
                 throw new InvalidDataException("limit must be >= 1.");
             using var conn = OpenConnection();
             VerifySchemaVersion(conn);
             using var cmd = conn.CreateCommand();
+            var limitSql = limit.HasValue ? "LIMIT @limit" : "";
             cmd.CommandText =
-                """
+                $"""
                 SELECT id, created_at_utc, body, status, consumed_at_utc, consumed_by_creation_id
                 FROM studio_ideas
                 ORDER BY CASE WHEN status = 'queued' THEN 0 ELSE 1 END, id DESC
-                LIMIT @limit;
+                {limitSql};
                 """;
-            cmd.Parameters.AddWithValue("@limit", limit);
+            if (limit.HasValue)
+                cmd.Parameters.AddWithValue("@limit", limit.Value);
             var list = new List<StudioIdea>();
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
@@ -855,12 +871,13 @@ namespace MultiImageClient
             return list;
         }
 
-        public StudioFeedbackPayload GetFeedback(bool unconsumedOnly = true, int limit = 25)
+        public StudioFeedbackPayload GetFeedback(bool unconsumedOnly = true, int? limit = null)
         {
-            if (limit < 1)
+            if (limit.HasValue && limit.Value < 1)
                 throw new InvalidDataException("limit must be >= 1.");
             using var conn = OpenConnection();
             VerifySchemaVersion(conn);
+            var limitSql = limit.HasValue ? "LIMIT @limit" : "";
 
             var ideas = new List<StudioIdea>();
             using (var cmd = conn.CreateCommand())
@@ -872,9 +889,9 @@ namespace MultiImageClient
                     FROM studio_ideas
                     {where}
                     ORDER BY id ASC
-                    LIMIT @limit;
+                    {limitSql};
                     """;
-                cmd.Parameters.AddWithValue("@limit", limit);
+                if (limit.HasValue) cmd.Parameters.AddWithValue("@limit", limit.Value);
                 using var reader = cmd.ExecuteReader();
                 while (reader.Read())
                 {
@@ -898,9 +915,9 @@ namespace MultiImageClient
                     FROM studio_creation_replies
                     {where}
                     ORDER BY id ASC
-                    LIMIT @limit;
+                    {limitSql};
                     """;
-                cmd.Parameters.AddWithValue("@limit", limit);
+                if (limit.HasValue) cmd.Parameters.AddWithValue("@limit", limit.Value);
                 using var reader = cmd.ExecuteReader();
                 while (reader.Read())
                 {
@@ -918,14 +935,14 @@ namespace MultiImageClient
             using (var cmd = conn.CreateCommand())
             {
                 cmd.CommandText =
-                    """
+                    $"""
                     SELECT id, title, kind, style_label, rating, rating_updated_at_utc
                     FROM studio_creations
                     WHERE rating != ''
                     ORDER BY rating_updated_at_utc DESC, created_at_utc DESC
-                    LIMIT @limit;
+                    {limitSql};
                     """;
-                cmd.Parameters.AddWithValue("@limit", limit);
+                if (limit.HasValue) cmd.Parameters.AddWithValue("@limit", limit.Value);
                 using var reader = cmd.ExecuteReader();
                 while (reader.Read())
                 {
@@ -951,8 +968,14 @@ namespace MultiImageClient
             if (!string.IsNullOrWhiteSpace(creationId))
                 cleanCreationId = ValidateCreationId(creationId);
 
-            var cleanIdeaIds = (ideaIds ?? Array.Empty<long>()).Where(id => id > 0).Distinct().ToList();
-            var cleanReplyIds = (replyIds ?? Array.Empty<long>()).Where(id => id > 0).Distinct().ToList();
+            var rawIdeaIds = ideaIds ?? Array.Empty<long>();
+            if (rawIdeaIds.Any(id => id <= 0))
+                throw new InvalidDataException("ideaIds must contain only positive integers.");
+            var rawReplyIds = replyIds ?? Array.Empty<long>();
+            if (rawReplyIds.Any(id => id <= 0))
+                throw new InvalidDataException("replyIds must contain only positive integers.");
+            var cleanIdeaIds = rawIdeaIds.Distinct().ToList();
+            var cleanReplyIds = rawReplyIds.Distinct().ToList();
 
             lock (_writeGate)
             {
@@ -1048,20 +1071,20 @@ namespace MultiImageClient
                     detailsJson = r.GetString(4);
                 }
 
-                var pages = JsonSerializer.Deserialize<List<StudioPageInput>>(pagesJson, ReadJsonOptions) ?? new List<StudioPageInput>();
+                var pages = DeserializeRequiredList<StudioPageInput>(pagesJson, "pages_json");
                 var nextPageNum = pages.Count + 1;
                 var validatedList = ValidatePages(new[] { page with { PageNum = nextPageNum } }, allowEmpty: false);
                 var validatedPage = validatedList[0];
                 pages.Add(validatedPage);
 
-                var imageModels = JsonSerializer.Deserialize<List<string>>(imageModelsJson, ReadJsonOptions) ?? new List<string>();
+                var imageModels = DeserializeRequiredList<string>(imageModelsJson, "image_models_json");
                 if (!string.IsNullOrWhiteSpace(validatedPage.Generator)
                     && !imageModels.Contains(validatedPage.Generator, StringComparer.Ordinal))
                 {
                     imageModels.Add(validatedPage.Generator);
                 }
 
-                var localJobs = JsonSerializer.Deserialize<List<string>>(localJobsJson, ReadJsonOptions) ?? new List<string>();
+                var localJobs = DeserializeRequiredList<string>(localJobsJson, "local_job_ids_json");
                 if (!localJobs.Contains(cleanJobId, StringComparer.Ordinal))
                 {
                     localJobs.Add(cleanJobId);
@@ -1121,10 +1144,10 @@ namespace MultiImageClient
             }
 
             var renderJobs = new List<JsonElement>();
-            if (detailsObj.TryGetValue("renderJobs", out var existingJobsObj)
-                && existingJobsObj is JsonElement existingJobsEl
-                && existingJobsEl.ValueKind == JsonValueKind.Array)
+            if (detailsObj.TryGetValue("renderJobs", out var existingJobsObj))
             {
+                if (existingJobsObj is not JsonElement existingJobsEl || existingJobsEl.ValueKind != JsonValueKind.Array)
+                    throw new InvalidDataException("Stored details.renderJobs must be a JSON array.");
                 foreach (var item in existingJobsEl.EnumerateArray())
                     renderJobs.Add(item.Clone());
             }

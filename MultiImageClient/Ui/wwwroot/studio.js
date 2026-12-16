@@ -54,7 +54,7 @@
   function formatLlmLabel(idOrKey) {
     const clean = String(idOrKey || "").trim();
     if (!clean) return "";
-    return state.llmLabels.get(clean) || state.llmLabels.get(clean.toLowerCase()) || clean;
+    return state.llmLabels.get(clean) || clean;
   }
 
   function formatModelWithRaw(idOrKey) {
@@ -71,14 +71,6 @@
     const clean = String(genKey || "").trim();
     if (!clean) return "";
     return state.generatorLabels.get(clean) || clean;
-  }
-
-  function isRegeneratedTake(page) {
-    return /^(?:page\s+\d+\s+)?regen\b/i.test(String(page?.title || "").trim());
-  }
-
-  function isDescriptorTake(page) {
-    return /^(?:descriptor|explainer)\b/i.test(String(page?.title || "").trim());
   }
 
   function getDetails(creation) {
@@ -148,11 +140,6 @@
         if (!m || !m.label) continue;
         if (m.id) state.llmLabels.set(String(m.id), String(m.label));
         if (m.miicKey) state.llmLabels.set(String(m.miicKey), String(m.label));
-      }
-      for (const m of cfg.promptAssistantModels || []) {
-        if (!m || !m.label) continue;
-        if (m.model && !state.llmLabels.has(String(m.model))) state.llmLabels.set(String(m.model), String(m.label));
-        if (m.key && !state.llmLabels.has(String(m.key))) state.llmLabels.set(String(m.key), String(m.label));
       }
     } catch (err) {
       state.configError = err?.message || "Failed to load model config.";
@@ -331,8 +318,11 @@
     try {
       const res = await apiPost(`api/admin/studio/creations/${encodeURIComponent(creation.id)}/seen`);
       if (!res) return;
-      creation.seenAtUtc = res.seenAtUtc || new Date().toISOString();
-      state.unreadCount = typeof res.unreadCount === "number" ? res.unreadCount : Math.max(0, state.unreadCount - 1);
+      if (typeof res.seenAtUtc !== "string" || !res.seenAtUtc || typeof res.unreadCount !== "number") {
+        throw new Error("Server returned an incomplete mark-seen response.");
+      }
+      creation.seenAtUtc = res.seenAtUtc;
+      state.unreadCount = res.unreadCount;
       updateFilterLabels();
       if (rerenderFeed && !studioViewer?.isOpen()) {
         renderCreations();
@@ -355,18 +345,16 @@
     return Boolean(creation && creation.kind !== "comic" && Array.isArray(creation.pages) && creation.pages.length > 1);
   }
 
-  function formatTakeLabel(page, idx) {
+  function formatTakeLabel(creation, page, idx) {
+    const rj = findRenderJobForPage(creation, page, idx);
     const gen = String(page?.generator || "").trim();
     const genLabel = formatGeneratorLabel(gen);
     const title = String(page?.title || "").trim();
-    if (isDescriptorTake(page)) {
+    if (rj?.role === "descriptor") {
       return genLabel ? `Descriptor (${genLabel})` : "Descriptor";
     }
-    if (isRegeneratedTake(page)) {
-      return title || (genLabel ? `Regen · ${genLabel}` : `Regen ${idx + 1}`);
-    }
-    if (genLabel) return genLabel;
     if (title) return title;
+    if (genLabel) return genLabel;
     return `Take ${idx + 1}`;
   }
 
@@ -379,9 +367,9 @@
 
   function describePageEndpoint(creation, page, pageIdx) {
     const rj = findRenderJobForPage(creation, page, pageIdx);
-    const genKey = String(page?.generator || rj?.generator || "").trim();
+    const genKey = String(page?.generator || "").trim();
     const genDisplay = formatGeneratorLabel(genKey);
-    const role = String(rj?.role || (isDescriptorTake(page) ? "descriptor" : isRegeneratedTake(page) ? "regenerated" : "primary"));
+    const role = String(rj?.role || "").trim();
     const detail = String(rj?.detail || "").trim();
     const jobId = String(rj?.jobId || "").trim();
     const qualifiers = [role, detail].filter(Boolean).join(", ");
@@ -408,13 +396,14 @@
     if (existing && !forceReset && existing.sourceItemId === itemId) return existing;
 
     const activePage = pages[idx] || null;
+    const activeRj = activePage ? findRenderJobForPage(creation, activePage, idx) : null;
     const available = state.imageGenerators || [];
     const defaultGen = activePage?.generator && available.some((g) => g.key === activePage.generator)
       ? activePage.generator
-      : (available[0]?.key || "");
-    const defaultPrompt = (activePage && !isDescriptorTake(activePage) && activePage.prompt)
-      ? activePage.prompt
-      : (creation.sourcePrompt || activePage?.prompt || "");
+      : "";
+    const defaultPrompt = activePage && activeRj?.role !== "descriptor"
+      ? String(activePage.prompt || "")
+      : String(creation.sourcePrompt || "");
     const sourcePageNum = creation.kind === "comic" && activePage ? (activePage.pageNum ?? (idx + 1)) : null;
 
     const draft = {
@@ -615,15 +604,17 @@
     modelSel.dataset.regenModel = creation.id;
     modelSel.disabled = Boolean(draft.running);
     if (available.length > 0) {
+      if (!available.some((g) => g.key === draft.generator)) {
+        const placeholder = el("option", null, "Choose an image model…");
+        placeholder.value = "";
+        placeholder.selected = true;
+        modelSel.append(placeholder);
+      }
       for (const g of available) {
         const opt = el("option", null, `${g.label} (${g.key})`);
         opt.value = g.key;
         if (g.key === draft.generator) opt.selected = true;
         modelSel.append(opt);
-      }
-      if (!available.some((g) => g.key === draft.generator)) {
-        draft.generator = available[0].key;
-        modelSel.value = draft.generator;
       }
     } else {
       const opt = el("option", null, "No image models loaded");
@@ -640,7 +631,7 @@
     shapeInput.setAttribute("list", "studio-shape-presets");
     shapeInput.dataset.regenShape = creation.id;
     shapeInput.disabled = Boolean(draft.running);
-    shapeInput.value = draft.shape || "auto";
+    shapeInput.value = draft.shape;
     shapeInput.placeholder = "auto or W:H";
     shapeInput.addEventListener("input", () => {
       draft.shape = shapeInput.value.trim();
@@ -792,7 +783,7 @@
       : "";
     if (totalPages > 1) {
       if (creation.kind !== "comic") {
-        return `${creationTitle} — ${formatTakeLabel(page, pageIdx)}`;
+        return `${creationTitle} — ${formatTakeLabel(creation, page, pageIdx)}`;
       }
       return distinctPageTitle
         ? `${creationTitle} — Page ${pageIdx + 1}/${totalPages}: ${distinctPageTitle}`
@@ -825,9 +816,10 @@
       pages.forEach((page, pageIdx) => {
         if (!page || !page.imageUrl) return;
         const itemId = studioItemId(creation.id, pageIdx);
+        const endpointInfo = describePageEndpoint(creation, page, pageIdx);
         const takeKindLabel = total > 1
           ? (multiTake
-            ? (isDescriptorTake(page) ? "Descriptor" : isRegeneratedTake(page) ? "Regenerated" : `Take ${pageIdx + 1} of ${total}`)
+            ? (endpointInfo.role === "descriptor" ? "Descriptor" : endpointInfo.role === "regenerated" ? "Regenerated" : `Take ${pageIdx + 1} of ${total}`)
             : `Page ${pageIdx + 1} of ${total}`)
           : creation.kind;
         const subtitle = [
@@ -836,7 +828,6 @@
           formatRelTime(creation.createdAtUtc),
         ].filter(Boolean).join(" · ");
 
-        const endpointInfo = describePageEndpoint(creation, page, pageIdx);
         const regenRunningHere = Boolean(regenDraft?.running && regenDraft.sourceItemId === itemId);
         const regenOpenHere = state.viewerRegenItemId === itemId || regenRunningHere;
 
@@ -908,7 +899,7 @@
           height: Number(page.height) || 0,
           title: formatViewerTitle(creation, page, pageIdx, total),
           subtitle,
-          prompt: page.prompt || creation.sourcePrompt || "",
+          prompt: String(page.prompt || ""),
           meta,
           actions,
           renderTopExtra: (slotEl) => {
@@ -936,10 +927,10 @@
               openSet: state.viewerOpenSections,
               includeCopyChain: true,
             });
-            if (page.prompt || creation.sourcePrompt) {
-              const promptHeading = isDescriptorTake(page)
+            if (page.prompt) {
+              const promptHeading = endpointInfo.role === "descriptor"
                 ? "Descriptor edit prompt"
-                : isRegeneratedTake(page)
+                : endpointInfo.role === "regenerated"
                   ? "Regenerated prompt"
                   : creation.kind === "comic"
                     ? `Page ${page.pageNum ?? pageIdx + 1} prompt`
@@ -1036,8 +1027,10 @@
     const pages = Array.isArray(creation.pages) ? creation.pages : [];
     const pagesCount = pages.length;
     const multiTake = isSingleMultiTake(creation);
-    const descriptorCount = multiTake ? pages.filter(isDescriptorTake).length : 0;
-    const regenCount = pages.filter(isRegeneratedTake).length;
+    const descriptorCount = multiTake
+      ? pages.filter((p, idx) => findRenderJobForPage(creation, p, idx)?.role === "descriptor").length
+      : 0;
+    const regenCount = pages.filter((p, idx) => findRenderJobForPage(creation, p, idx)?.role === "regenerated").length;
     const baseTakeCount = Math.max(0, pagesCount - descriptorCount - (multiTake ? regenCount : 0));
     const details = getDetails(creation);
     const writerLabel = formatLlmLabel(creation.authorModel);
@@ -1107,9 +1100,10 @@
       const variantBar = el("div", "studio-variant-bar");
       const tabs = el("div", "studio-variant-tabs");
       pages.forEach((take, idx) => {
-        const label = formatTakeLabel(take, idx);
-        const expClass = isDescriptorTake(take) ? " is-explainer" : "";
-        const tabBtn = el("button", `studio-btn studio-variant-tab${expClass}${viewMode !== "all" && idx === currentIdx ? " active" : ""}`, label);
+        const label = formatTakeLabel(creation, take, idx);
+        const takeRj = findRenderJobForPage(creation, take, idx);
+        const descClass = takeRj?.role === "descriptor" ? " is-descriptor" : "";
+        const tabBtn = el("button", `studio-btn studio-variant-tab${descClass}${viewMode !== "all" && idx === currentIdx ? " active" : ""}`, label);
         tabBtn.type = "button";
         tabBtn.setAttribute("aria-pressed", String(viewMode !== "all" && idx === currentIdx));
         tabBtn.addEventListener("click", () => {
@@ -1140,10 +1134,10 @@
         pages.forEach((take, idx) => {
           const frame = el("div", "studio-page-frame");
           const dims = take.width && take.height ? ` · ${take.width}×${take.height}` : "";
-          frame.append(el("div", "studio-page-caption", `${idx + 1}/${pagesCount} · ${formatTakeLabel(take, idx)}${dims}`));
+          frame.append(el("div", "studio-page-caption", `${idx + 1}/${pagesCount} · ${formatTakeLabel(creation, take, idx)}${dims}`));
           const img = el("img", "studio-media-img");
           img.src = apiUrl(take.imageUrl);
-          img.alt = `${creation.title} — ${formatTakeLabel(take, idx)}`;
+          img.alt = `${creation.title} — ${formatTakeLabel(creation, take, idx)}`;
           img.loading = "lazy";
           img.addEventListener("click", () => openStudioViewer(creation.id, idx));
           attachViewerHoverPrefetch(img, take.imageUrl);
@@ -1155,7 +1149,7 @@
         const stage = el("div", "studio-comic-stage");
         const img = el("img", "studio-media-img");
         img.src = apiUrl(currentTake.imageUrl);
-        img.alt = `${creation.title} — ${formatTakeLabel(currentTake, currentIdx)}`;
+        img.alt = `${creation.title} — ${formatTakeLabel(creation, currentTake, currentIdx)}`;
         img.addEventListener("click", () => openStudioViewer(creation.id, currentIdx));
         attachViewerHoverPrefetch(img, currentTake.imageUrl);
         const stepTake = (delta) => {
@@ -1433,7 +1427,7 @@
         statusKind: "",
         statusText: `Generating with ${res.generatorLabel || formatGeneratorLabel(generator)}...`,
       });
-      pollRegenerate(creation.id, res.jobId, 0);
+      pollRegenerate(creation.id, res.jobId);
     } catch (err) {
       updateRegenDraft(creation.id, {
         running: false,
@@ -1444,7 +1438,7 @@
     }
   }
 
-  function pollRegenerate(creationId, jobId, transientErrors) {
+  function pollRegenerate(creationId, jobId) {
     clearRegenPoller(creationId);
     const timer = setTimeout(async () => {
       activeRegenPollers.delete(creationId);
@@ -1458,18 +1452,12 @@
         if (resp.status === 401) { location.reload(); return; }
         const parsed = await readApiResponse(resp);
         if (!parsed.json) {
-          const nextErrs = transientErrors + 1;
-          if (nextErrs >= 10) {
-            updateRegenDraft(creationId, {
-              running: false,
-              error: `Lost connection while checking generation (${parsed.error}). Refresh to check if it finished.`,
-              statusText: "",
-              statusKind: "err",
-            });
-            return;
-          }
-          updateRegenDraft(creationId, { statusText: `Reconnecting (${nextErrs}/10)...`, statusKind: "" });
-          pollRegenerate(creationId, jobId, nextErrs);
+          updateRegenDraft(creationId, {
+            running: false,
+            error: `Status check returned non-JSON response (HTTP ${resp.status}: ${parsed.error}).`,
+            statusText: "",
+            statusKind: "err",
+          });
           return;
         }
         const data = parsed.data;
@@ -1517,20 +1505,14 @@
           });
           return;
         }
-        pollRegenerate(creationId, jobId, 0);
-      } catch {
-        const nextErrs = transientErrors + 1;
-        if (nextErrs >= 10) {
-          updateRegenDraft(creationId, {
-            running: false,
-            error: "Network error while checking generation. Refresh to check if it finished.",
-            statusText: "",
-            statusKind: "err",
-          });
-          return;
-        }
-        updateRegenDraft(creationId, { statusText: `Reconnecting (${nextErrs}/10)...`, statusKind: "" });
-        pollRegenerate(creationId, jobId, nextErrs);
+        pollRegenerate(creationId, jobId);
+      } catch (err) {
+        updateRegenDraft(creationId, {
+          running: false,
+          error: `Network error while checking regeneration: ${err?.message || String(err)}`,
+          statusText: "",
+          statusKind: "err",
+        });
       }
     }, 1500);
     activeRegenPollers.set(creationId, timer);
@@ -1631,9 +1613,9 @@
     }
     const structuredSources = extractStructuredSources(creation);
     if (structuredSources.length) {
-      const sparksRow = el("div", "studio-creation-meta");
-      sparksRow.style.marginBottom = "10px";
-      sparksRow.append(el("strong", null, "Sources:"));
+      const sourcesRow = el("div", "studio-creation-meta");
+      sourcesRow.style.marginBottom = "10px";
+      sourcesRow.append(el("strong", null, "Sources:"));
       for (const s of structuredSources) {
         const pillClass = s.category ? "studio-pill source-tag" : "studio-pill";
         const badgeText = formatSourceBadge(s);
@@ -1642,12 +1624,12 @@
           a.href = s.url;
           a.target = "_blank";
           a.rel = "noopener noreferrer";
-          sparksRow.append(a);
+          sourcesRow.append(a);
         } else {
-          sparksRow.append(el("span", pillClass, badgeText));
+          sourcesRow.append(el("span", pillClass, badgeText));
         }
       }
-      drawer.append(sparksRow);
+      drawer.append(sourcesRow);
     }
 
     appendDetailsSections(drawer, creation, {
@@ -1656,7 +1638,7 @@
       includeCopyChain: false,
     });
 
-    const promptText = creation.sourcePrompt || creation.pages?.[0]?.prompt || "";
+    const sourcePrompt = String(creation.sourcePrompt || "");
     const imageTools = (creation.imageModels || []).map(formatGeneratorLabel).filter(Boolean);
     const pagesCount = creation.pages?.length || 0;
     const renderSec = buildAccordion(
@@ -1665,14 +1647,15 @@
       { id: `creation-${creation.id}-final-prompts`, openSet: state.openTraceIds }
     );
     if (creation.kind !== "comic" || pagesCount === 0) {
-      const mainTake = creation.pages?.find((t) => !isDescriptorTake(t) && !isRegeneratedTake(t)) || creation.pages?.[0];
-      const descriptorTake = creation.pages?.find(isDescriptorTake) || null;
-      if (mainTake?.prompt || promptText) {
-        renderSec.body.append(el("pre", "studio-prompt-pre", mainTake?.prompt || promptText));
-      }
-      if (descriptorTake?.prompt) {
-        renderSec.body.append(el("strong", null, "Descriptor edit prompt"));
-        renderSec.body.append(el("pre", "studio-prompt-pre", descriptorTake.prompt));
+      if (pagesCount === 0) {
+        if (sourcePrompt) renderSec.body.append(el("pre", "studio-prompt-pre", sourcePrompt));
+      } else {
+        creation.pages.forEach((take, idx) => {
+          if (!take.prompt) return;
+          const lbl = formatTakeLabel(creation, take, idx);
+          if (pagesCount > 1) renderSec.body.append(el("strong", null, lbl));
+          renderSec.body.append(el("pre", "studio-prompt-pre", take.prompt));
+        });
       }
     } else {
       creation.pages.forEach((p, idx) => {
@@ -1709,7 +1692,7 @@
     copyBtn.addEventListener("click", () => {
       const full = (creation.kind === "comic" && creation.pages?.length)
         ? creation.pages.map((p, i) => `Page ${i + 1}${p.title ? ` (${p.title})` : ""}:\n${p.prompt}`).join("\n\n")
-        : (creation.pages?.[0]?.prompt || promptText);
+        : sourcePrompt;
       doCopy(full, "Copied prompt");
     });
     copyChainBtn.addEventListener("click", () => doCopy(formatFullChainText(creation), "Copied details"));
@@ -1785,7 +1768,13 @@
       const beforeParam = last?.createdAtUtc ? `&before=${encodeURIComponent(last.createdAtUtc)}` : "";
       const data = await apiGet(`api/admin/studio/creations?filter=${encodeURIComponent(state.filter)}&limit=${PAGE_SIZE}${beforeParam}`);
       if (!data) return;
-      const incoming = data.creations || [];
+      if (!Array.isArray(data.creations) || !Array.isArray(data.ideas)
+          || typeof data.unreadCount !== "number"
+          || typeof data.totalCount !== "number"
+          || typeof data.lovedCount !== "number") {
+        throw new Error("Server returned an incomplete Studio creations payload.");
+      }
+      const incoming = data.creations;
       if (append) {
         const seenIds = new Set(state.creations.map((c) => c.id));
         for (const item of incoming) {
@@ -1794,10 +1783,10 @@
       } else {
         state.creations = incoming;
       }
-      state.ideas = data.ideas || [];
-      state.unreadCount = data.unreadCount ?? 0;
-      state.totalCount = data.totalCount ?? 0;
-      state.lovedCount = data.lovedCount ?? 0;
+      state.ideas = data.ideas;
+      state.unreadCount = data.unreadCount;
+      state.totalCount = data.totalCount;
+      state.lovedCount = data.lovedCount;
       const filterTotal = state.filter === "unread" ? state.unreadCount : (state.filter === "loved" ? state.lovedCount : state.totalCount);
       state.hasMore = incoming.length >= PAGE_SIZE && state.creations.length < filterTotal;
       updateFilterLabels();

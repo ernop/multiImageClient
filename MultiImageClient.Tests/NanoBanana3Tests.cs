@@ -228,7 +228,8 @@ namespace MultiImageClient.Tests
             Assert.Equal("MEDIUM", UiShapeMapping.GoogleThinkingLevel("high"));
             Assert.Equal("HIGH", UiShapeMapping.GoogleThinkingLevel("xhigh"));
             Assert.Equal("HIGH", UiShapeMapping.GoogleThinkingLevel("max"));
-            Assert.Equal("MEDIUM", UiShapeMapping.GoogleThinkingLevel(""));
+            Assert.Throws<ArgumentException>(() => UiShapeMapping.GoogleThinkingLevel(""));
+            Assert.Throws<ArgumentException>(() => UiShapeMapping.GoogleThinkingLevel("bogus"));
         }
 
         [Fact]

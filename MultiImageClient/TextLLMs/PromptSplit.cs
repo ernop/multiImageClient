@@ -16,8 +16,8 @@ namespace MultiImageClient
     public sealed record PromptSplitPart(string Title, string Prompt);
 
     // ImageCount 1 carries no parts: the source prompt stays one image.
-    // SuggestedShape is a UiShapeMapping shape key (square/landscape/portrait/wide/tall/auto)
-    // or null for legacy stored plans and non-split replies that omitted it.
+    // SuggestedShape is any valid UiShapeMapping key (positive integer W:H,
+    // square/landscape/portrait/wide/tall, or auto), or null on 0/1-image replies.
     public sealed record PromptSplitPlan(
         int ImageCount,
         string Reason,
@@ -52,9 +52,9 @@ namespace MultiImageClient
         string Model,
         string Reason);
 
-    // Opus 5.5 decides whether one prompt serves better as several images and
-    // writes a complete prompt for each. Job intake then creates one job per
-    // part from the stored plan. See docs/prompt-split-prd.md.
+    // Decides whether one prompt serves better as several images and writes a
+    // complete prompt for each. Job intake then creates one job per part from
+    // the stored plan. See docs/prompt-split-prd.md.
     public static class PromptSplit
     {
         public const string Purpose = "split";
@@ -86,7 +86,7 @@ namespace MultiImageClient
         public static readonly IReadOnlyList<PromptInstructionPreset> BuiltinPresets = new[]
         {
             new PromptInstructionPreset("default", "Faithful split (default)", DefaultInstruction),
-            new PromptInstructionPreset("story-8-pages", "Multi-page visual story (show, don't tell)", StoryCraftInstruction),
+            new PromptInstructionPreset("story-pages", "Multi-page visual story (show, don't tell)", StoryCraftInstruction),
         };
 
         public const string SystemPrompt =
@@ -112,7 +112,7 @@ namespace MultiImageClient
             - For "shape", return a positive-integer W:H aspect ratio (or named shape) or "auto". When the user message specifies a fixed frame, compose every image for that frame and return that shape. When the frame is auto with no input image and the split is a continuous story, comic, or sequence, choose one shared aspect ratio that fits the piece and compose every page for it; use "auto" only for unrelated subjects or a 0- or 1-image reply.
             - Split when the source holds more than one image can show clearly (for example many panels, separate scenes, steps, moments in time, or unrelated subjects), or when the user's instruction asks you to develop or expand the source across multiple pages. Group neighboring content so that each image stays clear and readable. Unless the user's instruction asks for a specific page count or story expansion, use the fewest images that keep every part clear.
             - An image model receives each prompt alone. It never sees the other prompts or the source. Begin every prompt with the same shared preface: the medium, art style, color palette, lighting, setting, each recurring character's exact appearance and clothing, and the user's style note. Then describe only this image's content.
-            - Keep every subject, name, count, action, and line of requested on-image text from the source. Copy requested on-image text, such as dialogue and captions, word for word. Put each piece of content in exactly one image, unless the source repeats it on purpose. Do not drop content. Unless the user's instruction asks you to develop, expand, or write story scenes, beats, dialogue, or captions, do not add story events, characters, or text that the source does not ask for. When the user's instruction does ask you to develop a story, follow its requested page count, visual storytelling, cinematography, dialogue, captions, and pacing while preserving every detail and the exact tone/logic of the source — never inject unsolicited moral lessons, sentimental reversals, or endings that undercut the source's premise or systems.
+            - Keep every subject, name, count, action, and line of requested on-image text from the source. Copy requested on-image text, such as dialogue and captions, word for word. Put each piece of content in exactly one image, unless the source repeats it on purpose. Do not drop content. Unless the user's instruction asks you to develop, expand, or write story scenes, beats, dialogue, or captions, do not add story events, characters, or text that the source does not ask for. When the user's instruction does ask you to develop a story, follow its requested page count, visual storytelling, cinematography, dialogue, captions, and pacing while preserving every detail and the exact premise and logic of the source.
             - For comics and other sequences, state in each prompt which panels or steps it shows, their order, and their layout.
             - Keep any lighting that the source states.
             - Write in the language of the source prompt.
@@ -130,7 +130,7 @@ namespace MultiImageClient
         {
             if (string.IsNullOrWhiteSpace(modelOrKey))
             {
-                return Definition;
+                return null;
             }
             return ManagerCatalog.FindByKeyOrModel(modelOrKey);
         }
@@ -283,10 +283,8 @@ namespace MultiImageClient
             string requestedShape = "auto",
             bool imageAttached = false)
         {
-            var shape = string.IsNullOrWhiteSpace(requestedShape)
-                ? "auto"
-                : requestedShape.Trim().ToLowerInvariant();
-            if (!UiShapeMapping.IsKnownShape(shape))
+            var shape = (requestedShape ?? "").Trim().ToLowerInvariant();
+            if (shape.Length == 0 || !UiShapeMapping.IsKnownShape(shape))
             {
                 throw new InvalidDataException($"Unknown output shape '{requestedShape}'.");
             }
@@ -421,35 +419,25 @@ namespace MultiImageClient
 
         public static string Serialize(PromptSplitPlan plan)
         {
-            if (plan.SuggestedShape != null)
-            {
-                return JsonSerializer.Serialize(new
-                {
-                    imageCount = plan.ImageCount,
-                    reason = plan.Reason,
-                    shape = plan.SuggestedShape,
-                    images = plan.Parts.Select(part => new { title = part.Title, prompt = part.Prompt }),
-                });
-            }
             return JsonSerializer.Serialize(new
             {
                 imageCount = plan.ImageCount,
                 reason = plan.Reason,
+                shape = plan.SuggestedShape,
                 images = plan.Parts.Select(part => new { title = part.Title, prompt = part.Prompt }),
             });
         }
 
         public static PromptSplitPlan ParseStored(string json)
-            => ParsePlan(json, "The stored split", allowDecline: false, requireShapeForMultiImage: false);
+            => ParsePlan(json, "The stored split", allowDecline: false, requireShapeForMultiImage: true);
 
         // A stored plan is always a success, so only a model reply may decline.
-        // Live multi-image replies must provide "shape"; stored plans keep it
-        // optional so legacy records written before 2026-11-20 stay readable.
+        // Multi-image plans must provide "shape".
         private static PromptSplitPlan ParsePlan(
             string json,
             string source,
             bool allowDecline = false,
-            bool requireShapeForMultiImage = false)
+            bool requireShapeForMultiImage = true)
         {
             JsonDocument document;
             try
@@ -486,7 +474,7 @@ namespace MultiImageClient
                     throw new InvalidDataException($"{source} has a reason longer than {MaxReasonChars:N0} characters.");
                 }
                 string? suggestedShape = null;
-                if (root.TryGetProperty("shape", out var shapeElement))
+                if (root.TryGetProperty("shape", out var shapeElement) && shapeElement.ValueKind != JsonValueKind.Null)
                 {
                     if (shapeElement.ValueKind != JsonValueKind.String)
                     {
@@ -500,7 +488,7 @@ namespace MultiImageClient
                     }
                     suggestedShape = normalizedShape;
                 }
-                else if (requireShapeForMultiImage && imageCount >= 2)
+                if (suggestedShape == null && requireShapeForMultiImage && imageCount >= 2)
                 {
                     throw new InvalidDataException($"{source} is missing the field 'shape'.");
                 }

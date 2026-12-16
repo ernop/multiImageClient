@@ -1109,7 +1109,7 @@ namespace MultiImageClient
                     return RejectJobSubmit(
                         400,
                         "unknown_shape",
-                        $"Unknown output shape '{shape}'. Expected one of: {string.Join(", ", UiShapeMapping.Shapes)}.");
+                        $"Unknown output shape '{shape}'. Expected positive integer W:H or one of: {string.Join(", ", UiShapeMapping.Shapes)}.");
                 }
                 Dictionary<string, string> generatorExtraTexts;
                 try

@@ -517,7 +517,13 @@ namespace MultiImageClient
                 var (form, formError) = await TryReadPromptFormAsync(request, "/api/prompt/split", authUser);
                 if (formError != null) return formError;
                 var requestedModel = form!["model"].ToString().Trim();
-                var definition = PromptSplit.ResolveModel(requestedModel.Length > 0 ? requestedModel : PromptSplit.ModelKey);
+                if (requestedModel.Length == 0)
+                {
+                    return RejectPromptTool(
+                        "/api/prompt/split", 400, "missing_model", authUser, "",
+                        "Prompt split model is required.");
+                }
+                var definition = PromptSplit.ResolveModel(requestedModel);
                 if (definition == null)
                 {
                     return RejectPromptTool(
@@ -569,7 +575,12 @@ namespace MultiImageClient
                 var identityKey = PromptExchangeIdentityKey(authUser, actorDisplay);
                 var imageAttached = form["imageAttached"].ToString() == "true";
                 var requestedShape = form["shape"].ToString().Trim().ToLowerInvariant();
-                if (requestedShape.Length == 0) requestedShape = "auto";
+                if (requestedShape.Length == 0)
+                {
+                    return RejectPromptTool(
+                        "/api/prompt/split", 400, "missing_shape", actorDisplay, definition.Model,
+                        "Output shape is required (positive integer W:H or auto).");
+                }
                 if (!UiShapeMapping.IsKnownShape(requestedShape))
                 {
                     return RejectPromptTool(
@@ -726,8 +737,17 @@ namespace MultiImageClient
                 PromptSplitPlan? plan = null;
                 if (exchange.Status == "succeeded" && !string.IsNullOrWhiteSpace(exchange.ResultPrompt))
                 {
-                    try { plan = PromptSplit.ParseStored(exchange.ResultPrompt); }
-                    catch (InvalidDataException) { plan = null; }
+                    try
+                    {
+                        plan = PromptSplit.ParseStored(exchange.ResultPrompt);
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        Logger.Log($"UI prompt split {exchange.Id} stored plan is corrupt: {ex.Message}");
+                        return Results.Json(
+                            new { error = $"Stored split plan {exchange.Id} is corrupt: {ex.Message}", code = "corrupt_split_plan" },
+                            statusCode: 500);
+                    }
                 }
                 var (errorHint, errorHintUrl) = ComputeExchangeActionHint(exchange);
                 ctx.Response.Headers.CacheControl = "no-store";
