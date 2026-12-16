@@ -365,7 +365,7 @@
   }
 
   function isExplainerTake(page) {
-    return /^explainer\b/i.test(String(page?.title || "").trim());
+    return /^(?:explainer|descriptor)\b/i.test(String(page?.title || "").trim());
   }
 
   function formatTakeLabel(page, idx) {
@@ -1051,6 +1051,10 @@
                 },
               }));
             }
+            const teaser = String(trace.teaser || "").trim();
+            if (teaser) {
+              slotEl.append(el("div", "studio-teaser", teaser));
+            }
             if (drop.studioNote) {
               slotEl.append(renderNoteCallout(drop.studioNote));
             }
@@ -1217,7 +1221,10 @@
       meta.append(el("span", "studio-pill source-tag", srcCat));
     }
     meta.append(el("span", null, formatRelTime(drop.createdAtUtc)));
-    head.append(titleRow, meta);
+    head.append(titleRow);
+    const teaser = String(trace.teaser || "").trim();
+    if (teaser) head.append(el("div", "studio-teaser", teaser));
+    head.append(meta);
     card.append(head);
 
     if (isRejected) {
@@ -1871,6 +1878,7 @@
       trace.ideationConversationId ? `session: ${trace.ideationConversationId}` : "",
     ].filter(Boolean);
     if (metaBits.length) parts.push(metaBits.join(" | "));
+    if (trace.teaser) parts.push(`Teaser: ${trace.teaser}`);
     if (drop.studioNote) parts.push(`Artist note:\n${drop.studioNote}`);
     const structuredSources = extractStructuredSources(drop);
     if (structuredSources.length) {

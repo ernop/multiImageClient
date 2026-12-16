@@ -89,6 +89,7 @@ function makeSampleDrops() {
         triggeredBy: 'schedule',
         ideationClient: 'llm-kit',
         authorProvider: 'google',
+        teaser: 'Plate I: The Moon files an adverse-possession brief.',
         ideationTokens: { input: 3200, output: 640, costUsd: 0.041 },
         styleNote: 'Ink crosshatch with warm watercolor wash.',
         shape: 'landscape',
@@ -562,8 +563,10 @@ async function dispatchStageSwipe(page, direction) {
       assert.equal(pagePromptState.processOpen, false, `${run.name}: Page prompt keeps Synthesis & process closed.`);
       await page.locator('#drop-drop-comic-02 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
 
-      // AI Art Studio rename & provenance pills (writer, image tool, generalized sources).
+      // AI Art Studio rename, teaser subtitle & provenance pills (writer, image tool, generalized sources).
       assert.ok((await page.title()).includes('AI Art Studio'), `${run.name}: page title says AI Art Studio.`);
+      const skyTeaser = await page.locator('#drop-drop-sky-01 .studio-teaser').textContent();
+      assert.equal(skyTeaser, 'Plate I: The Moon files an adverse-possession brief.', `${run.name}: drop card shows 1-line teaser subtitle.`);
       const skyHeader = await page.locator('#drop-drop-sky-01 .studio-drop-meta').textContent();
       assert.ok(skyHeader.includes('wrote: Gemini 4 Neon'), `${run.name}: shows canonical writer model label.`);
       assert.ok(skyHeader.includes('img: Nano Banana 3'), `${run.name}: shows canonical image tool label.`);
@@ -652,20 +655,23 @@ async function dispatchStageSwipe(page, direction) {
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 7');
         assert.equal(await page.locator('.miv-title').textContent(), 'Prior Use of the Sky');
 
-        // Viewer details show Artist note, Written by, Image tool (with endpoint), and Sources ABOVE the prompt.
+        // Viewer details show Teaser, Artist note, Written by, Image tool (with endpoint), and Sources ABOVE the prompt.
         const viewerLayout = await page.evaluate(() => {
+          const teaserEl = document.querySelector('.miv-status .studio-teaser');
           const noteEl = document.querySelector('.miv-status .studio-note-callout');
           const metaEl = document.querySelector('.miv-meta');
           const promptEl = document.querySelector('.miv-prompt');
           const accs = [...document.querySelectorAll('.miv-status details.studio-trace-section')];
           return {
             statusText: document.querySelector('.miv-status').textContent,
+            teaserText: teaserEl?.textContent || '',
             noteAboveMeta: Boolean(noteEl && metaEl && noteEl.getBoundingClientRect().bottom <= metaEl.getBoundingClientRect().top + 2),
             metaAbovePrompt: Boolean(metaEl && promptEl && metaEl.getBoundingClientRect().bottom <= promptEl.getBoundingClientRect().top + 2),
             accordionCount: accs.length,
             openAccordions: accs.filter((a) => a.open).length,
           };
         });
+        assert.equal(viewerLayout.teaserText, 'Plate I: The Moon files an adverse-possession brief.', `${run.name}: viewer details show teaser subtitle.`);
         assert.equal(viewerLayout.noteAboveMeta, true, `${run.name}: Artist note appears above provenance metadata.`);
         assert.equal(viewerLayout.metaAbovePrompt, true, `${run.name}: provenance metadata appears above prompt.`);
         assert.equal(viewerLayout.accordionCount, 3, `${run.name}: viewer renders 3 deep-dive accordions.`);
