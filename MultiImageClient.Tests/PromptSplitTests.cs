@@ -504,6 +504,29 @@ public sealed class PromptSplitTests
         });
     }
 
+    [Fact]
+    public void LongSplitAndRewriteInstructionsHaveNoArtificial4000CharCap()
+    {
+        var longInstruction = new string('x', 8_500);
+        var longStyleNote = new string('y', 3_500);
+
+        var msg = PromptSplit.BuildUserMessage(longInstruction, longStyleNote, 10_000, Source, "auto", imageAttached: false);
+        Assert.Contains(longInstruction, msg);
+        Assert.Contains(longStyleNote, msg);
+
+        var rewrite = DirectedPromptRewrite.ValidateJobRewrite(new UiJobRewrite(
+            ExchangeId: "ex-long-1",
+            Model: "gemini-4-neon",
+            SourcePrompt: Source,
+            Instruction: longInstruction,
+            Edited: false));
+        Assert.Equal(8_500, rewrite.Instruction.Length);
+
+        var cfgJson = JsonSerializer.Serialize(PromptSplit.Config(new Settings()));
+        Assert.DoesNotContain("maxInstructionChars", cfgJson);
+        Assert.DoesNotContain("maxStyleNoteChars", cfgJson);
+    }
+
     private static string CreateTempFolder()
     {
         var folder = Path.Combine(Path.GetTempPath(), "mic-split-tests", Guid.NewGuid().ToString("N"));

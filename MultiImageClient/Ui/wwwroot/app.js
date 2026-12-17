@@ -1708,7 +1708,7 @@ function requireConfigBoolean(value, path) {
 
 function requireConfigString(value, path, maxLength = 100_000, allowBlank = true) {
   if (typeof value !== "string") throw new Error(`${path} must be text`);
-  if (value.length > maxLength) throw new Error(`${path} is longer than ${maxLength} characters`);
+  if (maxLength !== null && value.length > maxLength) throw new Error(`${path} is longer than ${maxLength} characters`);
   if (!allowBlank && !value.trim()) throw new Error(`${path} cannot be blank`);
   return value;
 }
@@ -1965,7 +1965,7 @@ function normalizeImportedInstructionPresets(raw, fieldName) {
       throw new Error(`${fieldName} contains duplicate preset name "${name}"`);
     }
     seenNames.add(lower);
-    const text = requireConfigString(entry.text, `${label}.text`, 4000, false);
+    const text = requireConfigString(entry.text, `${label}.text`, null, false);
     if (!text.trim()) {
       throw new Error(`${label}.text must not be blank`);
     }
@@ -2023,15 +2023,15 @@ function normalizeImportedPromptTools(raw) {
     claudeAdviceInstruction: requireConfigString(
       promptTools.claudeAdviceInstruction,
       "promptTools.claudeAdviceInstruction",
-      4000,
+      null,
       false),
-    splitInstruction: requireConfigString(promptTools.splitInstruction, "promptTools.splitInstruction", 4000, true),
-    splitStyleNote: requireConfigString(promptTools.splitStyleNote, "promptTools.splitStyleNote", 2000, true),
+    splitInstruction: requireConfigString(promptTools.splitInstruction, "promptTools.splitInstruction", null, true),
+    splitStyleNote: requireConfigString(promptTools.splitStyleNote, "promptTools.splitStyleNote", null, true),
     models: normalizeImportedPromptAssistantModels(promptTools.models),
     stage1AutoRender: requireConfigBoolean(promptTools.stage1AutoRender, "promptTools.stage1AutoRender"),
     splitPresets: normalizeImportedInstructionPresets(promptTools.splitPresets, "promptTools.splitPresets"),
     rewritePresets: normalizeImportedInstructionPresets(promptTools.rewritePresets, "promptTools.rewritePresets"),
-    describeInstruction: requireConfigString(promptTools.describeInstruction, "promptTools.describeInstruction", 4000, true),
+    describeInstruction: requireConfigString(promptTools.describeInstruction, "promptTools.describeInstruction", null, true),
     describePresets: normalizeImportedInstructionPresets(promptTools.describePresets, "promptTools.describePresets"),
     describeModels: normalizeImportedDescribeModels(promptTools.describeModels),
     describeVisualizers: normalizeImportedDescribeVisualizers(promptTools.describeVisualizers),

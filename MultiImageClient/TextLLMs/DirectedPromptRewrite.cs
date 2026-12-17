@@ -219,8 +219,7 @@ namespace MultiImageClient
                 || string.IsNullOrWhiteSpace(rewrite.Model)
                 || rewrite.Model.Length > 120
                 || string.IsNullOrWhiteSpace(rewrite.SourcePrompt)
-                || rewrite.SourcePrompt.Length > 100_000
-                || (rewrite.Instruction?.Length ?? 0) > 4_000)
+                || rewrite.SourcePrompt.Length > 100_000)
             {
                 throw new InvalidDataException(
                     $"Rewrite metadata is invalid for exchange '{rewrite.ExchangeId}'.");

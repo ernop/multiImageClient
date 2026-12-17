@@ -102,7 +102,7 @@ namespace MultiImageClient
                     {
                         return RejectPromptTool(
                             "/api/prompt/advice", 400, "invalid_instruction", authUser, requestedModel,
-                            "Prompt edit instruction must be between 1 and 4,000 characters");
+                            "Prompt edit instruction must not be empty");
                     }
                     var modelInput = requestedModel.Length > 0 ? requestedModel : DirectedPromptRewrite.AdviceModel;
                     definition = DirectedPromptRewrite.ResolveModel(modelInput);
@@ -134,11 +134,11 @@ namespace MultiImageClient
                         "/api/prompt/advice", 400, "prompt_too_long", authUser, model,
                         "prompt must be 100,000 characters or fewer");
                 }
-                if (instruction.Length == 0 || instruction.Length > 4000)
+                if (instruction.Length == 0)
                 {
                     return RejectPromptTool(
                         "/api/prompt/advice", 400, "invalid_instruction", authUser, model,
-                        "Prompt edit instruction must be between 1 and 4,000 characters");
+                        "Prompt edit instruction must not be empty");
                 }
                 if (!TryResolveCreatorName(
                     form["user"].ToString(),
@@ -549,19 +549,13 @@ namespace MultiImageClient
                         $"prompt must be {PromptSplit.MaxSourceChars:N0} characters or fewer");
                 }
                 var instruction = UiJobRunner.PromptFromFormField(form["instruction"].ToString());
-                if (instruction.Length == 0 || instruction.Length > PromptSplit.MaxInstructionChars)
+                if (instruction.Length == 0)
                 {
                     return RejectPromptTool(
                         "/api/prompt/split", 400, "invalid_instruction", authUser, definition.Model,
-                        $"The split instruction must be between 1 and {PromptSplit.MaxInstructionChars:N0} characters.");
+                        "The split instruction must not be empty.");
                 }
                 var styleNote = UiJobRunner.PromptFromFormField(form["styleNote"].ToString());
-                if (styleNote.Length > PromptSplit.MaxStyleNoteChars)
-                {
-                    return RejectPromptTool(
-                        "/api/prompt/split", 400, "invalid_style_note", authUser, definition.Model,
-                        $"The style note must be {PromptSplit.MaxStyleNoteChars:N0} characters or fewer.");
-                }
                 if (!TryResolveCreatorName(
                     form["user"].ToString(),
                     authUser,

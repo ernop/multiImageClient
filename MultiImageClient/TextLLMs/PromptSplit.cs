@@ -60,8 +60,6 @@ namespace MultiImageClient
         public const string Purpose = "split";
         public const string ModelKey = ManagerCatalog.KeyGemini4Neon;
         public const int MaxSourceChars = 100_000;
-        public const int MaxInstructionChars = 4_000;
-        public const int MaxStyleNoteChars = 2_000;
         public const int MaxTitleChars = 80;
         public const int MaxReasonChars = 1_000;
         // No image target accepts a longer prompt than the GPT image models.
@@ -147,8 +145,6 @@ namespace MultiImageClient
                 label = Definition.Label,
                 defaultInstruction = DefaultInstruction,
                 presets = BuiltinPresets.Select(p => new { id = p.Id, name = p.Name, text = p.Text }),
-                maxInstructionChars = MaxInstructionChars,
-                maxStyleNoteChars = MaxStyleNoteChars,
             };
         }
 

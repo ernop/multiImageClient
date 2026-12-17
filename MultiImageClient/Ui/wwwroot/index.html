@@ -474,7 +474,7 @@
             <button id="stage1-describe-preset-confirm" type="button">save</button>
             <button id="stage1-describe-preset-cancel" type="button">cancel</button>
           </div>
-          <textarea id="stage1-describe-instruction" rows="3" maxlength="4000"></textarea>
+          <textarea id="stage1-describe-instruction" rows="3"></textarea>
           <details id="stage1-describe-contract">
             <summary>View appended server instructions (JSON reply contract)</summary>
             <p class="stage1-describe-contract-note">Appended automatically to every instruction-capable describe endpoint. Ideogram describe uses its fixed built-in captioner and ignores prompt text.</p>
@@ -496,7 +496,7 @@
             <button id="stage1-rewrite-preset-confirm" type="button">save</button>
             <button id="stage1-rewrite-preset-cancel" type="button">cancel</button>
           </div>
-          <textarea id="stage1-rewrite-instruction" rows="2" maxlength="4000"
+          <textarea id="stage1-rewrite-instruction" rows="2"
             placeholder="Optional editing instruction; leave blank for standard flesh-out…"></textarea>
         </div>
         <div id="stage1-split-fields" hidden>
@@ -514,11 +514,11 @@
             <button id="stage1-split-preset-confirm" type="button">save</button>
             <button id="stage1-split-preset-cancel" type="button">cancel</button>
           </div>
-          <textarea id="stage1-split-instruction" rows="3" maxlength="4000"></textarea>
+          <textarea id="stage1-split-instruction" rows="3"></textarea>
           <div class="stage1-field-head">
             <label for="stage1-split-style"><strong>Style note for every image</strong> (optional)</label>
           </div>
-          <textarea id="stage1-split-style" rows="2" maxlength="2000"
+          <textarea id="stage1-split-style" rows="2"
             placeholder="Shared visual style, characters, lighting, or palette applied across every part…"></textarea>
         </div>
         <div id="stage1-actions">
@@ -771,7 +771,7 @@
     </div>
     <label class="claude-advice-instruction">
       <span id="claude-advice-instruction-label">Tell Opus 5.5 what to do with your prompt</span>
-      <textarea id="claude-advice-instruction" rows="6" maxlength="4000"></textarea>
+      <textarea id="claude-advice-instruction" rows="6"></textarea>
     </label>
     <p id="claude-advice-note" class="compact-dialog-note">
       Appends your current prompt as source text; Opus 5.5 returns only the replacement.
