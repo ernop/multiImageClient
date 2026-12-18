@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 using Microsoft.AspNetCore.Builder;
@@ -132,6 +133,8 @@ namespace MultiImageClient
             UiPromptArchive? promptArchive = null,
             bool allowEmptyArchiveCreator = false)
         {
+            var feedbackJobs = new ConcurrentDictionary<string, StudioFeedbackJobState>(StringComparer.Ordinal);
+
             app.MapGet("/api/admin/studio/creations", (
                 HttpContext ctx,
                 string? filter,
@@ -659,6 +662,438 @@ namespace MultiImageClient
                     creation,
                 });
             });
+
+            app.MapPost("/api/admin/studio/creations/{id}/feedback", async (HttpContext ctx, string id) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                if (!IsPromptArchiveAdmin(ctx, auth))
+                    return RejectStudio(ctx, 403, "forbidden", "Admin access required.");
+                if (!HasStudioWritePrivilege(ctx))
+                    return RejectStudio(ctx, 403, "missing_manage_header", "Write requests require X-Mic-Manage: 1 or bearer token.");
+
+                var (ok, req, err) = await ReadStudioJsonAsync<StudioFeedbackRequest>(ctx);
+                if (!ok || req == null) return err!;
+
+                StudioCreation? creation;
+                try
+                {
+                    creation = studio.GetCreation(id);
+                }
+                catch (InvalidDataException ex)
+                {
+                    return RejectStudio(ctx, 400, "invalid_id", ex.Message);
+                }
+                if (creation == null)
+                    return RejectStudio(ctx, 404, "creation_not_found", "Image creation not found.");
+
+                if (req.Rerender)
+                {
+                    if (jobs == null || runner == null || activeJobs == null)
+                        return RejectStudio(ctx, 503, "rerender_unavailable", "Image runner is not configured on this instance.");
+                    var diskProblem = DescribeDiskCapacityProblem(settings);
+                    if (diskProblem != null)
+                        return RejectStudio(ctx, 503, "disk_capacity", diskProblem);
+                }
+
+                var (valid, plan, errCode, errMsg) = StudioFeedbackRunner.ValidateRequest(creation, req, settings, runner);
+                if (!valid || plan == null)
+                {
+                    var statusCode = errCode == "rerender_unavailable" ? 503 : 400;
+                    return RejectStudio(ctx, statusCode, errCode, errMsg);
+                }
+
+                // Prune finished feedback status records older than 24h if map grows.
+                if (feedbackJobs.Count > 100)
+                {
+                    var cutoff = DateTimeOffset.UtcNow.AddHours(-24);
+                    foreach (var kv in feedbackJobs)
+                    {
+                        if (kv.Value.Status != "running" && kv.Value.CreatedAtUtc < cutoff)
+                            feedbackJobs.TryRemove(kv.Key, out _);
+                    }
+                }
+
+                var feedbackJobId = $"fb-{Guid.NewGuid():N}"[..15];
+                var jobState = new StudioFeedbackJobState(feedbackJobId, creation.Id, plan.Reviewers.Count);
+                feedbackJobs[feedbackJobId] = jobState;
+
+                var authUser = ctx.Items["micUser"] as string ?? "";
+                var createdBy = string.IsNullOrWhiteSpace(authUser) ? "studio-feedback" : authUser;
+                var targetCreation = creation;
+
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var (reviews, revision, llmCostUsd, imagesInspected) = await StudioFeedbackRunner.ExecuteCritiqueAndRevisionAsync(
+                            targetCreation,
+                            plan,
+                            settings,
+                            jobs,
+                            runner,
+                            jobState,
+                            ct: CancellationToken.None);
+
+                        var nowUtc = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+                        var rerenderSummary = plan.Rerender
+                            ? (targetCreation.Kind == "comic"
+                                ? $"Splitting via {plan.SplitWriter!.Label} and rendering revised comic via {GeneratorPresentation.UiDisplayName(plan.Generator)}"
+                                : $"Rendering revised take via {GeneratorPresentation.UiDisplayName(plan.Generator)}")
+                            : "Prompt revision only (no re-render requested)";
+                        var feedbackSection = StudioFeedbackRunner.BuildFeedbackDetailsSection(
+                            plan,
+                            reviews,
+                            revision,
+                            imagesInspected,
+                            llmCostUsd,
+                            nowUtc,
+                            rerenderSummary);
+
+                        studio.AppendFeedbackSection(targetCreation.Id, feedbackSection, llmCostUsd);
+                        Logger.Log($"UI studio feedback '{feedbackJobId}': saved {reviews.Count} critique(s) + {plan.Author.Label} revision on '{targetCreation.Id}' (${llmCostUsd:F4}).");
+
+                        if (!plan.Rerender)
+                        {
+                            jobState.MarkSucceeded($"Saved feedback from {reviews.Count} reviewer{(reviews.Count == 1 ? "" : "s")} and {plan.Author.Label}'s revision.");
+                            return;
+                        }
+
+                        var genDisplayName = GeneratorPresentation.UiDisplayName(plan.Generator);
+                        if (string.Equals(targetCreation.Kind, "single", StringComparison.Ordinal))
+                        {
+                            var maxChars = UiJobRunner.MaxPromptCharsFor(plan.Generator, imageSent: false);
+                            if (maxChars.HasValue && revision.RevisedPrompt.EnumerateRunes().Count() > maxChars.Value)
+                            {
+                                throw new InvalidOperationException(
+                                    $"Revised prompt has {revision.RevisedPrompt.EnumerateRunes().Count():N0} characters; {genDisplayName} accepts at most {maxChars.Value:N0}. Feedback and revised prompt were still saved.");
+                            }
+                            jobState.SetStage("rendering", $"Rendering revised artwork with {genDisplayName}...");
+                            var rendered = await RunStudioFeedbackRenderJobAsync(
+                                revision.RevisedPrompt,
+                                plan.Generator,
+                                plan.Shape,
+                                plan.Detail,
+                                authUser,
+                                createdBy,
+                                jobs!,
+                                runner!,
+                                activeJobs!,
+                                community,
+                                promptArchive,
+                                allowEmptyArchiveCreator);
+                            jobState.AddCost(rendered.CostUsd);
+
+                            var newPage = new StudioPageInput(
+                                PageNum: 1,
+                                Title: $"Feedback revised · {genDisplayName}",
+                                ImageUrl: rendered.ImageUrl,
+                                Prompt: revision.RevisedPrompt,
+                                Width: rendered.Width,
+                                Height: rendered.Height,
+                                Generator: plan.Generator);
+                            var renderJobMeta = new
+                            {
+                                jobId = rendered.JobId,
+                                generator = plan.Generator,
+                                role = "feedback-revised",
+                                feedbackJobId,
+                                detail = plan.Detail,
+                                shape = plan.Shape,
+                                size = rendered.Size,
+                                costUsd = Math.Round(rendered.CostUsd, 4),
+                                ok = true,
+                            };
+                            studio.AppendRegeneratedPage(targetCreation.Id, newPage, rendered.JobId, rendered.CostUsd, renderJobMeta);
+                            Logger.Log($"UI studio feedback '{feedbackJobId}': attached revised render '{rendered.JobId}' to '{targetCreation.Id}'.");
+                            jobState.MarkSucceeded($"Feedback incorporated and revised take rendered with {genDisplayName}.");
+                            return;
+                        }
+
+                        // Multi-page comic re-render: split revised script via PromptSplit, render every page, publish linked revised comic.
+                        var splitDef = plan.SplitWriter!;
+                        jobState.SetStage("splitting", $"{splitDef.Label} splitting revised comic into pages...");
+                        var partBudget = UiJobRunner.MaxPromptCharsFor(plan.Generator, imageSent: false)
+                            ?? PromptSplit.DefaultUnconstrainedPartBudget;
+                        var splitMsg = PromptSplit.BuildUserMessage(
+                            revision.RevisedSplitInstruction,
+                            revision.StyleNote,
+                            partBudget,
+                            revision.RevisedPrompt,
+                            plan.Shape,
+                            imageAttached: false);
+                        var splitClient = ManagerCatalog.Build(splitDef, settings, expectJson: true);
+                        var splitOutcome = await PromptSplit.RequestAsync(splitClient, splitMsg, partBudget, splitDef.Label, CancellationToken.None);
+                        var splitCostUsd = (double)(ManagerCatalog.EstimateCostUsd(splitDef, splitOutcome.InputTokens, splitOutcome.OutputTokens, DateTimeOffset.UtcNow) ?? 0m);
+                        jobState.AddCost(splitCostUsd);
+                        if (!string.IsNullOrWhiteSpace(splitOutcome.Error) || splitOutcome.Plan == null || splitOutcome.Plan.Parts.Count == 0)
+                        {
+                            throw new InvalidOperationException(
+                                $"Comic split via {splitDef.Label} failed: {splitOutcome.Error ?? "no split pages returned"}. Feedback and revised script were still saved on the original creation.");
+                        }
+
+                        var splitPlan = splitOutcome.Plan;
+                        var resolvedShape = plan.Shape != "auto" ? plan.Shape : (splitPlan.SuggestedShape ?? "").Trim();
+                        if (string.IsNullOrWhiteSpace(resolvedShape) || !UiShapeMapping.IsKnownShape(resolvedShape))
+                        {
+                            throw new InvalidOperationException(
+                                $"Comic split via {splitDef.Label} returned invalid suggested shape '{splitPlan.SuggestedShape}'. Feedback and revised script were still saved.");
+                        }
+                        var renderedPages = new List<StudioPageInput>(splitPlan.Parts.Count);
+                        var localJobIds = new List<string>(splitPlan.Parts.Count);
+                        var renderJobsMeta = new List<object>(splitPlan.Parts.Count);
+                        var renderCostTotal = 0.0;
+
+                        for (var idx = 0; idx < splitPlan.Parts.Count; idx++)
+                        {
+                            var part = splitPlan.Parts[idx];
+                            jobState.SetStage("rendering", $"Rendering revised comic page {idx + 1}/{splitPlan.Parts.Count} with {genDisplayName}...");
+                            var rendered = await RunStudioFeedbackRenderJobAsync(
+                                part.Prompt,
+                                plan.Generator,
+                                resolvedShape,
+                                plan.Detail,
+                                authUser,
+                                createdBy,
+                                jobs!,
+                                runner!,
+                                activeJobs!,
+                                community,
+                                promptArchive,
+                                allowEmptyArchiveCreator);
+                            renderCostTotal += rendered.CostUsd;
+                            jobState.AddCost(rendered.CostUsd);
+                            localJobIds.Add(rendered.JobId);
+                            renderedPages.Add(new StudioPageInput(
+                                PageNum: idx + 1,
+                                Title: part.Title,
+                                ImageUrl: rendered.ImageUrl,
+                                Prompt: part.Prompt,
+                                Width: rendered.Width,
+                                Height: rendered.Height,
+                                Generator: plan.Generator));
+                            renderJobsMeta.Add(new
+                            {
+                                jobId = rendered.JobId,
+                                generator = plan.Generator,
+                                role = "comic-page",
+                                pageNum = idx + 1,
+                                detail = plan.Detail,
+                                shape = resolvedShape,
+                                size = rendered.Size,
+                                costUsd = Math.Round(rendered.CostUsd, 4),
+                                ok = true,
+                            });
+                        }
+
+                        var revStamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+                        var revCreationId = $"rev-{revStamp}-{Guid.NewGuid().ToString("N")[..6]}";
+                        var revTitle = revision.Title.EndsWith("(Revised)", StringComparison.OrdinalIgnoreCase)
+                            ? revision.Title
+                            : $"{revision.Title} (Revised)";
+                        var totalNewCost = Math.Round(llmCostUsd + splitCostUsd + renderCostTotal, 4);
+                        var revDetailsObj = new
+                        {
+                            teaser = "",
+                            sources = Array.Empty<object>(),
+                            renderJobs = renderJobsMeta,
+                            sections = new object[]
+                            {
+                                new
+                                {
+                                    title = "Preparation & Random Choices",
+                                    badge = $"Revised from {targetCreation.Id}",
+                                    blocks = new object[]
+                                    {
+                                        new
+                                        {
+                                            type = "kv",
+                                            items = new[]
+                                            {
+                                                new[] { "Triggered by", $"on-demand feedback & revision ({authUser})" },
+                                                new[] { "Revised from", $"{targetCreation.Title} ({targetCreation.Id})" },
+                                                new[] { "Revision author", $"{plan.Author.Label} ({plan.Author.Model})" },
+                                                new[] { "Comic split writer", $"{splitDef.Label} ({splitDef.Key})" },
+                                                new[] { "Split plan", $"{splitPlan.ImageCount} pages · shape {resolvedShape} — {splitPlan.Reason}" },
+                                                new[] { "Generator", $"{genDisplayName} ({plan.Generator})" },
+                                                new[] { "Render detail", plan.Detail },
+                                            },
+                                        },
+                                    },
+                                },
+                                StudioFeedbackRunner.BuildFeedbackDetailsSection(
+                                    plan,
+                                    reviews,
+                                    revision,
+                                    imagesInspected,
+                                    llmCostUsd,
+                                    nowUtc,
+                                    $"Rendered {renderedPages.Count}-page revised comic ({revCreationId}) via {genDisplayName}"),
+                                new
+                                {
+                                    title = "Prompt & Style",
+                                    badge = "comic (revised)",
+                                    blocks = new object[]
+                                    {
+                                        new { type = "text", label = "Style Note", text = revision.StyleNote },
+                                        new { type = "text", label = "Comic Split Instruction", text = revision.RevisedSplitInstruction },
+                                        new { type = "code", label = "Revised Source Prompt", text = revision.RevisedPrompt },
+                                    },
+                                },
+                            },
+                        };
+
+                        var upsert = new StudioCreationUpsert(
+                            Id: revCreationId,
+                            CreatedAtUtc: DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                            Title: revTitle,
+                            Kind: "comic",
+                            StyleLabel: targetCreation.StyleLabel,
+                            AuthorModel: plan.Author.Model,
+                            ImageModels: new[] { plan.Generator },
+                            SplitWriterModel: splitDef.Key,
+                            StudioNote: revision.StudioNote,
+                            SourcePrompt: revision.RevisedPrompt,
+                            Pages: renderedPages,
+                            EstimatedCostUsd: totalNewCost,
+                            LocalJobIds: localJobIds,
+                            Details: JsonSerializer.SerializeToElement(revDetailsObj));
+                        studio.UpsertCreation(upsert);
+                        Logger.Log($"UI studio feedback '{feedbackJobId}': published revised comic '{revCreationId}' ({renderedPages.Count} pages, ${totalNewCost:F4}).");
+                        jobState.MarkSucceeded(
+                            $"Published {renderedPages.Count}-page revised comic '{revTitle}'.",
+                            revisedCreationId: revCreationId);
+                    }
+                    catch (Exception ex)
+                    {
+                        var code = ex is InvalidDataException ? "invalid_model_reply" : "feedback_failed";
+                        Logger.Log($"UI studio feedback '{feedbackJobId}' on '{targetCreation.Id}' failed ({code}): {ex}");
+                        jobState.MarkFailed(code, ex.Message);
+                    }
+                });
+
+                Logger.Log($"UI studio feedback: started '{feedbackJobId}' on '{targetCreation.Id}' (mode={plan.InputMode}, reviewers={plan.Reviewers.Count}, author={plan.Author.Key}, rerender={plan.Rerender}).");
+                return Results.Json(jobState.ToStatusJson(targetCreation), statusCode: 202);
+            });
+
+            app.MapGet("/api/admin/studio/creations/{id}/feedback/{feedbackJobId}", (HttpContext ctx, string id, string feedbackJobId) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                if (!IsPromptArchiveAdmin(ctx, auth))
+                    return RejectStudio(ctx, 403, "forbidden", "Admin access required.");
+
+                StudioCreation? creation;
+                try
+                {
+                    creation = studio.GetCreation(id);
+                }
+                catch (InvalidDataException ex)
+                {
+                    return RejectStudio(ctx, 400, "invalid_id", ex.Message);
+                }
+                if (creation == null)
+                    return RejectStudio(ctx, 404, "creation_not_found", "Image creation not found.");
+
+                var cleanFid = (feedbackJobId ?? "").Trim();
+                if (!feedbackJobs.TryGetValue(cleanFid, out var state)
+                    || !string.Equals(state.CreationId, creation.Id, StringComparison.Ordinal))
+                {
+                    return RejectStudio(ctx, 404, "feedback_job_not_found", "Feedback job not found.");
+                }
+
+                return Results.Json(state.ToStatusJson(creation));
+            });
+        }
+
+        private static async Task<(string JobId, string ImageUrl, string Size, int? Width, int? Height, double CostUsd)> RunStudioFeedbackRenderJobAsync(
+            string prompt,
+            string generator,
+            string shape,
+            string detail,
+            string authUser,
+            string createdBy,
+            UiJobRegistry jobs,
+            UiJobRunner runner,
+            ConcurrentDictionary<string, Task> activeJobs,
+            UiCommunityStore? community,
+            UiPromptArchive? promptArchive,
+            bool allowEmptyArchiveCreator)
+        {
+            if (!runner.TryAcquireJobAdmission(out var admission))
+            {
+                throw new InvalidOperationException($"The UI queue is full ({runner.MaxPendingJobs} pending jobs). Try again shortly.");
+            }
+
+            var genKeys = new List<string> { generator };
+            var job = new UiJob
+            {
+                Prompt = prompt,
+                CreatedBy = createdBy,
+                CreatorLogin = authUser,
+                GeneratorKeys = genKeys,
+            };
+            var spec = new UiJobSpec
+            {
+                GeneratorKeys = genKeys,
+                Quality = "high",
+                Moderation = "low",
+                ImageCount = 1,
+                Shape = shape,
+                Detail = detail,
+                GeneratorExtraTexts = new Dictionary<string, string>(StringComparer.Ordinal),
+                CondensedPrompts = new Dictionary<string, UiCondensedPrompt>(StringComparer.Ordinal),
+            };
+
+            try
+            {
+                jobs.Add(job);
+                promptArchive?.TryRecordLiveJob(job, allowEmptyArchiveCreator);
+                community?.RecordGenerationStart(
+                    job.CreatorLogin,
+                    job.CreatedBy,
+                    job.Id,
+                    new DateTimeOffset(UiJobStorage.EnsureUtc(job.CreatedAt)).ToUnixTimeMilliseconds());
+
+                job.Emit(new
+                {
+                    type = "accepted",
+                    gens = genKeys,
+                    hasImage = false,
+                    inputCount = 0,
+                    shape,
+                    detail = spec.Detail,
+                    quality = spec.Quality,
+                    moderation = spec.Moderation,
+                    n = 1,
+                    generatorExtraTexts = spec.GeneratorExtraTexts,
+                    prompt,
+                    at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                });
+
+                var runTask = runner.RunJobAsync(job, spec);
+                activeJobs[job.Id] = runTask;
+                try
+                {
+                    await runTask;
+                }
+                finally
+                {
+                    activeJobs.TryRemove(job.Id, out _);
+                }
+
+                var parsed = ExtractStudioGenResult(job, generator);
+                if (!parsed.Ok || string.IsNullOrWhiteSpace(parsed.ImageUrl))
+                {
+                    var err = string.IsNullOrWhiteSpace(parsed.Error)
+                        ? "Image generation finished without producing an image."
+                        : parsed.Error;
+                    throw new InvalidOperationException(err);
+                }
+                return (job.Id, parsed.ImageUrl, parsed.Size, parsed.Width, parsed.Height, parsed.CostUsd);
+            }
+            finally
+            {
+                admission?.Dispose();
+            }
         }
 
         private static (bool Ok, string ImageUrl, string Size, int? Width, int? Height, double CostUsd, string Error) ExtractStudioGenResult(

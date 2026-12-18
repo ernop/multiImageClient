@@ -1123,25 +1123,106 @@ namespace MultiImageClient
             return GetCreation(cleanId);
         }
 
+        public StudioCreation? AppendFeedbackSection(
+            string creationId,
+            object section,
+            double addedCostUsd)
+        {
+            var cleanId = ValidateCreationId(creationId);
+            if (section == null)
+                throw new InvalidDataException("section is required.");
+            if (!double.IsFinite(addedCostUsd) || addedCostUsd < 0)
+                throw new InvalidDataException("addedCostUsd must be a finite number >= 0.");
+
+            lock (_writeGate)
+            {
+                using var conn = OpenConnection();
+                VerifySchemaVersion(conn);
+                using var tx = conn.BeginTransaction();
+
+                string detailsJson;
+                double existingCost;
+                using (var readCmd = conn.CreateCommand())
+                {
+                    readCmd.Transaction = tx;
+                    readCmd.CommandText =
+                        """
+                        SELECT estimated_cost_usd, details_json
+                        FROM studio_creations
+                        WHERE id = @id
+                        LIMIT 1;
+                        """;
+                    readCmd.Parameters.AddWithValue("@id", cleanId);
+                    using var r = readCmd.ExecuteReader();
+                    if (!r.Read())
+                        return null;
+                    existingCost = r.GetDouble(0);
+                    detailsJson = r.GetString(1);
+                }
+
+                var updatedDetailsJson = AppendSectionToDetails(detailsJson, section);
+                var nextCost = Math.Round(existingCost + addedCostUsd, 4);
+
+                using (var upd = conn.CreateCommand())
+                {
+                    upd.Transaction = tx;
+                    upd.CommandText =
+                        """
+                        UPDATE studio_creations
+                        SET estimated_cost_usd = @cost,
+                            details_json = @details
+                        WHERE id = @id;
+                        """;
+                    upd.Parameters.AddWithValue("@cost", nextCost);
+                    upd.Parameters.AddWithValue("@details", updatedDetailsJson);
+                    upd.Parameters.AddWithValue("@id", cleanId);
+                    upd.ExecuteNonQuery();
+                }
+
+                tx.Commit();
+            }
+
+            return GetCreation(cleanId);
+        }
+
+        private static Dictionary<string, object?> ParseDetailsObject(string existingJson)
+        {
+            var detailsObj = new Dictionary<string, object?>(StringComparer.Ordinal);
+            if (string.IsNullOrWhiteSpace(existingJson))
+                return detailsObj;
+            using var doc = JsonDocument.Parse(existingJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Stored details_json is not a JSON object.");
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                detailsObj[prop.Name] = prop.Value.Clone();
+            }
+            return detailsObj;
+        }
+
+        private static string AppendSectionToDetails(string existingJson, object section)
+        {
+            var detailsObj = ParseDetailsObject(existingJson);
+            var sections = new List<JsonElement>();
+            if (detailsObj.TryGetValue("sections", out var existingSectionsObj))
+            {
+                if (existingSectionsObj is not JsonElement existingSectionsEl || existingSectionsEl.ValueKind != JsonValueKind.Array)
+                    throw new InvalidDataException("Stored details.sections must be a JSON array.");
+                foreach (var item in existingSectionsEl.EnumerateArray())
+                    sections.Add(item.Clone());
+            }
+            var secEl = JsonSerializer.SerializeToElement(section);
+            if (secEl.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Appended details section must serialize to a JSON object.");
+            sections.Add(secEl);
+            detailsObj["sections"] = sections;
+            return JsonSerializer.Serialize(detailsObj);
+        }
+
         private static string AppendRenderJobToDetails(string existingJson, object? renderJobMeta, int pageNum)
         {
             if (renderJobMeta == null) return existingJson;
-            Dictionary<string, object?> detailsObj;
-            if (string.IsNullOrWhiteSpace(existingJson))
-            {
-                detailsObj = new Dictionary<string, object?>(StringComparer.Ordinal);
-            }
-            else
-            {
-                using var doc = JsonDocument.Parse(existingJson);
-                if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                    throw new InvalidDataException("Stored details_json is not a JSON object.");
-                detailsObj = new Dictionary<string, object?>(StringComparer.Ordinal);
-                foreach (var prop in doc.RootElement.EnumerateObject())
-                {
-                    detailsObj[prop.Name] = prop.Value.Clone();
-                }
-            }
+            var detailsObj = ParseDetailsObject(existingJson);
 
             var renderJobs = new List<JsonElement>();
             if (detailsObj.TryGetValue("renderJobs", out var existingJobsObj))

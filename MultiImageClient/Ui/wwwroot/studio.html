@@ -744,6 +744,47 @@
     font-weight: 400;
     line-height: 1.4;
   }
+  .studio-model-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .studio-check-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border: 1.5px solid var(--line);
+    border-radius: 999px;
+    background: var(--card);
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+  }
+  .studio-check-chip.is-checked {
+    border-color: var(--accent);
+    background: var(--accent-soft, rgba(37, 99, 235, 0.12));
+  }
+  .studio-check-chip input {
+    margin: 0;
+  }
+  .studio-check-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .studio-regen-form.is-compact .studio-check-chip {
+    padding: 3px 7px;
+    font-size: 11.5px;
+  }
+  .studio-regen-form.is-compact .studio-check-row {
+    font-size: 12px;
+  }
   /* Compact scale when shared Studio components render inside MultiImageViewer's narrow sidebar. */
   .miv-status .studio-trace-section { margin: 0; border-radius: 6px; font-size: 12px; }
   .miv-status .studio-trace-section > summary { min-height: 0; padding: 6px 8px; gap: 4px 6px; }
@@ -872,6 +913,6 @@
 
 <script src="telemetry.js?v=20261126"></script>
 <script src="viewer.js?v=20261217-scroll-sync"></script>
-<script src="studio.js?v=20261217-v7"></script>
+<script src="studio.js?v=20261217-v8"></script>
 </body>
 </html>

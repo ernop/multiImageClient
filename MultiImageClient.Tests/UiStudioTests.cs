@@ -8,6 +8,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 
 using Microsoft.AspNetCore.Builder;
@@ -413,6 +414,22 @@ public sealed class UiStudioTests
             Assert.Equal(HttpStatusCode.ServiceUnavailable, r.StatusCode);
         }
 
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations/http-st-1/feedback"))
+        {
+            req.Headers.Add("Cookie", $"{auth.SessionCookieName}={ownerCookie}");
+            req.Content = new StringContent("{\"inputMode\":\"prompt_only\"}", Encoding.UTF8, "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+        }
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations/http-st-1/feedback"))
+        {
+            req.Headers.Add("Cookie", $"{auth.SessionCookieName}={ownerCookie}");
+            req.Headers.Add("X-Mic-Manage", "1");
+            req.Content = new StringContent("{\"inputMode\":\"invalid_mode\"}", Encoding.UTF8, "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        }
+
         await app.StopAsync();
     }
 
@@ -468,5 +485,201 @@ public sealed class UiStudioTests
         Assert.Single(promoted.Pages);
 
         Assert.Null(store.AppendRegeneratedPage("no-such-creation", regenPage, "job-x", 0.0, null));
+    }
+
+    private sealed class FakeManagerChatClient : IManagerChatClient
+    {
+        private readonly Func<string, System.Collections.Generic.IReadOnlyList<ManagerChatMessage>, Task<ManagerChatReply>> _handler;
+        public FakeManagerChatClient(
+            string model,
+            Func<string, System.Collections.Generic.IReadOnlyList<ManagerChatMessage>, Task<ManagerChatReply>> handler)
+        {
+            Model = model;
+            _handler = handler;
+        }
+        public string Model { get; }
+        public Task<ManagerChatReply> CompleteAsync(
+            string systemPrompt,
+            System.Collections.Generic.IReadOnlyList<ManagerChatMessage> history,
+            CancellationToken ct) => _handler(systemPrompt, history);
+    }
+
+    [Fact]
+    public async Task FeedbackRunnerValidatesFailClosedAndExecutesBlindCritiqueRevisionAndStorePersistence()
+    {
+        using var tmp = new TempStudioDir();
+        var store = new UiStudioStore(tmp.DbPath);
+        store.UpsertCreation(SampleCreation("st-fb-1", "comic", 2));
+        var creation = store.GetCreation("st-fb-1")!;
+
+        var settings = new Settings
+        {
+            OpenAIApiKey = "sk-test-openai-key-1234567890",
+            AnthropicApiKey = "sk-ant-test-anthropic-key-1234567890",
+            GoogleGeminiApiKey = "AIzaSyTestGeminiKey123456789012345",
+        };
+
+        // Fail-closed validation checks
+        Assert.False(StudioFeedbackRunner.ValidateRequest(
+            creation,
+            new StudioFeedbackRequest(new[] { ManagerCatalog.KeyClaudeOpus55 }, ManagerCatalog.KeyGemini4Neon, "bogus", ""),
+            settings,
+            null).Ok);
+        Assert.False(StudioFeedbackRunner.ValidateRequest(
+            creation,
+            new StudioFeedbackRequest(Array.Empty<string>(), ManagerCatalog.KeyGemini4Neon, "prompt_only", ""),
+            settings,
+            null).Ok);
+        Assert.False(StudioFeedbackRunner.ValidateRequest(
+            creation,
+            new StudioFeedbackRequest(new[] { ManagerCatalog.KeyClaudeOpus55, ManagerCatalog.KeyClaudeOpus55 }, ManagerCatalog.KeyGemini4Neon, "prompt_only", ""),
+            settings,
+            null).Ok);
+        Assert.False(StudioFeedbackRunner.ValidateRequest(
+            creation,
+            new StudioFeedbackRequest(new[] { "nonexistent-model" }, ManagerCatalog.KeyGemini4Neon, "prompt_only", ""),
+            settings,
+            null).Ok);
+        Assert.False(StudioFeedbackRunner.ValidateRequest(
+            creation,
+            new StudioFeedbackRequest(new[] { ManagerCatalog.KeyGrok47 }, ManagerCatalog.KeyGemini4Neon, "prompt_only", ""),
+            settings,
+            null).Ok); // xAI key missing
+
+        var (ok, plan, errCode, errMsg) = StudioFeedbackRunner.ValidateRequest(
+            creation,
+            new StudioFeedbackRequest(
+                ReviewerModels: new[] { ManagerCatalog.KeyClaudeOpus55 },
+                AuthorModel: ManagerCatalog.KeyGemini4Neon,
+                InputMode: StudioFeedbackRunner.ModeImagesOnly,
+                FocusInstruction: "Check if the three-year gap is immediately obvious on page 2.",
+                Rerender: false),
+            settings,
+            null);
+        Assert.True(ok, $"{errCode}: {errMsg}");
+        Assert.NotNull(plan);
+
+        // Build minimal valid 1x1 PNG bytes for blind visual test
+        var tinyPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+        var sawBlindReviewerCall = false;
+        var sawRevisionAuthorCall = false;
+
+        IManagerChatClient FakeFactory(ManagerDefinition def) => new FakeManagerChatClient(def.Model, async (_, history) =>
+        {
+            var msg = history.Single();
+            if (def.Key == ManagerCatalog.KeyClaudeOpus55)
+            {
+                sawBlindReviewerCall = true;
+                // Strictly blind visual test: NO studioNote and NO sourcePrompt leaked!
+                Assert.DoesNotContain(creation.StudioNote, msg.Text, StringComparison.Ordinal);
+                Assert.DoesNotContain(creation.SourcePrompt, msg.Text, StringComparison.Ordinal);
+                Assert.Contains("BLIND VISUAL TEST", msg.Text, StringComparison.Ordinal);
+                Assert.Equal(2, msg.Images.Count);
+                var payload0 = await msg.Images[0].Load(CancellationToken.None);
+                Assert.Equal("image/png", payload0.Mime);
+                return new ManagerChatReply
+                {
+                    Text = JsonSerializer.Serialize(new
+                    {
+                        cold_read = "Page 1 shows workers sandbagging a sea wall; page 2 shows a sunny promenade.",
+                        what_was_awesome = "The sharp emotional shift from storm panic to calm daily life.",
+                        what_was_beautiful = "Strong coastal perspective and teal-to-amber lighting transition.",
+                        want_more_of = "Show a visible flood-line marker on the wall so the three-year jump lands.",
+                        confusing_parts = "Hard to tell how much time passed between pages 1 and 2.",
+                        concrete_improvements = "Add a brass high-water plaque dated three years earlier on page 2.",
+                    }),
+                    ProviderReasoning = "Checked whether the time skip reads without text.",
+                    RawResponse = "{}",
+                    RedactedRequest = "{}",
+                    RequestBytes = 100,
+                    InputTokens = 1500,
+                    OutputTokens = 300,
+                    Ms = 200,
+                    Model = def.Model,
+                };
+            }
+            sawRevisionAuthorCall = true;
+            Assert.Contains("brass high-water plaque", msg.Text, StringComparison.Ordinal);
+            Assert.Contains(creation.SourcePrompt, msg.Text, StringComparison.Ordinal);
+            Assert.Equal(2, msg.Images.Count);
+            return new ManagerChatReply
+            {
+                Text = JsonSerializer.Serialize(new
+                {
+                    revision_summary = "Added a weathered brass 1953 high-water plaque beside the café terrace on page 2 while preserving the teal-to-amber palette.",
+                    title = "After the Sea Wall Held",
+                    studio_note = "Updated with explicit flood-line visual cue.",
+                    style_note = "1970s ink and teal-to-amber watercolor wash.",
+                    revised_prompt = "Revised 2-page comic script: Page 1 sandbagging storm; Page 2 sunny promenade with a weathered brass high-water plaque dated 3 years earlier.",
+                    revised_split_instruction = "2 pages, crisp 1970s ink; make the dated brass plaque clearly legible in panel 1 of page 2.",
+                }),
+                ProviderReasoning = "Anchored the three-year jump visually via the plaque.",
+                RawResponse = "{}",
+                RedactedRequest = "{}",
+                RequestBytes = 100,
+                InputTokens = 2000,
+                OutputTokens = 450,
+                Ms = 250,
+                Model = def.Model,
+            };
+        });
+
+        var jobState = new StudioFeedbackJobState("fb-test001", creation.Id, 1);
+        var (reviews, revision, llmCostUsd, imagesInspected) = await StudioFeedbackRunner.ExecuteCritiqueAndRevisionAsync(
+            creation,
+            plan!,
+            settings,
+            jobs: null,
+            runner: null,
+            jobState: jobState,
+            clientFactory: FakeFactory,
+            imageLoader: (_, _) => Task.FromResult((new UiGoalLoopImageInfo("image/png", 1, 1, tinyPng.Length), tinyPng)));
+
+        Assert.True(sawBlindReviewerCall);
+        Assert.True(sawRevisionAuthorCall);
+        Assert.Single(reviews);
+        Assert.Equal(2, imagesInspected);
+        Assert.True(llmCostUsd > 0);
+
+        var section = StudioFeedbackRunner.BuildFeedbackDetailsSection(
+            plan!,
+            reviews,
+            revision,
+            imagesInspected,
+            llmCostUsd,
+            "2026-12-17T19:00:00Z",
+            "Prompt revision only");
+        var updated = store.AppendFeedbackSection("st-fb-1", section, llmCostUsd);
+        Assert.NotNull(updated);
+        Assert.True(updated!.EstimatedCostUsd > creation.EstimatedCostUsd);
+        var sectionsEl = updated.Details!.Value.GetProperty("sections");
+        Assert.Equal(3, sectionsEl.GetArrayLength());
+        var addedSec = sectionsEl[2];
+        Assert.Equal("Reader Feedback & Revision", addedSec.GetProperty("title").GetString());
+        var addedRaw = addedSec.GetRawText();
+        Assert.Contains("brass high-water plaque", addedRaw, StringComparison.Ordinal);
+        Assert.Contains("Revised 2-page comic script", addedRaw, StringComparison.Ordinal);
+        Assert.Contains("Checked whether the time skip reads", addedRaw, StringComparison.Ordinal);
+
+        // Fail-closed JSON parser checks
+        Assert.Throws<InvalidDataException>(() => StudioFeedbackRunner.ParseCritiqueJson("{\"cold_read\":\"ok\"}", "TestModel"));
+        Assert.Throws<InvalidDataException>(() => StudioFeedbackRunner.ParseRevisionJson(
+            JsonSerializer.Serialize(new
+            {
+                revision_summary = "ok",
+                title = "t",
+                studio_note = "n",
+                style_note = "s",
+                revised_prompt = "p",
+                revised_split_instruction = "",
+            }),
+            "TestAuthor",
+            "comic",
+            10,
+            10,
+            0.01,
+            ""));
+        Assert.Null(store.AppendFeedbackSection("no-such-creation", section, 0.0));
+        Assert.Throws<InvalidDataException>(() => store.AppendFeedbackSection("st-fb-1", section, -1.0));
     }
 }

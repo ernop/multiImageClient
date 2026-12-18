@@ -38,9 +38,13 @@
     openReplyCreations: new Set(),
     openRegenCreations: new Set(),
     regenDraftByCreation: new Map(), // creationId -> { generator, shape, detail, prompt, defaultPrompt, sourcePageNum, sourceItemId, running, statusText, statusKind, error }
+    openFeedbackCreations: new Set(),
+    feedbackDraftByCreation: new Map(), // creationId -> { reviewerModels, authorModel, inputMode, focusInstruction, rerender, generator, shape, detail, splitWriter, running, feedbackJobId, statusText, statusKind, error, revisedCreationId }
     viewerRegenItemId: null,
+    viewerFeedbackItemId: null,
     viewerOpenSections: new Set(),
     imageGenerators: [],
+    assistantModels: [],
     generatorLabels: new Map(),
     llmLabels: new Map(),
     configError: "",
@@ -51,6 +55,7 @@
   };
   const markingSeenCreations = new Set();
   const activeRegenPollers = new Map();
+  const activeFeedbackPollers = new Map();
   let studioViewer = null;
 
   function formatLlmLabel(idOrKey) {
@@ -138,6 +143,22 @@
         }
       }
       state.imageGenerators = gens;
+      const assistants = [];
+      for (const m of cfg.promptAssistantModels || []) {
+        if (!m || !m.key) continue;
+        const label = String(m.label || m.key).trim();
+        if (m.key) state.llmLabels.set(String(m.key), label);
+        if (m.model) state.llmLabels.set(String(m.model), label);
+        assistants.push({
+          key: String(m.key),
+          model: String(m.model || ""),
+          label,
+          provider: String(m.provider || ""),
+          available: Boolean(m.available),
+          availabilityProblem: String(m.availabilityProblem || ""),
+        });
+      }
+      state.assistantModels = assistants;
       for (const m of cfg.llmModels || []) {
         if (!m || !m.label) continue;
         if (m.id) state.llmLabels.set(String(m.id), String(m.label));
@@ -802,6 +823,7 @@
   function openRegenerateForCreation(creation, pageIdx = null) {
     if (!creation) return;
     ensureRegenDraft(creation, pageIdx, { forceReset: true });
+    state.openFeedbackCreations.delete(creation.id);
     state.openRegenCreations.add(creation.id);
     renderCreations();
     scrollToCreation(creation.id);
@@ -815,7 +837,333 @@
       return;
     }
     ensureRegenDraft(creation, pageIdx, { forceReset: false });
+    state.viewerFeedbackItemId = null;
     state.viewerRegenItemId = itemId;
+    studioViewer?.refresh();
+  }
+
+  function findAvailableAssistantKey(rawIdOrKey) {
+    const clean = String(rawIdOrKey || "").trim();
+    if (!clean) return "";
+    const avail = (state.assistantModels || []).filter((m) => m.available);
+    const match = avail.find((m) => m.key === clean || m.model === clean);
+    return match ? match.key : "";
+  }
+
+  function ensureFeedbackDraft(creation, { forceReset = false } = {}) {
+    if (!creation) return null;
+    const existing = state.feedbackDraftByCreation.get(creation.id);
+    if (existing && existing.running) return existing;
+    if (existing && !forceReset) return existing;
+
+    const avail = (state.assistantModels || []).filter((m) => m.available);
+    const authorMatch = findAvailableAssistantKey(creation.authorModel);
+    const defaultAuthor = authorMatch || (avail[0]?.key || "");
+    const otherModel = avail.find((m) => m.key !== defaultAuthor);
+    const defaultReviewers = otherModel
+      ? [otherModel.key]
+      : (avail[0] ? [avail[0].key] : []);
+    const splitMatch = findAvailableAssistantKey(creation.splitWriterModel);
+    const defaultSplit = splitMatch || defaultAuthor;
+
+    const pages = Array.isArray(creation.pages) ? creation.pages : [];
+    const activePage = pages[state.pageIndexByCreation.get(creation.id) || 0] || pages[0] || null;
+    const availGens = state.imageGenerators || [];
+    const defaultGen = activePage?.generator && availGens.some((g) => g.key === activePage.generator)
+      ? activePage.generator
+      : (availGens[0]?.key || "");
+
+    const draft = {
+      reviewerModels: defaultReviewers,
+      authorModel: defaultAuthor,
+      inputMode: pages.length > 0 ? "images_and_prompt" : "prompt_only",
+      focusInstruction: "",
+      rerender: false,
+      generator: defaultGen,
+      shape: "auto",
+      detail: "high",
+      splitWriter: defaultSplit,
+      running: false,
+      feedbackJobId: "",
+      statusText: "",
+      statusKind: "",
+      error: "",
+      revisedCreationId: "",
+    };
+    state.feedbackDraftByCreation.set(creation.id, draft);
+    return draft;
+  }
+
+  function renderFeedbackForm(creation, { inViewer = false, onClose } = {}) {
+    const root = el("div", inViewer ? "studio-regen-form is-compact" : "studio-drawer studio-regen-form");
+    if (inViewer) root.dataset.viewerFeedback = creation.id;
+    else root.dataset.feedbackDrawer = creation.id;
+
+    const draft = ensureFeedbackDraft(creation, { forceReset: false });
+    if (!draft) return root;
+
+    const availModels = (state.assistantModels || []).filter((m) => m.available);
+    const availGens = state.imageGenerators || [];
+    const hasPages = Array.isArray(creation.pages) && creation.pages.length > 0;
+
+    if (availModels.length === 0) {
+      const reloadRow = el("div", "studio-idea-actions");
+      reloadRow.append(el("span", "studio-status-inline err", state.configError || "No LLM models available for feedback."));
+      const retryCfg = el("button", "studio-btn", "Reload models");
+      retryCfg.type = "button";
+      retryCfg.addEventListener("click", async () => {
+        await loadStudioConfig();
+        ensureFeedbackDraft(creation, { forceReset: true });
+        if (studioViewer?.isOpen()) studioViewer.refresh();
+        else renderCreations();
+      });
+      reloadRow.append(retryCfg);
+      root.append(reloadRow);
+    }
+
+    // 1. Reviewer model checkboxes (multi-select)
+    const revField = el("div", "studio-regen-field");
+    revField.style.width = "100%";
+    revField.append(el("span", null, "Ask reviewer model(s) for blind-read feedback"));
+    const checksWrap = el("div", "studio-model-checks");
+    checksWrap.dataset.feedbackReviewers = creation.id;
+    for (const m of availModels) {
+      const checked = draft.reviewerModels.includes(m.key);
+      const chip = el("label", `studio-check-chip${checked ? " is-checked" : ""}`);
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = m.key;
+      cb.checked = checked;
+      cb.disabled = Boolean(draft.running);
+      cb.addEventListener("change", () => {
+        if (cb.checked) {
+          if (!draft.reviewerModels.includes(m.key)) draft.reviewerModels.push(m.key);
+        } else {
+          draft.reviewerModels = draft.reviewerModels.filter((k) => k !== m.key);
+        }
+        chip.classList.toggle("is-checked", cb.checked);
+        draft.error = "";
+        renderStatusRow();
+      });
+      chip.append(cb, document.createTextNode(m.label));
+      checksWrap.append(chip);
+    }
+    revField.append(checksWrap);
+    root.append(revField);
+
+    // 2. Author model + Input mode controls
+    const controls = el("div", "studio-regen-controls");
+
+    const authorWrap = el("label", "studio-regen-field");
+    authorWrap.append(el("span", null, "Revision author model"));
+    const authorSel = el("select", "studio-select");
+    authorSel.dataset.feedbackAuthor = creation.id;
+    authorSel.disabled = Boolean(draft.running) || availModels.length === 0;
+    for (const m of availModels) {
+      const opt = el("option", null, m.label);
+      opt.value = m.key;
+      if (m.key === draft.authorModel) opt.selected = true;
+      authorSel.append(opt);
+    }
+    authorSel.addEventListener("change", () => {
+      draft.authorModel = authorSel.value;
+      draft.error = "";
+    });
+    authorWrap.append(authorSel);
+    controls.append(authorWrap);
+
+    const modeWrap = el("label", "studio-regen-field");
+    modeWrap.append(el("span", null, "What reviewers see"));
+    const modeSel = el("select", "studio-select");
+    modeSel.dataset.feedbackMode = creation.id;
+    modeSel.disabled = Boolean(draft.running);
+    const modeOptions = hasPages
+      ? [
+          ["images_and_prompt", `Rendered images (${creation.pages.length}) + prompts`],
+          ["images_only", `Rendered images only (${creation.pages.length}, blind visual test)`],
+          ["prompt_only", "Prompts / script only (text test)"],
+        ]
+      : [["prompt_only", "Prompts / script only (no rendered images)"]];
+    if (!modeOptions.some(([v]) => v === draft.inputMode)) {
+      draft.inputMode = modeOptions[0][0];
+    }
+    for (const [val, lbl] of modeOptions) {
+      const opt = el("option", null, lbl);
+      opt.value = val;
+      if (val === draft.inputMode) opt.selected = true;
+      modeSel.append(opt);
+    }
+    modeSel.addEventListener("change", () => {
+      draft.inputMode = modeSel.value;
+      draft.error = "";
+    });
+    modeWrap.append(modeSel);
+    controls.append(modeWrap);
+    root.append(controls);
+
+    // 3. Optional owner focus textarea
+    const ta = el("textarea", "studio-textarea");
+    ta.dataset.feedbackFocus = creation.id;
+    ta.rows = inViewer ? 3 : 3;
+    ta.disabled = Boolean(draft.running);
+    ta.value = draft.focusInstruction || "";
+    ta.placeholder = "Optional focus (always asks for cold read, awesome parts, beautiful parts, what they want more of, and clarity fixes)...";
+    ta.addEventListener("input", () => {
+      draft.focusInstruction = ta.value;
+      draft.error = "";
+    });
+    root.append(ta);
+
+    // 4. Optional re-render toggle + target render controls
+    const rerenderLabel = el("label", "studio-check-row");
+    const rerenderCb = document.createElement("input");
+    rerenderCb.type = "checkbox";
+    rerenderCb.dataset.feedbackRerender = creation.id;
+    rerenderCb.checked = Boolean(draft.rerender);
+    rerenderCb.disabled = Boolean(draft.running) || availGens.length === 0;
+    rerenderLabel.append(
+      rerenderCb,
+      document.createTextNode(
+        creation.kind === "comic"
+          ? "Split & render a new revised comic after incorporating feedback"
+          : "Re-render revised artwork after incorporating feedback"
+      )
+    );
+    root.append(rerenderLabel);
+
+    const rerenderBox = el("div", "studio-regen-controls");
+    rerenderBox.hidden = !draft.rerender;
+
+    const genWrap = el("label", "studio-regen-field");
+    genWrap.append(el("span", null, "Target image model"));
+    const genSel = el("select", "studio-select");
+    genSel.dataset.feedbackGenerator = creation.id;
+    genSel.disabled = Boolean(draft.running) || availGens.length === 0;
+    for (const g of availGens) {
+      const opt = el("option", null, `${g.label} (${g.key})`);
+      opt.value = g.key;
+      if (g.key === draft.generator) opt.selected = true;
+      genSel.append(opt);
+    }
+    genSel.addEventListener("change", () => { draft.generator = genSel.value; });
+    genWrap.append(genSel);
+    rerenderBox.append(genWrap);
+
+    const shapeWrap = el("label", "studio-regen-field");
+    shapeWrap.append(el("span", null, "Aspect (W:H or auto)"));
+    const shapeInput = el("input", "studio-text-input");
+    shapeInput.type = "text";
+    shapeInput.setAttribute("list", "studio-shape-presets");
+    shapeInput.dataset.feedbackShape = creation.id;
+    shapeInput.disabled = Boolean(draft.running);
+    shapeInput.value = draft.shape || "auto";
+    shapeInput.addEventListener("input", () => { draft.shape = shapeInput.value.trim(); });
+    shapeWrap.append(shapeInput);
+    rerenderBox.append(shapeWrap);
+
+    const detWrap = el("label", "studio-regen-field");
+    detWrap.append(el("span", null, "Detail"));
+    const detSel = el("select", "studio-select");
+    detSel.dataset.feedbackDetail = creation.id;
+    detSel.disabled = Boolean(draft.running);
+    for (const tier of ["standard", "high", "max"]) {
+      const opt = el("option", null, tier);
+      opt.value = tier;
+      if (tier === draft.detail) opt.selected = true;
+      detSel.append(opt);
+    }
+    detSel.addEventListener("change", () => { draft.detail = detSel.value; });
+    detWrap.append(detSel);
+    rerenderBox.append(detWrap);
+
+    if (creation.kind === "comic") {
+      const splitWrap = el("label", "studio-regen-field");
+      splitWrap.append(el("span", null, "Comic split writer"));
+      const splitSel = el("select", "studio-select");
+      splitSel.dataset.feedbackSplitWriter = creation.id;
+      splitSel.disabled = Boolean(draft.running) || availModels.length === 0;
+      for (const m of availModels) {
+        const opt = el("option", null, m.label);
+        opt.value = m.key;
+        if (m.key === draft.splitWriter) opt.selected = true;
+        splitSel.append(opt);
+      }
+      splitSel.addEventListener("change", () => { draft.splitWriter = splitSel.value; });
+      splitWrap.append(splitSel);
+      rerenderBox.append(splitWrap);
+    }
+
+    rerenderCb.addEventListener("change", () => {
+      draft.rerender = rerenderCb.checked;
+      rerenderBox.hidden = !draft.rerender;
+    });
+    root.append(rerenderBox);
+
+    // 5. Status & recovery row
+    const statusRow = el("div", "studio-idea-actions");
+    const renderStatusRow = () => {
+      statusRow.textContent = "";
+      if (draft.error) {
+        statusRow.append(el("span", "studio-status-inline err", draft.error));
+        if (!draft.running) {
+          const retryBtn = el("button", "studio-btn", "Retry");
+          retryBtn.type = "button";
+          retryBtn.addEventListener("click", () => startFeedback(creation));
+          statusRow.append(retryBtn);
+        }
+      } else if (draft.statusText) {
+        statusRow.append(el("span", `studio-status-inline${draft.statusKind ? ` ${draft.statusKind}` : ""}`, draft.statusText));
+        if (draft.revisedCreationId && !draft.running) {
+          const viewRevBtn = el("button", "studio-btn studio-btn-primary", "View revised comic");
+          viewRevBtn.type = "button";
+          viewRevBtn.addEventListener("click", async () => {
+            if (studioViewer?.isOpen()) studioViewer.close();
+            await loadCreations({ append: false });
+            await scrollToCreation(draft.revisedCreationId);
+          });
+          statusRow.append(viewRevBtn);
+        }
+      }
+      statusRow.hidden = statusRow.childNodes.length === 0;
+    };
+    renderStatusRow();
+
+    // 6. Action buttons
+    const actionRow = el("div", "studio-idea-actions");
+    const submitBtn = el("button", "studio-btn studio-btn-primary", draft.running ? "Running feedback..." : "Send for feedback");
+    submitBtn.type = "button";
+    submitBtn.dataset.feedbackSubmit = creation.id;
+    submitBtn.disabled = Boolean(draft.running) || availModels.length === 0;
+    submitBtn.addEventListener("click", () => startFeedback(creation));
+
+    const closeBtn = el("button", "studio-btn", "Close");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", () => { if (onClose) onClose(); });
+
+    actionRow.append(submitBtn, closeBtn);
+    root.append(actionRow, statusRow);
+    return root;
+  }
+
+  function openFeedbackForCreation(creation) {
+    if (!creation) return;
+    ensureFeedbackDraft(creation, { forceReset: false });
+    state.openRegenCreations.delete(creation.id);
+    state.openFeedbackCreations.add(creation.id);
+    renderCreations();
+    scrollToCreation(creation.id);
+  }
+
+  function toggleViewerFeedback(creation, itemId) {
+    if (!creation) return;
+    if (state.viewerFeedbackItemId === itemId) {
+      state.viewerFeedbackItemId = null;
+      studioViewer?.refresh();
+      return;
+    }
+    ensureFeedbackDraft(creation, { forceReset: false });
+    state.viewerRegenItemId = null;
+    state.viewerFeedbackItemId = itemId;
     studioViewer?.refresh();
   }
 
@@ -856,6 +1204,7 @@
       const structuredSources = extractStructuredSources(creation);
       const sourcesText = structuredSources.map(formatSourceBadge).filter(Boolean).join(" · ");
       const regenDraft = state.regenDraftByCreation.get(creation.id) || null;
+      const feedbackDraft = state.feedbackDraftByCreation.get(creation.id) || null;
 
       pages.forEach((page, pageIdx) => {
         if (!page || !page.imageUrl) return;
@@ -863,7 +1212,7 @@
         const endpointInfo = describePageEndpoint(creation, page, pageIdx);
         const takeKindLabel = total > 1
           ? (multiTake
-            ? (endpointInfo.role === "descriptor" ? "Descriptor" : endpointInfo.role === "regenerated" ? "Regenerated" : `Take ${pageIdx + 1} of ${total}`)
+            ? (endpointInfo.role === "descriptor" ? "Descriptor" : endpointInfo.role === "regenerated" ? "Regenerated" : endpointInfo.role === "feedback-revised" ? "Feedback revised" : `Take ${pageIdx + 1} of ${total}`)
             : `Page ${pageIdx + 1} of ${total}`)
           : creation.kind;
         const subtitle = [
@@ -874,6 +1223,7 @@
 
         const regenRunningHere = Boolean(regenDraft?.running && regenDraft.sourceItemId === itemId);
         const regenOpenHere = state.viewerRegenItemId === itemId || regenRunningHere;
+        const feedbackOpenHere = state.viewerFeedbackItemId === itemId || Boolean(feedbackDraft?.running && !regenOpenHere && state.viewerFeedbackItemId === itemId);
 
         const meta = [
           { label: "Written by", value: writerFull },
@@ -914,6 +1264,13 @@
             run: () => { toggleViewerRegenerate(creation, pageIdx, itemId); },
           },
           {
+            label: feedbackDraft?.running ? "Reviewing..." : "Feedback & revise",
+            title: "Send this creation to blind-reader model(s) for feedback and incorporate revisions",
+            pressed: feedbackOpenHere,
+            variant: feedbackOpenHere ? "primary" : "",
+            run: () => { toggleViewerFeedback(creation, itemId); },
+          },
+          {
             label: "Open in composer",
             title: "Load this image creation's prompt in the composer",
             run: () => { location.href = `./?studioCreation=${encodeURIComponent(creation.id)}`; },
@@ -945,6 +1302,15 @@
                 inViewer: true,
                 onClose: () => {
                   state.viewerRegenItemId = null;
+                  studioViewer?.refresh();
+                },
+              }));
+            }
+            if (feedbackOpenHere) {
+              slotEl.append(renderFeedbackForm(creation, {
+                inViewer: true,
+                onClose: () => {
+                  state.viewerFeedbackItemId = null;
                   studioViewer?.refresh();
                 },
               }));
@@ -987,6 +1353,7 @@
       state.viewerStartItemId = null;
       state.viewerNavigated = false;
       state.viewerRegenItemId = null;
+      state.viewerFeedbackItemId = null;
       state.viewerOpenSections.clear();
       const didRerender = state.viewerNeedsFeedSync;
       if (didRerender) {
@@ -1003,6 +1370,9 @@
     if (!item) return;
     if (state.viewerRegenItemId && state.viewerRegenItemId !== item.id) {
       state.viewerRegenItemId = null;
+    }
+    if (state.viewerFeedbackItemId && state.viewerFeedbackItemId !== item.id) {
+      state.viewerFeedbackItemId = null;
     }
     const keepPrefix = `${item.id}::`;
     for (const key of [...state.viewerOpenSections]) {
@@ -1086,7 +1456,10 @@
     const descriptorCount = multiTake
       ? pages.filter((p, idx) => findRenderJobForPage(creation, p, idx)?.role === "descriptor").length
       : 0;
-    const regenCount = pages.filter((p, idx) => findRenderJobForPage(creation, p, idx)?.role === "regenerated").length;
+    const regenCount = pages.filter((p, idx) => {
+      const r = findRenderJobForPage(creation, p, idx)?.role;
+      return r === "regenerated" || r === "feedback-revised";
+    }).length;
     const baseTakeCount = Math.max(0, pagesCount - descriptorCount - (multiTake ? regenCount : 0));
     const details = getDetails(creation);
     const writerLabel = formatLlmLabel(creation.authorModel);
@@ -1391,7 +1764,21 @@
       }
     });
 
-    actions.append(regenBtn, replyBtn, noteBtn);
+    const fbDraft = state.feedbackDraftByCreation.get(creation.id);
+    const fbOpen = state.openFeedbackCreations.has(creation.id);
+    const fbBtn = el("button", `studio-btn${fbOpen ? " active" : ""}`, fbDraft?.running ? "Reviewing..." : "Feedback & revise");
+    fbBtn.type = "button";
+    fbBtn.setAttribute("aria-expanded", String(fbOpen));
+    fbBtn.addEventListener("click", () => {
+      if (fbOpen) {
+        state.openFeedbackCreations.delete(creation.id);
+        renderCreations();
+      } else {
+        openFeedbackForCreation(creation);
+      }
+    });
+
+    actions.append(regenBtn, fbBtn, replyBtn, noteBtn);
     card.append(actions);
 
     if (regenOpen) {
@@ -1399,6 +1786,15 @@
         inViewer: false,
         onClose: () => {
           state.openRegenCreations.delete(creation.id);
+          renderCreations();
+        },
+      }));
+    }
+    if (fbOpen) {
+      card.append(renderFeedbackForm(creation, {
+        inViewer: false,
+        onClose: () => {
+          state.openFeedbackCreations.delete(creation.id);
           renderCreations();
         },
       }));
@@ -1581,6 +1977,208 @@
       }
     }, 1500);
     activeRegenPollers.set(creationId, timer);
+  }
+
+  function clearFeedbackPoller(creationId) {
+    const existing = activeFeedbackPollers.get(creationId);
+    if (existing) {
+      clearTimeout(existing);
+      activeFeedbackPollers.delete(creationId);
+    }
+  }
+
+  function updateFeedbackDraft(creationId, patch, { syncUi = true } = {}) {
+    const prev = state.feedbackDraftByCreation.get(creationId) || {};
+    state.feedbackDraftByCreation.set(creationId, { ...prev, ...patch });
+    if (!syncUi) return;
+    if (studioViewer?.isOpen()) {
+      state.viewerNeedsFeedSync = true;
+      const curId = String(studioViewer.currentId() || "");
+      if (curId.startsWith(`${creationId}::`)) {
+        studioViewer.refresh();
+      }
+    } else {
+      renderCreations();
+    }
+  }
+
+  async function startFeedback(creation) {
+    const draft = state.feedbackDraftByCreation.get(creation.id);
+    if (!draft || draft.running) return;
+    const reviewers = Array.isArray(draft.reviewerModels) ? draft.reviewerModels.filter(Boolean) : [];
+    const authorModel = String(draft.authorModel || "").trim();
+    const inputMode = String(draft.inputMode || "").trim();
+    if (reviewers.length === 0) {
+      updateFeedbackDraft(creation.id, { error: "Select at least one reviewer model.", statusText: "", statusKind: "" });
+      return;
+    }
+    if (!authorModel) {
+      updateFeedbackDraft(creation.id, { error: "Choose a revision author model.", statusText: "", statusKind: "" });
+      return;
+    }
+    if (draft.rerender) {
+      if (!String(draft.generator || "").trim()) {
+        updateFeedbackDraft(creation.id, { error: "Choose a target image model to re-render.", statusText: "", statusKind: "" });
+        return;
+      }
+      if (!String(draft.shape || "").trim()) {
+        updateFeedbackDraft(creation.id, { error: "Enter 'auto' or a W:H aspect ratio.", statusText: "", statusKind: "" });
+        return;
+      }
+      if (creation.kind === "comic" && !String(draft.splitWriter || "").trim()) {
+        updateFeedbackDraft(creation.id, { error: "Choose a comic split writer for re-rendering.", statusText: "", statusKind: "" });
+        return;
+      }
+    }
+
+    clearFeedbackPoller(creation.id);
+    updateFeedbackDraft(creation.id, {
+      running: true,
+      error: "",
+      revisedCreationId: "",
+      statusKind: "",
+      statusText: `Sending to ${reviewers.length} reviewer model${reviewers.length === 1 ? "" : "s"}...`,
+    });
+
+    try {
+      const res = await apiPost(`api/admin/studio/creations/${encodeURIComponent(creation.id)}/feedback`, {
+        reviewerModels: reviewers,
+        authorModel,
+        inputMode,
+        focusInstruction: String(draft.focusInstruction || "").trim(),
+        rerender: Boolean(draft.rerender),
+        generator: draft.rerender ? String(draft.generator || "").trim() : null,
+        shape: draft.rerender ? String(draft.shape || "").trim() : null,
+        detail: draft.rerender ? String(draft.detail || "high").trim() : null,
+        splitWriter: (draft.rerender && creation.kind === "comic") ? String(draft.splitWriter || "").trim() : null,
+      });
+      if (!res) {
+        updateFeedbackDraft(creation.id, { running: false, statusText: "", statusKind: "" });
+        return;
+      }
+      updateFeedbackDraft(creation.id, {
+        running: true,
+        feedbackJobId: res.feedbackJobId,
+        error: "",
+        statusKind: "",
+        statusText: res.stageDetail || "Reviewing...",
+      });
+      pollFeedback(creation.id, res.feedbackJobId);
+    } catch (err) {
+      updateFeedbackDraft(creation.id, {
+        running: false,
+        error: err?.message || "Failed to start feedback request.",
+        statusText: "",
+        statusKind: "err",
+      });
+    }
+  }
+
+  function pollFeedback(creationId, feedbackJobId) {
+    clearFeedbackPoller(creationId);
+    const timer = setTimeout(async () => {
+      activeFeedbackPollers.delete(creationId);
+      const draft = state.feedbackDraftByCreation.get(creationId);
+      if (!draft || !draft.running || draft.feedbackJobId !== feedbackJobId) return;
+      try {
+        const resp = await fetch(
+          `api/admin/studio/creations/${encodeURIComponent(creationId)}/feedback/${encodeURIComponent(feedbackJobId)}`,
+          { cache: "no-store" }
+        );
+        if (resp.status === 401) { location.reload(); return; }
+        const parsed = await readApiResponse(resp);
+        if (!parsed.json) {
+          updateFeedbackDraft(creationId, {
+            running: false,
+            error: `Feedback status returned non-JSON response (HTTP ${resp.status}: ${parsed.error}).`,
+            statusText: "",
+            statusKind: "err",
+          });
+          return;
+        }
+        const data = parsed.data;
+        if (!resp.ok && data.status !== "failed") {
+          updateFeedbackDraft(creationId, {
+            running: false,
+            error: data.error || `Feedback status check failed (HTTP ${resp.status}).`,
+            statusText: "",
+            statusKind: "err",
+          });
+          return;
+        }
+        if (data.status === "succeeded") {
+          const prevPagesLen = (state.creations.find((d) => d.id === creationId)?.pages || []).length;
+          const nextPagesLen = (data.creation?.pages || []).length;
+          const addedTake = nextPagesLen > prevPagesLen;
+          const newPageIdx = Math.max(0, nextPagesLen - 1);
+          if (data.creation) {
+            const idx = state.creations.findIndex((d) => d.id === creationId);
+            if (idx >= 0) state.creations[idx] = data.creation;
+            const sections = Array.isArray(data.creation.details?.sections) ? data.creation.details.sections : [];
+            const lastSecIdx = Math.max(0, sections.length - 1);
+            state.openNoteCreations.add(creationId);
+            state.openTraceIds.add(`creation-${creationId}::sec-${lastSecIdx}`);
+            const targetItemId = addedTake
+              ? studioItemId(creationId, newPageIdx)
+              : String(studioViewer?.currentId() || "");
+            if (studioViewer?.isOpen() && targetItemId.startsWith(`${creationId}::`)) {
+              state.viewerOpenSections.add(`${targetItemId}::sec-${lastSecIdx}`);
+            }
+          }
+          if (addedTake) {
+            state.pageIndexByCreation.set(creationId, newPageIdx);
+            state.viewModeByCreation.set(creationId, "page");
+          }
+          updateFeedbackDraft(creationId, {
+            running: false,
+            error: "",
+            statusKind: "ok",
+            statusText: data.stageDetail || "Feedback saved.",
+            revisedCreationId: String(data.revisedCreationId || ""),
+          }, { syncUi: false });
+          if (studioViewer?.isOpen()) {
+            state.viewerNeedsFeedSync = true;
+            const curId = String(studioViewer.currentId() || "");
+            if (addedTake && curId.startsWith(`${creationId}::`)) {
+              state.viewerFeedbackItemId = null;
+              studioViewer.open(studioItemId(creationId, newPageIdx));
+            } else {
+              studioViewer.refresh();
+            }
+          } else {
+            renderCreations();
+          }
+          return;
+        }
+        if (data.status === "failed") {
+          if (data.creation) {
+            const idx = state.creations.findIndex((d) => d.id === creationId);
+            if (idx >= 0) state.creations[idx] = data.creation;
+          }
+          updateFeedbackDraft(creationId, {
+            running: false,
+            error: data.error || "Feedback & revision failed.",
+            statusText: "",
+            statusKind: "err",
+          });
+          return;
+        }
+        updateFeedbackDraft(creationId, {
+          running: true,
+          statusKind: "",
+          statusText: data.stageDetail || "Reviewing...",
+        });
+        pollFeedback(creationId, feedbackJobId);
+      } catch (err) {
+        updateFeedbackDraft(creationId, {
+          running: false,
+          error: `Network error while checking feedback: ${err?.message || String(err)}`,
+          statusText: "",
+          statusKind: "err",
+        });
+      }
+    }, 1500);
+    activeFeedbackPollers.set(creationId, timer);
   }
 
   function renderReplyDrawer(creation) {

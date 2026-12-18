@@ -1,0 +1,875 @@
+#nullable enable
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace MultiImageClient
+{
+    public sealed record StudioFeedbackRequest(
+        IReadOnlyList<string>? ReviewerModels,
+        string? AuthorModel,
+        string? InputMode,
+        string? FocusInstruction,
+        bool Rerender = false,
+        string? Generator = null,
+        string? Shape = null,
+        string? Detail = null,
+        string? SplitWriter = null);
+
+    public sealed record StudioBlindCritique(
+        string ColdRead,
+        string WhatWasAwesome,
+        string WhatWasBeautiful,
+        string WantMoreOf,
+        string ConfusingParts,
+        string ConcreteImprovements);
+
+    public sealed record StudioFeedbackReviewResult(
+        string ReviewerKey,
+        string ReviewerLabel,
+        string ReviewerModel,
+        StudioBlindCritique Critique,
+        int? InputTokens,
+        int? OutputTokens,
+        double CostUsd,
+        string ProviderReasoning);
+
+    public sealed record StudioFeedbackRevision(
+        string RevisionSummary,
+        string Title,
+        string StudioNote,
+        string StyleNote,
+        string RevisedPrompt,
+        string RevisedSplitInstruction,
+        int? InputTokens,
+        int? OutputTokens,
+        double CostUsd,
+        string ProviderReasoning);
+
+    public sealed class StudioFeedbackJobState
+    {
+        private readonly object _gate = new();
+
+        public StudioFeedbackJobState(string feedbackJobId, string creationId, int reviewsTotal)
+        {
+            FeedbackJobId = feedbackJobId;
+            CreationId = creationId;
+            ReviewsTotal = reviewsTotal;
+            CreatedAtUtc = DateTimeOffset.UtcNow;
+            Status = "running";
+            Stage = "starting";
+            StageDetail = "Preparing feedback request...";
+        }
+
+        public string FeedbackJobId { get; }
+        public string CreationId { get; }
+        public DateTimeOffset CreatedAtUtc { get; }
+        public string Status { get; private set; }
+        public string Stage { get; private set; }
+        public string StageDetail { get; private set; }
+        public int ReviewsDone { get; private set; }
+        public int ReviewsTotal { get; }
+        public string ErrorCode { get; private set; } = "";
+        public string Error { get; private set; } = "";
+        public string RevisedCreationId { get; private set; } = "";
+        public double AddedCostUsd { get; private set; }
+
+        public void SetStage(string stage, string detail)
+        {
+            lock (_gate)
+            {
+                Stage = stage;
+                StageDetail = detail;
+            }
+        }
+
+        public int IncrementReviewsDone()
+        {
+            lock (_gate)
+            {
+                ReviewsDone += 1;
+                return ReviewsDone;
+            }
+        }
+
+        public void AddCost(double usd)
+        {
+            if (!double.IsFinite(usd) || usd <= 0) return;
+            lock (_gate)
+            {
+                AddedCostUsd = Math.Round(AddedCostUsd + usd, 4);
+            }
+        }
+
+        public void MarkSucceeded(string stageDetail, string revisedCreationId = "")
+        {
+            lock (_gate)
+            {
+                Status = "succeeded";
+                Stage = "done";
+                StageDetail = stageDetail;
+                RevisedCreationId = revisedCreationId;
+            }
+        }
+
+        public void MarkFailed(string errorCode, string error)
+        {
+            lock (_gate)
+            {
+                Status = "failed";
+                Stage = "failed";
+                ErrorCode = errorCode;
+                Error = error;
+                StageDetail = error;
+            }
+        }
+
+        public object ToStatusJson(StudioCreation? creation)
+        {
+            lock (_gate)
+            {
+                return new
+                {
+                    ok = Status != "failed",
+                    feedbackJobId = FeedbackJobId,
+                    creationId = CreationId,
+                    status = Status,
+                    stage = Stage,
+                    stageDetail = StageDetail,
+                    reviewsDone = ReviewsDone,
+                    reviewsTotal = ReviewsTotal,
+                    errorCode = ErrorCode,
+                    error = Error,
+                    revisedCreationId = RevisedCreationId,
+                    addedCostUsd = AddedCostUsd,
+                    creation,
+                };
+            }
+        }
+    }
+
+    public sealed record StudioValidatedFeedbackPlan(
+        IReadOnlyList<ManagerDefinition> Reviewers,
+        ManagerDefinition Author,
+        string InputMode,
+        string FocusInstruction,
+        bool Rerender,
+        string Generator,
+        string Shape,
+        string Detail,
+        ManagerDefinition? SplitWriter);
+
+    /// On-demand blind-reader critique, author revision, and optional re-render
+    /// workflow for AI Art Studio creations. Fail-closed throughout (no silent
+    /// fallbacks or model substitutions).
+    public static class StudioFeedbackRunner
+    {
+        public const string ModeImagesAndPrompt = "images_and_prompt";
+        public const string ModeImagesOnly = "images_only";
+        public const string ModePromptOnly = "prompt_only";
+
+        private const long MaxRemoteImageBytes = 50L * 1024 * 1024;
+        private static readonly HttpClient RemoteImageHttp = new()
+        {
+            Timeout = TimeSpan.FromSeconds(60),
+        };
+        private static readonly Regex LocalJobImageUrlRegex = new(
+            @"\A/?api/jobs/([^/]+)/images/([^/]+)/(\d+)\z",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private const string BlindReaderSystemPrompt =
+            "You are an observant, candid reader and art viewer giving honest feedback on an artwork or comic. "
+            + "Evaluate only what is actually shown or written — do not invent hidden lore to paper over unclear beats. "
+            + "Return ONLY one valid JSON object with no text outside JSON.";
+
+        private const string RevisionAuthorSystemPrompt =
+            "You are revising an artwork or comic script based on blind-reader feedback and owner notes. "
+            + "Keep what the readers loved and found visually appealing, clarify every beat or visual detail that made them guess, "
+            + "and preserve the original premise and logic without injecting preachy morals or clichés. "
+            + "Return ONLY one valid JSON object with no text outside JSON.";
+
+        public static (bool Ok, StudioValidatedFeedbackPlan? Plan, string ErrorCode, string Error) ValidateRequest(
+            StudioCreation creation,
+            StudioFeedbackRequest req,
+            Settings settings,
+            UiJobRunner? runner)
+        {
+            var inputMode = (req.InputMode ?? "").Trim().ToLowerInvariant();
+            if (inputMode is not (ModeImagesAndPrompt or ModeImagesOnly or ModePromptOnly))
+            {
+                return (false, null, "invalid_input_mode", "inputMode must be images_and_prompt, images_only, or prompt_only.");
+            }
+            if (inputMode != ModePromptOnly && creation.Pages.Count == 0)
+            {
+                return (false, null, "no_rendered_pages", "This creation has no rendered images to inspect; choose prompt_only instead.");
+            }
+
+            if (req.ReviewerModels == null || req.ReviewerModels.Count == 0)
+            {
+                return (false, null, "missing_reviewers", "Choose at least one reviewer model.");
+            }
+            var reviewers = new List<ManagerDefinition>();
+            var seenReviewerKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var rawKey in req.ReviewerModels)
+            {
+                var def = ManagerCatalog.FindByKeyOrModel(rawKey);
+                if (def == null)
+                    return (false, null, "unknown_reviewer_model", $"Unknown reviewer model '{rawKey}'.");
+                if (!seenReviewerKeys.Add(def.Key))
+                    return (false, null, "duplicate_reviewer_model", $"Duplicate reviewer model '{def.Label}'.");
+                var prob = ManagerCatalog.DescribeAvailabilityProblem(def, settings);
+                if (prob != null)
+                    return (false, null, "unavailable_reviewer_model", $"Reviewer model {def.Label} is unavailable: {prob}");
+                reviewers.Add(def);
+            }
+
+            var authorDef = ManagerCatalog.FindByKeyOrModel(req.AuthorModel);
+            if (authorDef == null)
+                return (false, null, "invalid_author_model", $"Unknown revision author model '{req.AuthorModel ?? ""}'.");
+            var authorProb = ManagerCatalog.DescribeAvailabilityProblem(authorDef, settings);
+            if (authorProb != null)
+                return (false, null, "unavailable_author_model", $"Revision author model {authorDef.Label} is unavailable: {authorProb}");
+
+            var focus = (req.FocusInstruction ?? "").Trim();
+            var generator = "";
+            var shape = "";
+            var detail = "";
+            ManagerDefinition? splitWriter = null;
+
+            if (req.Rerender)
+            {
+                if (runner == null)
+                    return (false, null, "rerender_unavailable", "Image runner is not configured on this instance.");
+                generator = (req.Generator ?? "").Trim();
+                if (generator.Length == 0)
+                    return (false, null, "missing_generator", "Choose an image generator to re-render.");
+                if (UiJobRunner.IsAnalysisKey(generator) || !UiJobRunner.IsImageGeneratorKey(generator))
+                    return (false, null, "invalid_generator", $"'{generator}' is not a supported image generator.");
+                if (!runner.IsAvailable(generator))
+                    return (false, null, "unavailable_generator", $"{generator} is unavailable: {runner.DescribeAvailabilityProblem(generator)}");
+
+                shape = (req.Shape ?? "").Trim().ToLowerInvariant();
+                if (shape.Length == 0)
+                    return (false, null, "missing_shape", "shape is required for re-render (positive integer W:H or auto).");
+                if (!UiShapeMapping.IsKnownShape(shape))
+                    return (false, null, "unknown_shape", $"Unknown shape '{shape}'. Expected positive integer W:H or one of: {string.Join(", ", UiShapeMapping.Shapes)}.");
+
+                detail = (req.Detail ?? "").Trim().ToLowerInvariant();
+                if (detail is not ("standard" or "high" or "max"))
+                    return (false, null, "invalid_detail", "detail must be standard, high, or max.");
+
+                if (string.Equals(creation.Kind, "comic", StringComparison.Ordinal))
+                {
+                    var splitRaw = (req.SplitWriter ?? "").Trim();
+                    splitWriter = ManagerCatalog.FindByKeyOrModel(splitRaw);
+                    if (splitWriter == null)
+                        return (false, null, "invalid_split_writer", $"Unknown comic split writer '{splitRaw}'.");
+                    var splitProb = ManagerCatalog.DescribeAvailabilityProblem(splitWriter, settings);
+                    if (splitProb != null)
+                        return (false, null, "unavailable_split_writer", $"Comic split writer {splitWriter.Label} is unavailable: {splitProb}");
+                }
+            }
+
+            return (true, new StudioValidatedFeedbackPlan(
+                Reviewers: reviewers,
+                Author: authorDef,
+                InputMode: inputMode,
+                FocusInstruction: focus,
+                Rerender: req.Rerender,
+                Generator: generator,
+                Shape: shape,
+                Detail: detail,
+                SplitWriter: splitWriter), "", "");
+        }
+
+        public static string BuildBlindCritiquePrompt(
+            StudioCreation creation,
+            string inputMode,
+            string focusInstruction,
+            int attachedImageCount)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("You are reading and viewing this piece fresh with no hidden author notes.");
+            sb.AppendLine("Be specific, grounded in what is actually visible or written, and honest about where you had to guess.");
+            sb.AppendLine();
+            sb.Append("FORMAT: ").Append(creation.Kind);
+            if (attachedImageCount > 0)
+                sb.Append($" ({attachedImageCount} rendered image(s) attached in viewing order)");
+            sb.AppendLine();
+            sb.Append("TITLE: ").AppendLine(creation.Title);
+            sb.Append("STYLE LABEL: ").AppendLine(creation.StyleLabel);
+
+            if (inputMode == ModeImagesOnly)
+            {
+                sb.AppendLine();
+                sb.AppendLine("BLIND VISUAL TEST: You are seeing ONLY the rendered image(s) — no script or author explanation.");
+                sb.AppendLine("Judge whether a first-time viewer actually understands what is happening from the artwork alone.");
+            }
+            else
+            {
+                sb.AppendLine();
+                sb.AppendLine("SOURCE PROMPT / SCRIPT:");
+                sb.AppendLine(creation.SourcePrompt);
+                if (creation.Pages.Count > 0)
+                {
+                    var pagePrompts = creation.Pages
+                        .Where(p => !string.IsNullOrWhiteSpace(p.Prompt))
+                        .ToList();
+                    if (pagePrompts.Count > 0)
+                    {
+                        sb.AppendLine();
+                        sb.AppendLine("RENDERED PAGE PROMPTS:");
+                        foreach (var p in pagePrompts)
+                        {
+                            var label = string.IsNullOrWhiteSpace(p.Title)
+                                ? $"Page {p.PageNum}"
+                                : $"Page {p.PageNum} — {p.Title}";
+                            sb.Append('[').Append(label).AppendLine("]");
+                            sb.AppendLine(p.Prompt);
+                            sb.AppendLine();
+                        }
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(focusInstruction))
+            {
+                sb.AppendLine();
+                sb.AppendLine("OWNER'S SPECIFIC FEEDBACK REQUEST:");
+                sb.AppendLine(focusInstruction.Trim());
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("Respond with ONLY one JSON object (no markdown outside JSON) with exact keys:");
+            sb.AppendLine("{");
+            sb.AppendLine("  \"cold_read\": \"<what literally happens beat by beat or what the artwork depicts, in your own words>\",");
+            sb.AppendLine("  \"what_was_awesome\": \"<specific moments, ideas, jokes, or story beats that genuinely worked>\",");
+            sb.AppendLine("  \"what_was_beautiful\": \"<visual details, framing, palette, or textures that felt striking or appealing>\",");
+            sb.AppendLine("  \"want_more_of\": \"<what intrigued you or left you wanting to see or know more>\",");
+            sb.AppendLine("  \"confusing_parts\": \"<exact places where the story, action, causality, or layout was unclear or forced guessing>\",");
+            sb.AppendLine("  \"concrete_improvements\": \"<actionable edits to sharpen clarity and visual punch while keeping what already works>\"");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
+        public static string BuildRevisionPrompt(
+            StudioCreation creation,
+            IReadOnlyList<StudioFeedbackReviewResult> reviews,
+            string inputMode,
+            string focusInstruction,
+            int attachedImageCount)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("Revise this creation by incorporating the reader feedback below.");
+            sb.AppendLine("Preserve everything readers called awesome or visually appealing, fix every confusing beat or missing visual cue, and expand what they wanted more of where it strengthens the piece.");
+            sb.AppendLine("Do NOT flatten the piece into generic moralizing or override the original premise.");
+            sb.AppendLine();
+            sb.Append("KIND: ").AppendLine(creation.Kind);
+            sb.Append("TITLE: ").AppendLine(creation.Title);
+            sb.Append("STYLE LABEL: ").AppendLine(creation.StyleLabel);
+            if (!string.IsNullOrWhiteSpace(creation.StudioNote))
+            {
+                sb.Append("ORIGINAL ARTIST NOTE: ").AppendLine(creation.StudioNote);
+            }
+            if (attachedImageCount > 0)
+            {
+                sb.AppendLine($"ATTACHED IMAGES: {attachedImageCount} rendered image(s) from the current version are attached in order so you can see what actually rendered.");
+            }
+            sb.AppendLine();
+            sb.AppendLine("ORIGINAL SOURCE PROMPT / SCRIPT:");
+            sb.AppendLine(creation.SourcePrompt);
+
+            var pagePrompts = creation.Pages.Where(p => !string.IsNullOrWhiteSpace(p.Prompt)).ToList();
+            if (pagePrompts.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("CURRENT RENDERED PAGE PROMPTS:");
+                foreach (var p in pagePrompts)
+                {
+                    var label = string.IsNullOrWhiteSpace(p.Title)
+                        ? $"Page {p.PageNum}"
+                        : $"Page {p.PageNum} — {p.Title}";
+                    sb.Append('[').Append(label).AppendLine("]");
+                    sb.AppendLine(p.Prompt);
+                    sb.AppendLine();
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(focusInstruction))
+            {
+                sb.AppendLine("OWNER'S SPECIFIC REVISION REQUEST:");
+                sb.AppendLine(focusInstruction.Trim());
+                sb.AppendLine();
+            }
+
+            sb.AppendLine($"READER FEEDBACK ({reviews.Count} reviewer(s), mode={inputMode}):");
+            for (var i = 0; i < reviews.Count; i++)
+            {
+                var rv = reviews[i];
+                sb.AppendLine();
+                sb.AppendLine($"=== REVIEWER #{i + 1}: {rv.ReviewerLabel} ===");
+                sb.AppendLine(FormatCritiqueText(rv.Critique));
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("Respond with ONLY one JSON object (no markdown outside JSON) with exact keys:");
+            sb.AppendLine("{");
+            sb.AppendLine("  \"revision_summary\": \"<concise summary of what you changed based on feedback and what you deliberately preserved>\",");
+            sb.AppendLine("  \"title\": \"<refined or preserved title>\",");
+            sb.AppendLine("  \"studio_note\": \"<updated concise artist note>\",");
+            sb.AppendLine("  \"style_note\": \"<artistic medium, palette, lighting, and visual consistency note>\",");
+            sb.AppendLine(creation.Kind == "comic"
+                ? "  \"revised_prompt\": \"<complete revised multi-page comic script with clear page-by-page beats, dialogue/captions, and visual action>\","
+                : "  \"revised_prompt\": \"<complete revised standalone image generation prompt ready to render>\",");
+            sb.AppendLine(creation.Kind == "comic"
+                ? "  \"revised_split_instruction\": \"<clear page-count and visual storytelling split instruction for the comic splitter>\""
+                : "  \"revised_split_instruction\": \"\"");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
+        public static StudioBlindCritique ParseCritiqueJson(string? rawText, string reviewerLabel)
+        {
+            using var doc = ParseStrictJsonObject(rawText, $"Reviewer {reviewerLabel}");
+            var root = doc.RootElement;
+            return new StudioBlindCritique(
+                ColdRead: RequireTextOrListField(root, "cold_read", $"Reviewer {reviewerLabel}"),
+                WhatWasAwesome: RequireTextOrListField(root, "what_was_awesome", $"Reviewer {reviewerLabel}"),
+                WhatWasBeautiful: RequireTextOrListField(root, "what_was_beautiful", $"Reviewer {reviewerLabel}"),
+                WantMoreOf: RequireTextOrListField(root, "want_more_of", $"Reviewer {reviewerLabel}"),
+                ConfusingParts: RequireTextOrListField(root, "confusing_parts", $"Reviewer {reviewerLabel}"),
+                ConcreteImprovements: RequireTextOrListField(root, "concrete_improvements", $"Reviewer {reviewerLabel}"));
+        }
+
+        public static StudioFeedbackRevision ParseRevisionJson(
+            string? rawText,
+            string authorLabel,
+            string creationKind,
+            int? inputTokens,
+            int? outputTokens,
+            double costUsd,
+            string providerReasoning)
+        {
+            using var doc = ParseStrictJsonObject(rawText, $"Author {authorLabel}");
+            var root = doc.RootElement;
+            var summary = RequireTextOrListField(root, "revision_summary", $"Author {authorLabel}");
+            var title = RequireTextOrListField(root, "title", $"Author {authorLabel}");
+            var studioNote = RequireTextOrListField(root, "studio_note", $"Author {authorLabel}");
+            var styleNote = RequireTextOrListField(root, "style_note", $"Author {authorLabel}");
+            var revisedPrompt = RequireTextOrListField(root, "revised_prompt", $"Author {authorLabel}");
+            var splitInst = OptionalTextField(root, "revised_split_instruction", $"Author {authorLabel}");
+            if (string.Equals(creationKind, "comic", StringComparison.Ordinal) && string.IsNullOrWhiteSpace(splitInst))
+            {
+                throw new InvalidDataException($"Author {authorLabel} returned empty 'revised_split_instruction' for comic revision.");
+            }
+            return new StudioFeedbackRevision(
+                RevisionSummary: summary,
+                Title: title,
+                StudioNote: studioNote,
+                StyleNote: styleNote,
+                RevisedPrompt: revisedPrompt,
+                RevisedSplitInstruction: splitInst,
+                InputTokens: inputTokens,
+                OutputTokens: outputTokens,
+                CostUsd: costUsd,
+                ProviderReasoning: providerReasoning);
+        }
+
+        public static string FormatCritiqueText(StudioBlindCritique critique)
+        {
+            return new StringBuilder()
+                .AppendLine("Cold read (did they get it?):")
+                .AppendLine(critique.ColdRead)
+                .AppendLine()
+                .AppendLine("What was awesome:")
+                .AppendLine(critique.WhatWasAwesome)
+                .AppendLine()
+                .AppendLine("What was beautiful / appealing:")
+                .AppendLine(critique.WhatWasBeautiful)
+                .AppendLine()
+                .AppendLine("Wanted more of:")
+                .AppendLine(critique.WantMoreOf)
+                .AppendLine()
+                .AppendLine("Unclear / confusing:")
+                .AppendLine(critique.ConfusingParts)
+                .AppendLine()
+                .AppendLine("Concrete improvements:")
+                .Append(critique.ConcreteImprovements)
+                .ToString();
+        }
+
+        public static object BuildFeedbackDetailsSection(
+            StudioValidatedFeedbackPlan plan,
+            IReadOnlyList<StudioFeedbackReviewResult> reviews,
+            StudioFeedbackRevision revision,
+            int imagesInspectedCount,
+            double llmCostUsd,
+            string createdAtUtc,
+            string rerenderNote = "")
+        {
+            var kvItems = new List<string[]>
+            {
+                new[] { "Run at (UTC)", createdAtUtc },
+                new[] { "Input mode", plan.InputMode + (imagesInspectedCount > 0 ? $" ({imagesInspectedCount} image(s) sent)" : "") },
+                new[] { "Reviewers", string.Join(", ", reviews.Select(r => $"{r.ReviewerLabel} ({r.ReviewerModel})")) },
+                new[] { "Revision author", $"{plan.Author.Label} ({plan.Author.Model})" },
+                new[] { "LLM cost", $"${llmCostUsd:F4}" },
+            };
+            if (!string.IsNullOrWhiteSpace(rerenderNote))
+            {
+                kvItems.Add(new[] { "Re-render", rerenderNote });
+            }
+
+            var blocks = new List<object>
+            {
+                new { type = "kv", items = kvItems },
+            };
+
+            if (!string.IsNullOrWhiteSpace(plan.FocusInstruction))
+            {
+                blocks.Add(new { type = "text", label = "Owner Feedback Request", text = plan.FocusInstruction });
+            }
+
+            foreach (var rv in reviews)
+            {
+                blocks.Add(new
+                {
+                    type = "text",
+                    label = $"Blind Reader: {rv.ReviewerLabel}",
+                    text = FormatCritiqueText(rv.Critique),
+                });
+            }
+
+            blocks.Add(new
+            {
+                type = "text",
+                label = $"Author Revision Summary ({plan.Author.Label})",
+                text = revision.RevisionSummary,
+            });
+            blocks.Add(new
+            {
+                type = "code",
+                label = "Revised Prompt / Script",
+                text = revision.RevisedPrompt,
+            });
+            if (!string.IsNullOrWhiteSpace(revision.RevisedSplitInstruction))
+            {
+                blocks.Add(new
+                {
+                    type = "text",
+                    label = "Revised Comic Split Instruction",
+                    text = revision.RevisedSplitInstruction,
+                });
+            }
+
+            foreach (var rv in reviews)
+            {
+                if (!string.IsNullOrWhiteSpace(rv.ProviderReasoning))
+                {
+                    blocks.Add(new
+                    {
+                        type = "code",
+                        label = $"Reasoning · {rv.ReviewerLabel}",
+                        text = rv.ProviderReasoning,
+                    });
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(revision.ProviderReasoning))
+            {
+                blocks.Add(new
+                {
+                    type = "code",
+                    label = $"Reasoning · {plan.Author.Label}",
+                    text = revision.ProviderReasoning,
+                });
+            }
+
+            return new
+            {
+                title = "Reader Feedback & Revision",
+                badge = $"{reviews.Count} reviewer{(reviews.Count == 1 ? "" : "s")} · {plan.Author.Label}",
+                blocks,
+            };
+        }
+
+        public static async Task<(IReadOnlyList<StudioFeedbackReviewResult> Reviews, StudioFeedbackRevision Revision, double TotalLlmCostUsd, int ImagesInspectedCount)> ExecuteCritiqueAndRevisionAsync(
+            StudioCreation creation,
+            StudioValidatedFeedbackPlan plan,
+            Settings settings,
+            UiJobRegistry? jobs,
+            UiJobRunner? runner,
+            StudioFeedbackJobState? jobState,
+            Func<ManagerDefinition, IManagerChatClient>? clientFactory = null,
+            Func<StudioPageInput, CancellationToken, Task<(UiGoalLoopImageInfo Info, byte[] Raw)>>? imageLoader = null,
+            CancellationToken ct = default)
+        {
+            var loadedImages = new List<(StudioPageInput Page, UiGoalLoopImageInfo Info, byte[] Raw)>();
+            if (plan.InputMode != ModePromptOnly)
+            {
+                jobState?.SetStage("loading_images", $"Loading {creation.Pages.Count} rendered image(s)...");
+                var loader = imageLoader ?? ((page, token) => LoadStudioPageImageAsync(page, jobs, runner, token));
+                foreach (var page in creation.Pages)
+                {
+                    var (info, raw) = await loader(page, ct);
+                    loadedImages.Add((page, info, raw));
+                }
+            }
+
+            jobState?.SetStage(
+                "reviewing",
+                $"Requesting feedback from {plan.Reviewers.Count} model{(plan.Reviewers.Count == 1 ? "" : "s")}...");
+            var critiquePrompt = BuildBlindCritiquePrompt(creation, plan.InputMode, plan.FocusInstruction, loadedImages.Count);
+            var buildClient = clientFactory ?? (def => ManagerCatalog.Build(def, settings, expectJson: true));
+
+            var reviewTasks = plan.Reviewers.Select(async def =>
+            {
+                var client = buildClient(def);
+                var chatImages = BuildConformedChatImages(def, loadedImages, $"reviewer {def.Label}");
+                var reply = await client.CompleteAsync(
+                    BlindReaderSystemPrompt,
+                    new[] { new ManagerChatMessage { Role = "user", Text = critiquePrompt, Images = chatImages } },
+                    ct);
+                if (!string.IsNullOrWhiteSpace(reply.ProviderStop))
+                {
+                    throw new InvalidOperationException($"Reviewer {def.Label} stopped early ({reply.ProviderStop}).");
+                }
+                var critique = ParseCritiqueJson(reply.Text, def.Label);
+                var costUsd = (double)(ManagerCatalog.EstimateCostUsd(def, reply.InputTokens, reply.OutputTokens, DateTimeOffset.UtcNow) ?? 0m);
+                jobState?.AddCost(costUsd);
+                var doneCount = jobState?.IncrementReviewsDone() ?? 0;
+                if (jobState != null)
+                {
+                    jobState.SetStage("reviewing", $"Received feedback {doneCount}/{plan.Reviewers.Count} ({def.Label})...");
+                }
+                return new StudioFeedbackReviewResult(
+                    ReviewerKey: def.Key,
+                    ReviewerLabel: def.Label,
+                    ReviewerModel: def.Model,
+                    Critique: critique,
+                    InputTokens: reply.InputTokens,
+                    OutputTokens: reply.OutputTokens,
+                    CostUsd: Math.Round(costUsd, 6),
+                    ProviderReasoning: (reply.ProviderReasoning ?? "").Trim());
+            }).ToArray();
+
+            var reviews = await Task.WhenAll(reviewTasks);
+
+            jobState?.SetStage("revising", $"{plan.Author.Label} incorporating feedback into revised prompt...");
+            var revisionPrompt = BuildRevisionPrompt(creation, reviews, plan.InputMode, plan.FocusInstruction, loadedImages.Count);
+            var authorClient = buildClient(plan.Author);
+            var authorImages = BuildConformedChatImages(plan.Author, loadedImages, $"revision author {plan.Author.Label}");
+            var authorReply = await authorClient.CompleteAsync(
+                RevisionAuthorSystemPrompt,
+                new[] { new ManagerChatMessage { Role = "user", Text = revisionPrompt, Images = authorImages } },
+                ct);
+            if (!string.IsNullOrWhiteSpace(authorReply.ProviderStop))
+            {
+                throw new InvalidOperationException($"Revision author {plan.Author.Label} stopped early ({authorReply.ProviderStop}).");
+            }
+            var authorCostUsd = (double)(ManagerCatalog.EstimateCostUsd(plan.Author, authorReply.InputTokens, authorReply.OutputTokens, DateTimeOffset.UtcNow) ?? 0m);
+            jobState?.AddCost(authorCostUsd);
+            var revision = ParseRevisionJson(
+                authorReply.Text,
+                plan.Author.Label,
+                creation.Kind,
+                authorReply.InputTokens,
+                authorReply.OutputTokens,
+                Math.Round(authorCostUsd, 6),
+                (authorReply.ProviderReasoning ?? "").Trim());
+
+            var totalLlmCost = Math.Round(reviews.Sum(r => r.CostUsd) + revision.CostUsd, 6);
+            return (reviews, revision, totalLlmCost, loadedImages.Count);
+        }
+
+        private static IReadOnlyList<ManagerChatImage> BuildConformedChatImages(
+            ManagerDefinition definition,
+            IReadOnlyList<(StudioPageInput Page, UiGoalLoopImageInfo Info, byte[] Raw)> loadedImages,
+            string targetLabel)
+        {
+            if (loadedImages.Count == 0)
+                return Array.Empty<ManagerChatImage>();
+
+            var pressure = UiGoalLoopImageTransport.RequestBudgetPressure(
+                definition.ImageLimits,
+                loadedImages.Select(x => x.Info.RawBytes));
+            var count = loadedImages.Count;
+            var result = new List<ManagerChatImage>(count);
+            for (var i = 0; i < count; i++)
+            {
+                var item = loadedImages[i];
+                var idx = i + 1;
+                result.Add(new ManagerChatImage
+                {
+                    Load = _ =>
+                    {
+                        var plan = UiGoalLoopImageTransport.Make(definition.ImageLimits, item.Info, count, pressure);
+                        var payload = UiGoalLoopImageTransport.Apply(
+                            plan,
+                            definition.ImageLimits,
+                            item.Info,
+                            item.Raw,
+                            $"studio page {item.Page.PageNum} (#{idx}) for {targetLabel}");
+                        return Task.FromResult(payload);
+                    },
+                });
+            }
+            return result;
+        }
+
+        public static async Task<(UiGoalLoopImageInfo Info, byte[] Raw)> LoadStudioPageImageAsync(
+            StudioPageInput page,
+            UiJobRegistry? jobs,
+            UiJobRunner? runner,
+            CancellationToken ct)
+        {
+            var url = (page.ImageUrl ?? "").Trim();
+            if (url.Length == 0)
+                throw new InvalidOperationException($"Studio page {page.PageNum} has no imageUrl.");
+
+            byte[] raw;
+            var localMatch = LocalJobImageUrlRegex.Match(url);
+            if (localMatch.Success)
+            {
+                if (jobs == null || runner == null)
+                    throw new InvalidOperationException($"Cannot read local image '{url}': job registry/runner unavailable.");
+                var jobId = Uri.UnescapeDataString(localMatch.Groups[1].Value);
+                var genKey = Uri.UnescapeDataString(localMatch.Groups[2].Value);
+                var imgIndex = int.Parse(localMatch.Groups[3].Value, CultureInfo.InvariantCulture);
+                var job = jobs.Get(jobId)
+                    ?? throw new InvalidOperationException($"Local job '{jobId}' for page {page.PageNum} was not found.");
+                var bytes = await runner.TryGetImageBytesIncludingHostedAsync(job, genKey, imgIndex)
+                    ?? throw new InvalidOperationException($"No readable image bytes for {jobId}/{genKey}/{imgIndex}.");
+                raw = bytes.Bytes;
+            }
+            else if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                    || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    || uri.IsLoopback)
+                {
+                    throw new InvalidOperationException($"Refused invalid remote studio image URL for page {page.PageNum}: '{url}'.");
+                }
+                using var resp = await RemoteImageHttp.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    throw new InvalidOperationException(
+                        $"Downloading page {page.PageNum} image from {uri.Host} returned HTTP {(int)resp.StatusCode}.");
+                }
+                if (resp.Content.Headers.ContentLength is > MaxRemoteImageBytes)
+                {
+                    throw new InvalidOperationException($"Page {page.PageNum} image exceeds {MaxRemoteImageBytes:N0} byte limit.");
+                }
+                using var ms = new MemoryStream();
+                await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+                var buf = new byte[16384];
+                int read;
+                while ((read = await stream.ReadAsync(buf, 0, buf.Length, ct)) > 0)
+                {
+                    if (ms.Length + read > MaxRemoteImageBytes)
+                        throw new InvalidOperationException($"Page {page.PageNum} image exceeds {MaxRemoteImageBytes:N0} byte limit.");
+                    ms.Write(buf, 0, read);
+                }
+                raw = ms.ToArray();
+            }
+            else
+            {
+                throw new InvalidOperationException($"Unsupported studio page image URL '{url}'.");
+            }
+
+            if (raw.Length == 0)
+                throw new InvalidOperationException($"Page {page.PageNum} image is empty (0 bytes).");
+
+            string mime;
+            try
+            {
+                mime = DescriberImageFormat.DetectMime(raw);
+            }
+            catch (InvalidOperationException)
+            {
+                mime = "image/unknown";
+            }
+
+            RasterInfo identified;
+            try
+            {
+                identified = Raster.Identify(raw);
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new InvalidOperationException($"Page {page.PageNum} image is not a decodable raster image: {ex.Message}", ex);
+            }
+            return (new UiGoalLoopImageInfo(mime, identified.Width, identified.Height, raw.LongLength), raw);
+        }
+
+        private static JsonDocument ParseStrictJsonObject(string? rawText, string source)
+        {
+            var stripped = UiGoalLoopProtocol.StripMarkdownFence(rawText ?? "").Trim();
+            if (stripped.Length == 0)
+                throw new InvalidDataException($"{source} returned an empty response.");
+            JsonDocument doc;
+            try
+            {
+                doc = JsonDocument.Parse(stripped);
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidDataException($"{source} returned invalid JSON: {ex.Message}", ex);
+            }
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                doc.Dispose();
+                throw new InvalidDataException($"{source} must return a JSON object.");
+            }
+            return doc;
+        }
+
+        private static string RequireTextOrListField(JsonElement root, string field, string source)
+        {
+            if (!root.TryGetProperty(field, out var el))
+                throw new InvalidDataException($"{source} JSON is missing required field '{field}'.");
+            string val;
+            if (el.ValueKind == JsonValueKind.String)
+            {
+                val = (el.GetString() ?? "").Trim();
+            }
+            else if (el.ValueKind == JsonValueKind.Array)
+            {
+                var lines = new List<string>();
+                foreach (var item in el.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String)
+                        throw new InvalidDataException($"{source} field '{field}' array must contain only strings.");
+                    var s = (item.GetString() ?? "").Trim();
+                    if (s.Length > 0) lines.Add("- " + s);
+                }
+                val = string.Join("\n", lines);
+            }
+            else
+            {
+                throw new InvalidDataException($"{source} field '{field}' must be a non-empty string or string array.");
+            }
+            if (val.Length == 0)
+                throw new InvalidDataException($"{source} returned empty required field '{field}'.");
+            return val;
+        }
+
+        private static string OptionalTextField(JsonElement root, string field, string source)
+        {
+            if (!root.TryGetProperty(field, out var el) || el.ValueKind == JsonValueKind.Null)
+                return "";
+            if (el.ValueKind != JsonValueKind.String)
+                throw new InvalidDataException($"{source} field '{field}' must be a string.");
+            return (el.GetString() ?? "").Trim();
+        }
+    }
+}

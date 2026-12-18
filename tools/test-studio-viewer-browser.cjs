@@ -345,11 +345,74 @@ async function dispatchStageSwipe(page, direction) {
       const creations = makeSampleCreations();
       let failComicPage2 = run.phone;
       const regenRequests = [];
+      const feedbackRequests = [];
 
       await context.route('**/*', (route) => {
         const req = route.request();
         const url = new URL(req.url());
         if (url.origin !== new URL(base).origin) return route.abort();
+        const fbStartMatch = /^\/api\/admin\/studio\/creations\/([^/]+)\/feedback$/.exec(url.pathname);
+        if (fbStartMatch && req.method() === 'POST') {
+          const creation = creations.find((d) => d.id === decodeURIComponent(fbStartMatch[1]));
+          const body = JSON.parse(req.postData() || '{}');
+          feedbackRequests.push(body);
+          if (!creation) {
+            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Image creation not found.' }) });
+          }
+          creation._pendingFeedback = { feedbackJobId: 'fb-test-01', body };
+          return route.fulfill({
+            status: 202,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              feedbackJobId: 'fb-test-01',
+              creationId: creation.id,
+              status: 'running',
+              stage: 'reviewing',
+              stageDetail: 'Requesting feedback from 1 model...',
+              reviewsDone: 0,
+              reviewsTotal: (body.reviewerModels || []).length,
+              creation,
+            }),
+          });
+        }
+        const fbPollMatch = /^\/api\/admin\/studio\/creations\/([^/]+)\/feedback\/([^/]+)$/.exec(url.pathname);
+        if (fbPollMatch && req.method() === 'GET') {
+          const creation = creations.find((d) => d.id === decodeURIComponent(fbPollMatch[1]));
+          if (!creation) {
+            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Image creation not found.' }) });
+          }
+          if (creation._pendingFeedback) {
+            const fbBody = creation._pendingFeedback.body;
+            creation.details.sections.push({
+              title: 'Reader Feedback & Revision',
+              badge: `${(fbBody.reviewerModels || []).length} reviewer · Gemini 4 Neon`,
+              blocks: [
+                { type: 'kv', items: [['Input mode', fbBody.inputMode], ['LLM cost', '$0.0310']] },
+                { type: 'text', label: 'Blind Reader: Claude Opus 5.5', text: 'Cold read (did they get it?):\nThe Moon attends a zoning hearing.\n\nWhat was awesome:\nThe briefcase detail.' },
+                { type: 'text', label: 'Author Revision Summary (Gemini 4 Neon)', text: 'Made the easement ledger bold and visible on the table.' },
+                { type: 'code', label: 'Revised Prompt / Script', text: 'Revised prompt with larger easement ledger in foreground.' },
+              ],
+            });
+            delete creation._pendingFeedback;
+          }
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              feedbackJobId: fbPollMatch[2],
+              creationId: creation.id,
+              status: 'succeeded',
+              stage: 'done',
+              stageDetail: 'Saved feedback from 1 reviewer and revision.',
+              reviewsDone: 1,
+              reviewsTotal: 1,
+              revisedCreationId: '',
+              creation,
+            }),
+          });
+        }
         const regenStartMatch = /^\/api\/admin\/studio\/creations\/([^/]+)\/regenerate$/.exec(url.pathname);
         if (regenStartMatch && req.method() === 'POST') {
           const creation = creations.find((d) => d.id === decodeURIComponent(regenStartMatch[1]));
@@ -603,8 +666,30 @@ async function dispatchStageSwipe(page, direction) {
         assert.equal(regenRequests[0].shape, '4:1');
         assert.equal(regenRequests[0].detail, 'max');
 
+        // Inline Feedback & revise inside the full-page viewer (blind visual test -> auto-opens Reader Feedback & Revision section).
+        await page.locator('.miv-actions button', { hasText: 'Feedback & revise' }).click();
+        await page.waitForSelector('[data-viewer-feedback="st-sky-01"]');
+        await page.locator('[data-viewer-feedback="st-sky-01"] [data-feedback-mode="st-sky-01"]').selectOption('images_only');
+        await page.locator('[data-viewer-feedback="st-sky-01"] [data-feedback-focus="st-sky-01"]').fill('Check if the zoning joke lands visually without text.');
+        await page.locator('[data-viewer-feedback="st-sky-01"] [data-feedback-submit="st-sky-01"]').click();
+        await page.waitForFunction(() => {
+          const secs = [...document.querySelectorAll('.miv-status details.studio-trace-section')];
+          return secs.some((d) => d.open && d.textContent.includes('Reader Feedback & Revision') && d.textContent.includes('easement ledger'));
+        }, { timeout: 6000 });
+        assert.equal(feedbackRequests.length, 1);
+        assert.equal(feedbackRequests[0].inputMode, 'images_only');
+        assert.equal(feedbackRequests[0].focusInstruction, 'Check if the zoning joke lands visually without text.');
+        assert.ok(feedbackRequests[0].reviewerModels.length >= 1);
+
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
+
+        // Card-level Feedback & revise drawer toggles cleanly and reveals re-render controls when checked.
+        await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Feedback & revise' }).click();
+        await page.waitForSelector('[data-feedback-drawer="st-comic-02"]');
+        await page.locator('[data-feedback-drawer="st-comic-02"] [data-feedback-rerender="st-comic-02"]').check();
+        assert.equal(await page.locator('[data-feedback-drawer="st-comic-02"] [data-feedback-split-writer="st-comic-02"]').isVisible(), true);
+        await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Feedback & revise' }).click();
 
         // Background scroll sync: navigating inside the viewer scrolls the feed behind it,
         // and clicking outside on the backdrop lands cleanly on the viewed card below the sticky header.
@@ -675,8 +760,8 @@ async function dispatchStageSwipe(page, direction) {
         const unchangedScrollY = await page.evaluate(() => window.scrollY);
         assert.ok(Math.abs(unchangedScrollY - scrollBeforeClose) <= 2, `${run.name}: closing without navigating should preserve scrollY (before=${scrollBeforeClose}, after=${unchangedScrollY}).`);
 
-        // Open in composer loads sourcePrompt cleanly.
-        await page.locator('#creation-st-sky-01 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
+        // Feedback completion auto-opened Prompt & reasoning on st-sky-01; Open in composer loads sourcePrompt cleanly.
+        assert.equal(await page.locator('#creation-st-sky-01 .studio-actions button', { hasText: 'Prompt & reasoning' }).getAttribute('aria-expanded'), 'true');
         await Promise.all([
           page.waitForURL((u) => !u.pathname.endsWith('studio.html')),
           page.locator('#creation-st-sky-01 a', { hasText: 'Open in composer' }).click(),
