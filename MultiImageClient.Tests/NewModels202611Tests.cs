@@ -29,6 +29,15 @@ namespace MultiImageClient.Tests
             Assert.Contains(UiJobRunner.KeyGpt26Flare, UiJobRunner.SketchCapableKeys);
             Assert.Equal(32_000, UiJobRunner.MaxPromptCharsFor(UiJobRunner.KeyGpt26Sunburst, false));
             Assert.Equal(32_000, UiJobRunner.MaxPromptCharsFor(UiJobRunner.KeyGpt26Flare, true));
+
+            var sunburstDetail = UiTargetCatalog.GetRequired(UiJobRunner.KeyGpt26Sunburst).Detail;
+            var flareDetail = UiTargetCatalog.GetRequired(UiJobRunner.KeyGpt26Flare).Detail;
+            Assert.Contains("30s", sunburstDetail, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("high quality", sunburstDetail, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("same cost", sunburstDetail, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("small", flareDetail, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("fast", flareDetail, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("same cost", flareDetail, StringComparison.OrdinalIgnoreCase);
         }
 
         [Fact]
