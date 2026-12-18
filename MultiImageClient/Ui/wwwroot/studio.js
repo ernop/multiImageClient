@@ -46,6 +46,8 @@
     configError: "",
     showAllIdeas: false,
     viewerNeedsFeedSync: false,
+    viewerStartItemId: null,
+    viewerNavigated: false,
   };
   const markingSeenCreations = new Set();
   const activeRegenPollers = new Map();
@@ -300,6 +302,48 @@
     listEl.replaceChildren(...rows);
   }
 
+  function stickyHeaderOffset() {
+    const header = document.querySelector("body.studio-page header");
+    return header ? Math.ceil(header.getBoundingClientRect().height) + 12 : 12;
+  }
+
+  function resolveStudioScrollTarget(creationId, pageIndex = null) {
+    if (!creationId) return null;
+    if (pageIndex !== null && state.viewModeByCreation.get(creationId) === "all") {
+      const pageEl = document.getElementById(`creation-${creationId}-page-${pageIndex}`);
+      if (pageEl) return pageEl;
+    }
+    return document.getElementById(`creation-${creationId}`);
+  }
+
+  function scrollElementBelowHeader(target, { smooth = false } = {}) {
+    if (!target) return false;
+    const rect = target.getBoundingClientRect();
+    const top = Math.max(0, Math.round(window.scrollY + rect.top - stickyHeaderOffset()));
+    window.scrollTo({ top, behavior: smooth ? "smooth" : "instant" });
+    return true;
+  }
+
+  function syncBackgroundToViewerItem(item, { focusTarget = false } = {}) {
+    if (!item?.creationId) return false;
+    const target = resolveStudioScrollTarget(item.creationId, item.pageIndex);
+    if (!target) return false;
+    scrollElementBelowHeader(target, { smooth: false });
+    if (focusTarget && typeof target.focus === "function") {
+      target.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
+  function applyImageDimensions(img, page) {
+    const w = Number(page?.width) || 0;
+    const h = Number(page?.height) || 0;
+    if (w > 0 && h > 0) {
+      img.width = w;
+      img.height = h;
+    }
+  }
+
   async function scrollToCreation(creationId) {
     let target = document.getElementById(`creation-${creationId}`);
     if (!target && state.filter !== "all") {
@@ -308,7 +352,7 @@
       target = document.getElementById(`creation-${creationId}`);
     }
     if (target) {
-      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      scrollElementBelowHeader(target, { smooth: true });
     }
   }
 
@@ -879,14 +923,6 @@
             title: "Open the exact full-resolution file in a new tab",
             run: () => { window.open(apiUrl(page.imageUrl), "_blank", "noopener"); },
           },
-          {
-            label: "Jump to card",
-            title: "Close the viewer and scroll to this image creation in the feed",
-            run: () => {
-              studioViewer?.close();
-              scrollToCreation(creation.id);
-            },
-          },
         );
         items.push({
           id: itemId,
@@ -946,11 +982,21 @@
 
   function handleViewerChange(item, isOpen) {
     if (!isOpen) {
+      const didNavigate = state.viewerNavigated;
+      const prevScrollY = window.scrollY;
+      state.viewerStartItemId = null;
+      state.viewerNavigated = false;
       state.viewerRegenItemId = null;
       state.viewerOpenSections.clear();
-      if (state.viewerNeedsFeedSync) {
+      const didRerender = state.viewerNeedsFeedSync;
+      if (didRerender) {
         state.viewerNeedsFeedSync = false;
         renderCreations();
+      }
+      if (item && didNavigate) {
+        syncBackgroundToViewerItem(item, { focusTarget: true });
+      } else if (didRerender) {
+        window.scrollTo({ top: prevScrollY, behavior: "instant" });
       }
       return;
     }
@@ -966,6 +1012,12 @@
       state.pageIndexByCreation.set(item.creationId, item.pageIndex);
       state.viewerNeedsFeedSync = true;
     }
+    if (state.viewerStartItemId && item.id !== state.viewerStartItemId) {
+      state.viewerNavigated = true;
+    }
+    if (state.viewerNavigated) {
+      syncBackgroundToViewerItem(item);
+    }
     const creation = (state.creations || []).find((d) => d.id === item.creationId);
     if (creation && !creation.seenAtUtc && creation.pages?.length && item.pageIndex === creation.pages.length - 1) {
       markCreationSeen(creation, { rerenderFeed: false }).catch((err) => showError(err.message));
@@ -977,7 +1029,10 @@
     const creation = state.creations.find((d) => d.id === creationId);
     if (!creation || !creation.pages?.length) return;
     const clamped = Math.max(0, Math.min(pageIndex, creation.pages.length - 1));
-    studioViewer.open(studioItemId(creation.id, clamped));
+    const itemId = studioItemId(creation.id, clamped);
+    state.viewerStartItemId = itemId;
+    state.viewerNavigated = false;
+    studioViewer.open(itemId);
   }
 
   function attachViewerHoverPrefetch(imgEl, imageUrl) {
@@ -1014,6 +1069,7 @@
     const isRejected = creation.status === "rejected" || creation.status === "failed";
     const card = el("article", `studio-creation${creation.seenAtUtc ? "" : " is-unread"}${isRejected ? " is-rejected" : ""}`);
     card.id = `creation-${creation.id}`;
+    card.tabIndex = -1;
 
     const head = el("div", "studio-creation-head");
     const titleRow = el("div", "studio-creation-title-row");
@@ -1086,6 +1142,7 @@
     } else if (!isMultiPage) {
       const p = pages[0];
       const img = el("img", "studio-media-img");
+      applyImageDimensions(img, p);
       img.src = apiUrl(p.imageUrl);
       img.alt = creation.title;
       img.loading = "lazy";
@@ -1133,9 +1190,12 @@
         const grid = el("div", "studio-variants-grid");
         pages.forEach((take, idx) => {
           const frame = el("div", "studio-page-frame");
+          frame.id = `creation-${creation.id}-page-${idx}`;
+          frame.tabIndex = -1;
           const dims = take.width && take.height ? ` · ${take.width}×${take.height}` : "";
           frame.append(el("div", "studio-page-caption", `${idx + 1}/${pagesCount} · ${formatTakeLabel(creation, take, idx)}${dims}`));
           const img = el("img", "studio-media-img");
+          applyImageDimensions(img, take);
           img.src = apiUrl(take.imageUrl);
           img.alt = `${creation.title} — ${formatTakeLabel(creation, take, idx)}`;
           img.loading = "lazy";
@@ -1148,6 +1208,7 @@
       } else {
         const stage = el("div", "studio-comic-stage");
         const img = el("img", "studio-media-img");
+        applyImageDimensions(img, currentTake);
         img.src = apiUrl(currentTake.imageUrl);
         img.alt = `${creation.title} — ${formatTakeLabel(creation, currentTake, currentIdx)}`;
         img.addEventListener("click", () => openStudioViewer(creation.id, currentIdx));
@@ -1217,8 +1278,11 @@
         const allWrap = el("div", "studio-all-pages");
         creation.pages.forEach((p, idx) => {
           const frame = el("div", "studio-page-frame");
+          frame.id = `creation-${creation.id}-page-${idx}`;
+          frame.tabIndex = -1;
           frame.append(el("div", "studio-page-caption", `Page ${idx + 1}${p.title ? ` · ${p.title}` : ""}`));
           const img = el("img", "studio-media-img");
+          applyImageDimensions(img, p);
           img.src = apiUrl(p.imageUrl);
           img.alt = p.title || `${creation.title} page ${idx + 1}`;
           img.loading = "lazy";
@@ -1231,6 +1295,7 @@
       } else {
         const stage = el("div", "studio-comic-stage");
         const img = el("img", "studio-media-img");
+        applyImageDimensions(img, currentPage);
         img.src = apiUrl(currentPage.imageUrl);
         img.alt = currentPage.title || `${creation.title} page ${currentIdx + 1}`;
         img.addEventListener("click", () => openStudioViewer(creation.id, currentIdx));

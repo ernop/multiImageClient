@@ -266,6 +266,14 @@
     border-radius: 10px;
     margin-bottom: 16px;
     overflow: hidden;
+    scroll-margin-top: 72px;
+  }
+  .studio-creation:focus:not(:focus-visible),
+  .studio-page-frame:focus:not(:focus-visible) {
+    outline: none;
+  }
+  .studio-page-frame {
+    scroll-margin-top: 72px;
   }
   .studio-creation.is-unread {
     border-color: var(--accent);
@@ -863,7 +871,7 @@
 </datalist>
 
 <script src="telemetry.js?v=20261126"></script>
-<script src="viewer.js?v=20261215-viewer-provenance"></script>
-<script src="studio.js?v=20261216-v6"></script>
+<script src="viewer.js?v=20261217-scroll-sync"></script>
+<script src="studio.js?v=20261217-v7"></script>
 </body>
 </html>

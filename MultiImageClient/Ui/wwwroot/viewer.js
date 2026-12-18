@@ -1036,7 +1036,11 @@
       const wasId = currentId;
       currentId = null;
       onChange(items.find((it) => it.id === wasId) || null, false);
-      if (restoreFocus && document.contains(restoreFocus) && typeof restoreFocus.focus === "function") {
+      const activeAfter = document.activeElement;
+      const focusMovedByCaller = Boolean(
+        activeAfter && activeAfter !== document.body && activeAfter !== overlay && !overlay.contains(activeAfter),
+      );
+      if (!focusMovedByCaller && restoreFocus && document.contains(restoreFocus) && typeof restoreFocus.focus === "function") {
         restoreFocus.focus({ preventScroll: true });
       }
       restoreFocus = null;

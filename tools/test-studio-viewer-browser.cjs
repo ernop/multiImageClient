@@ -606,6 +606,75 @@ async function dispatchStageSwipe(page, direction) {
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
 
+        // Background scroll sync: navigating inside the viewer scrolls the feed behind it,
+        // and clicking outside on the backdrop lands cleanly on the viewed card below the sticky header.
+        await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+        await page.locator('#creation-st-sky-01 .studio-media-img').click();
+        await page.waitForFunction(() => !document.querySelector('.miv-overlay').hidden);
+        const startScrollY = await page.evaluate(() => window.scrollY);
+        // Step forward across cards to the last creation (st-multi-04, take 2).
+        for (let step = 0; step < 4; step++) {
+          await page.keyboard.press('ArrowRight');
+        }
+        await page.waitForFunction(() => document.querySelector('.miv-title').textContent.includes('The Afternoon Enters the Treasury'));
+        const scrollWhileOpen = await page.evaluate(() => window.scrollY);
+        assert.ok(scrollWhileOpen > startScrollY + 200, `${run.name}: background feed should scroll while moving inside viewer (start=${startScrollY}, open=${scrollWhileOpen}).`);
+        // Click outside on the backdrop to close.
+        await page.mouse.click(8, 8);
+        await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
+        const landedDesktop = await page.evaluate(() => {
+          const header = document.querySelector('body.studio-page header');
+          const card = document.getElementById('creation-st-multi-04');
+          const hRect = header.getBoundingClientRect();
+          const cRect = card.getBoundingClientRect();
+          const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+          return {
+            scrollY: window.scrollY,
+            maxScroll,
+            headerBottom: hRect.bottom,
+            cardTop: cRect.top,
+            cardBottom: cRect.bottom,
+            activeId: document.activeElement?.id || '',
+          };
+        });
+        assert.ok(landedDesktop.cardTop >= landedDesktop.headerBottom - 2, `${run.name}: landed card should sit below sticky header (cardTop=${landedDesktop.cardTop}, headerBottom=${landedDesktop.headerBottom}).`);
+        assert.ok(
+          landedDesktop.cardTop <= landedDesktop.headerBottom + 40 || Math.abs(landedDesktop.scrollY - landedDesktop.maxScroll) <= 4,
+          `${run.name}: landed card should align near top below sticky header (cardTop=${landedDesktop.cardTop}, headerBottom=${landedDesktop.headerBottom}, scrollY=${landedDesktop.scrollY}/${landedDesktop.maxScroll}).`,
+        );
+        assert.equal(landedDesktop.activeId, 'creation-st-multi-04', `${run.name}: keyboard focus should move to the landed creation card.`);
+
+        // All-pages mode scrolls to the exact page frame navigated to inside the viewer.
+        await page.locator('#creation-st-comic-02 .studio-comic-bar button', { hasText: 'All pages' }).click();
+        await page.locator('#creation-st-comic-02-page-0 .studio-media-img').click();
+        await page.waitForFunction(() => !document.querySelector('.miv-overlay').hidden);
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction(() => document.querySelector('.miv-title').textContent.includes('Mid-Channel'));
+        await page.mouse.click(8, 8);
+        await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
+        const landedAllPages = await page.evaluate(() => {
+          const header = document.querySelector('body.studio-page header');
+          const frame = document.getElementById('creation-st-comic-02-page-1');
+          return {
+            headerBottom: header.getBoundingClientRect().bottom,
+            frameTop: frame.getBoundingClientRect().top,
+            activeId: document.activeElement?.id || '',
+          };
+        });
+        assert.ok(landedAllPages.frameTop >= landedAllPages.headerBottom - 2 && landedAllPages.frameTop <= landedAllPages.headerBottom + 40,
+          `${run.name}: All-pages close should land directly on Page 2 frame (frameTop=${landedAllPages.frameTop}, headerBottom=${landedAllPages.headerBottom}).`);
+        assert.equal(landedAllPages.activeId, 'creation-st-comic-02-page-1');
+
+        // Opening and immediately closing without navigating should preserve exact scroll offset.
+        await page.evaluate(() => window.scrollTo({ top: 220, behavior: 'instant' }));
+        await page.locator('#creation-st-sky-01 .studio-media-img').click();
+        await page.waitForFunction(() => !document.querySelector('.miv-overlay').hidden);
+        const scrollBeforeClose = await page.evaluate(() => window.scrollY);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
+        const unchangedScrollY = await page.evaluate(() => window.scrollY);
+        assert.ok(Math.abs(unchangedScrollY - scrollBeforeClose) <= 2, `${run.name}: closing without navigating should preserve scrollY (before=${scrollBeforeClose}, after=${unchangedScrollY}).`);
+
         // Open in composer loads sourcePrompt cleanly.
         await page.locator('#creation-st-sky-01 .studio-actions button', { hasText: 'Prompt & reasoning' }).click();
         await Promise.all([
@@ -649,6 +718,30 @@ async function dispatchStageSwipe(page, direction) {
 
       await page.goBack();
       await page.waitForFunction(() => document.querySelector('.miv-overlay').hidden);
+      const landedPhone = await page.evaluate(() => {
+        const header = document.querySelector('body.studio-page header');
+        const card = document.getElementById('creation-st-comic-02');
+        const comicBar = card.querySelector('.studio-comic-bar strong')?.textContent || '';
+        const hRect = header.getBoundingClientRect();
+        const cRect = card.getBoundingClientRect();
+        const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        return {
+          scrollY: window.scrollY,
+          maxScroll,
+          headerBottom: hRect.bottom,
+          cardTop: cRect.top,
+          comicBar,
+          activeId: document.activeElement?.id || '',
+        };
+      });
+      assert.ok(landedPhone.scrollY > 100, `${run.name}: phone back-close should scroll feed to st-comic-02 (scrollY=${landedPhone.scrollY}).`);
+      assert.ok(landedPhone.cardTop >= landedPhone.headerBottom - 2, `${run.name}: phone landed card should sit below sticky header (cardTop=${landedPhone.cardTop}, headerBottom=${landedPhone.headerBottom}).`);
+      assert.ok(
+        landedPhone.cardTop <= landedPhone.headerBottom + 40 || Math.abs(landedPhone.scrollY - landedPhone.maxScroll) <= 4,
+        `${run.name}: phone landed card should align below header (cardTop=${landedPhone.cardTop}, headerBottom=${landedPhone.headerBottom}).`,
+      );
+      assert.ok(landedPhone.comicBar.includes('Page 2 of 2'), `${run.name}: phone landed comic card should show synced Page 2 of 2 (got: ${landedPhone.comicBar}).`);
+      assert.equal(landedPhone.activeId, 'creation-st-comic-02');
       assert.deepEqual(errors, []);
       console.log(`PASS ${run.name}: Studio v5 mobile fullscreen, swipe, details, rating, and error retry.`);
       await context.close();
