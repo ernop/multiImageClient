@@ -39,10 +39,10 @@ Facts:
 ### Thinking, references, ratios, transparency, and 8K memory guard
 - Composer `quality` maps to `thinkingConfig.thinkingLevel` on `google3`: `low -> MINIMAL`, `medium`/`high` -> `MEDIUM`, `xhigh`/`max` -> `HIGH`.
 - `GoogleGenerator` and `GeminiPart` skip `part.thought == true` so interim reasoning text or images never enter saved results.
-- `GoogleGenerator` accepts up to `14` ordered reference images; `UiTargetCatalog` sets `MaxInputImages = 14` on `google3`, `google`, and `googlepro` (composer uploads up to `5` including `@Name` character photos).
+- `GoogleGenerator` accepts up to `14` ordered reference images; `UiTargetCatalog` sets `MaxInputImages = 14` on `google3`, `google`, and `googlepro` (composer enforces per-target provider API limits with no global 5-image cap as of 2026-12-18).
 - `UiShapeMapping.GoogleAspect` matches input ratios against all 14 ratios (including `1:4`, `4:1`, `1:8`, `8:1`) when `includeExtremeRatios: true` (`google3`).
 - `CreatedBase64Image`, `TaskProcessResult`, `ImageManager`, and `UiJobRunner` now preserve per-image MIME types so mixed multi-image replies (such as opaque `image/jpeg` + transparent `image/png` layers) save and upload with their exact extension and Content-Type.
-- UI `detail` stays capped at `standard -> 1K`, `high -> 2K`, and `max -> 4K`. `GoogleGenerator` supports `8K` (`$0.3477` estimate) for CLI/direct callers only, protecting the swapless 4 GiB production host (`MemoryHigh = 1024 MiB`) from ~67 MP (~268 MiB RGBA) bitmap spikes and multi-minute calls.
+- UI `detail` supports `standard -> 1K`, `high -> 2K`, `max -> 4K`, and opt-in `ultra -> 8K` (`$0.3477` estimate on `google3`, mapping to `4K` on `google`/`googlepro` and max supported tier on other generators; updated 2026-12-18 by owner decision). Full-size decoding stays serialized through `PixelWorkGate`.
 
 ### Cost estimates (image tokens + 1,000 thinking allowance)
 - `1K`: `$0.0411`

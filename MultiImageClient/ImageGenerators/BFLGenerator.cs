@@ -73,11 +73,19 @@ namespace MultiImageClient
             return res;
         }
 
+        public const int Flux3MaxInputImages = 10;
+
         /// inputImagePath: when set (FLUX.2 / FLUX 3 endpoints), the image is
         ///   sent as conditioning / reference input. FLUX 3 also accepts multiple
         ///   images through inputImagePaths (up to 10).
         public BFLGenerator(ImageGeneratorApiType apiType, string apiKey, int maxConcurrency, string aspectRatio, bool promptUpscaling, int width, int height, MultiClientRunStats stats, string name, string inputImagePath = null, IReadOnlyList<string> inputImagePaths = null, string flux3Resolution = null)
         {
+            if (inputImagePaths != null && inputImagePaths.Count > Flux3MaxInputImages)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(inputImagePaths),
+                    $"BFL FLUX 3 accepts at most {Flux3MaxInputImages} input images; received {inputImagePaths.Count}.");
+            }
             _apiType = apiType;
             _bflClient = new BFLClient(apiKey);
             _bflSemaphore = new SemaphoreSlim(maxConcurrency);

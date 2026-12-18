@@ -53,6 +53,28 @@ test("rejects missing, unknown, malformed, and duplicate fields", () => {
     /duplicate creatingAs/);
 });
 
+test("additive optional fields with defaultValue fill automatically without a version bump", () => {
+  const registry = [
+    ...fields(),
+    {
+      name: "optionalFeature",
+      scope: "browser",
+      defaultValue: () => ({ enabled: false }),
+      read: () => ({ enabled: true }),
+      normalize: (value) => {
+        if (!value || typeof value.enabled !== "boolean") throw new Error("optionalFeature malformed");
+        return { enabled: value.enabled };
+      },
+    },
+  ];
+  const existingDoc = schema.build(fields());
+  const normalized = schema.normalize(existingDoc, registry);
+  assert.deepEqual(normalized.optionalFeature, { enabled: false });
+  assert.throws(
+    () => schema.normalize({ ...existingDoc, optionalFeature: { enabled: "bad" } }, registry),
+    /optionalFeature malformed/);
+});
+
 test("rejects unsupported versions unless an exact migration is supplied", () => {
   const registry = fields();
   const old = { ...schema.build(registry), version: 1, oldName: "ernie" };

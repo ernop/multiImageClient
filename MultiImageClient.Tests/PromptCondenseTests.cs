@@ -118,7 +118,8 @@ public sealed class PromptCondenseTests
         Assert.Contains($"The source has {12_000:N0} characters. ", instruction);
         Assert.Contains($"Aim for about {8_100:N0} characters, about 68% of the source. ", instruction);
         Assert.Contains("Keep requested on-image text word for word. ", instruction);
-        Assert.Contains("Never make the scene dim, murky, or dark unless the source asks for that. ", instruction);
+        Assert.Contains("Keep any lighting the source states. ", instruction);
+        Assert.DoesNotContain("Never make the scene dim", instruction);
         Assert.EndsWith("Return only the condensed prompt.", instruction);
     }
 

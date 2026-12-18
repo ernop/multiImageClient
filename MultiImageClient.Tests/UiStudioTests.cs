@@ -230,7 +230,9 @@ public sealed class UiStudioTests
         }));
         Assert.Throws<InvalidDataException>(() => store.AckFeedback(new long[] { 0 }, null, null));
         Assert.Throws<ArgumentException>(() => UiShapeMapping.GoogleAspect("bogus"));
-        Assert.Throws<ArgumentException>(() => UiShapeMapping.GoogleImageSize("ultra"));
+        Assert.Throws<ArgumentException>(() => UiShapeMapping.GoogleImageSize("bogus-tier"));
+        Assert.Equal("8K", UiShapeMapping.GoogleImageSize("ultra", supports8k: true));
+        Assert.Equal("4K", UiShapeMapping.GoogleImageSize("ultra", supports8k: false));
         Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("st-empty-published", "single", 1) with
         {
             Status = "published",

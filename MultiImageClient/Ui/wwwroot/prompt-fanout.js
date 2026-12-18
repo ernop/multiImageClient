@@ -15,7 +15,10 @@
     root.MultiImagePromptFanout = api;
   }
 })(typeof globalThis === "object" ? globalThis : this, function createPromptFanout() {
-  const MaxVariants = 16;
+  // Browser-memory fuse against accidental Cartesian explosions (e.g. 2^20);
+  // normal large fanouts are confirmed in the UI instead of hard-blocked at 16.
+  const MaxVariants = 1000;
+  const ConfirmAboveVariants = 16;
 
   function combineOption(prefix, option) {
     let text = prefix.text;
@@ -326,6 +329,7 @@
 
   return Object.freeze({
     MaxVariants,
+    ConfirmAboveVariants,
     expand,
     insertTemplate,
   });

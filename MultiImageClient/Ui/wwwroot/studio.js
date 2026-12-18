@@ -710,8 +710,8 @@
     const detailSel = el("select", "studio-select");
     detailSel.dataset.regenDetail = creation.id;
     detailSel.disabled = Boolean(draft.running);
-    for (const tier of ["standard", "high", "max"]) {
-      const opt = el("option", null, tier);
+    for (const tier of ["standard", "high", "max", "ultra"]) {
+      const opt = el("option", null, tier === "ultra" ? "ultra (8K on Nano Banana 3)" : tier);
       opt.value = tier;
       if (tier === draft.detail) opt.selected = true;
       detailSel.append(opt);
@@ -1066,8 +1066,8 @@
     const detSel = el("select", "studio-select");
     detSel.dataset.feedbackDetail = creation.id;
     detSel.disabled = Boolean(draft.running);
-    for (const tier of ["standard", "high", "max"]) {
-      const opt = el("option", null, tier);
+    for (const tier of ["standard", "high", "max", "ultra"]) {
+      const opt = el("option", null, tier === "ultra" ? "ultra (8K on Nano Banana 3)" : tier);
       opt.value = tier;
       if (tier === draft.detail) opt.selected = true;
       detSel.append(opt);

@@ -238,11 +238,6 @@ namespace MultiImageClient
                                 rawResponse = result.RawResponse;
                                 replacement = result.ResultPrompt;
                                 failure = result.Error;
-                                if (!directed && failure.Length == 0 && ClaudeService.DidClaudeRefuse(replacement))
-                                {
-                                    failure = $"{def.Label} refused to edit this prompt: {replacement}";
-                                    replacement = "";
-                                }
                             }
                             catch (Exception ex)
                             {
@@ -435,14 +430,6 @@ namespace MultiImageClient
                                 condensed = failure.Length == 0
                                     ? result.ResultPrompt.Replace("\r\n", "\n").Replace('\r', '\n').Trim()
                                     : "";
-                                // A refusal phrase the source already contains can be
-                                // ordinary prompt text.
-                                if (failure.Length == 0
-                                    && ClaudeService.DidClaudeRefuse(condensed)
-                                    && !ClaudeService.DidClaudeRefuse(prompt))
-                                {
-                                    failure = $"{modelLabel} refused to condense this prompt: {condensed}";
-                                }
                                 if (failure.Length == 0)
                                 {
                                     failure = UiJobRunner.DescribeCondensedPromptProblem(condensed, plan, modelLabel) ?? "";

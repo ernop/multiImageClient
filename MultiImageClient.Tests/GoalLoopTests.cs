@@ -740,11 +740,14 @@ namespace MultiImageClient.Tests
         }
 
         [Fact]
-        public void MaxTurnsIsBounded()
+        public void MaxTurnsRequiresPositiveIntegerWithNoArbitraryCeiling()
         {
             Assert.Equal(6, UiGoalLoopPlanner.ValidateMaxTurns(6));
+            Assert.Equal(50, UiGoalLoopPlanner.ValidateMaxTurns(50));
             Assert.Throws<InvalidDataException>(() => UiGoalLoopPlanner.ValidateMaxTurns(0));
-            Assert.Throws<InvalidDataException>(() => UiGoalLoopPlanner.ValidateMaxTurns(UiGoalLoopPlanner.MaxTurnsCap + 1));
+            Assert.Throws<InvalidDataException>(() => UiGoalLoopPlanner.ValidateMaxTurns(-1));
+            Assert.Equal("AA", UiGoalLoopSources.Label(26));
+            Assert.Equal("Critic 10", UiGoalLoopCritics.Label(9));
         }
     }
 
@@ -1337,8 +1340,9 @@ namespace MultiImageClient.Tests
             Assert.Equal(("gpt2", (string?)null), (only.Key, only.Source));
             Assert.Equal("C", UiGoalLoopSources.Label(2));
             Assert.True(UiGoalLoopSources.IsValid("H"));
+            Assert.True(UiGoalLoopSources.IsValid("AB"));
             Assert.False(UiGoalLoopSources.IsValid("a"));
-            Assert.False(UiGoalLoopSources.IsValid("AB"));
+            Assert.False(UiGoalLoopSources.IsValid(""));
         }
     }
 
@@ -1376,7 +1380,8 @@ namespace MultiImageClient.Tests
             Assert.Contains("will NOT see the prompts", UiGoalLoopProtocol.CriticSystemPrompt);
             Assert.Equal("Critic 1", UiGoalLoopCritics.Label(0));
             Assert.Equal("Critic 6", UiGoalLoopCritics.Label(5));
-            Assert.Throws<System.ArgumentOutOfRangeException>(() => UiGoalLoopCritics.Label(6));
+            Assert.Equal("Critic 7", UiGoalLoopCritics.Label(6));
+            Assert.Throws<System.ArgumentOutOfRangeException>(() => UiGoalLoopCritics.Label(-1));
         }
 
         [Fact]

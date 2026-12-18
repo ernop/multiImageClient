@@ -18,7 +18,7 @@
 //   });
 //   viewer.open(id); viewer.close(); viewer.isOpen(); viewer.refresh();
 //
-// Contract (see .cursor/rules/atomic-preloading-viewers.mdc): the visible
+// Contract (see AGENTS.md — Atomic Preloading Viewers): the visible
 // pixels and every item-specific chrome field always describe the same item.
 // On every selection the previous pixels are dropped first, the target's own
 // card thumb (or a wordless pulsing fill) is painted together with its chrome

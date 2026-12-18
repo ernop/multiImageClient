@@ -159,7 +159,6 @@ Re-render a promising prompt to examine variability when a conclusion depends on
 One or two examples do not establish a source's general reliability or a causal explanation of its behavior.
 You may return to an earlier prompt by writing it in full and naming the earlier turn in your rationale.
 Explain options using concise public rationales. Do not narrate private thought processes.
-Default to clear daytime lighting unless the goal asks otherwise.
 
 Evaluation:
 Inspect every supplied image. For each criterion use met/partial/missing/uncertain, visible evidence, and confidence low/medium/high.
@@ -319,7 +318,7 @@ Use rubricConcerns='none' when the goal interpretation needs no correction.
                     OneOf(c.Scope, path + ".scope", "full", "component");
                     if (c.Scope == "component") Require(c.ComponentGoal, path + ".componentGoal");
                     if (c.Quality != null) OneOf(c.Quality, path + ".quality", "low", "medium", "high", "xhigh", "max");
-                    if (c.Detail != null) OneOf(c.Detail, path + ".detail", "standard", "high", "max");
+                    if (c.Detail != null) OneOf(c.Detail, path + ".detail", "standard", "high", "max", "ultra");
                     if (c.Sources != null)
                     {
                         Strings(c.Sources, 1, 8, path + ".sources");
@@ -401,7 +400,7 @@ Use rubricConcerns='none' when the goal interpretation needs no correction.
                             throw new JsonException("plannedCandidate selects a source outside this loop");
                         if (Rank(plannedCandidate.Quality, "low", "medium", "high", "xhigh", "max")
                             > Rank(loop.Quality, "low", "medium", "high", "xhigh", "max")
-                            || Rank(plannedCandidate.Detail, "standard", "high", "max") > Rank(loop.Detail, "standard", "high", "max"))
+                            || Rank(plannedCandidate.Detail, "standard", "high", "max", "ultra") > Rank(loop.Detail, "standard", "high", "max", "ultra"))
                             throw new JsonException("experiments cannot exceed the operator's quality or detail settings");
                     }
                 }

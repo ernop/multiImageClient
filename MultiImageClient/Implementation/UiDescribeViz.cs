@@ -118,7 +118,6 @@ namespace MultiImageClient
             if (string.IsNullOrWhiteSpace(info.SourceJobId)
                 || info.SourceJobId.Length > 64
                 || info.SourceInputIndex < 0
-                || info.SourceInputIndex >= UiJobRunner.MaxInputImages
                 || !UiJobRunner.IsDescribeKey(info.DescriberKey)
                 || string.IsNullOrWhiteSpace(info.DescriberLabel)
                 || info.DescriberLabel.Length > 160

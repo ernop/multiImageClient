@@ -441,7 +441,7 @@ public class IdeogramV45ApiTests
             GeneratorPresentation.UiContactSheetLabel(
                 UiJobRunner.KeyIdeogramV45,
                 "Ideogram 4.5 generate · quality high · auto size"));
-        Assert.Equal(1 + IdeogramClient.IdeogramV45MaxReferenceImages, UiJobRunner.MaxInputImages);
+        Assert.Equal(1 + IdeogramClient.IdeogramV45MaxReferenceImages, UiTargetCatalog.Find(UiJobRunner.KeyIdeogramV45)!.MaxInputImages);
     }
 
     private static decimal Cost(IdeogramV45Quality? quality, bool edit = false)

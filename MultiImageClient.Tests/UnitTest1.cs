@@ -306,9 +306,29 @@ public class GrokImagine2Tests
     }
 
     [Fact]
-    public void ComposerAcceptsFiveInputsForGrok20()
+    public void TargetCatalogDeclaresTruePerProviderInputImageLimits()
     {
-        Assert.Equal(5, UiJobRunner.MaxInputImages);
+        Assert.Equal(5, UiTargetCatalog.Find(UiJobRunner.KeyGrokApiPro)!.MaxInputImages);
+        Assert.Equal(GptImage2EditGenerator.MaxInputImages, UiTargetCatalog.Find(UiJobRunner.KeyGpt26Sunburst)!.MaxInputImages);
+        Assert.Equal(16, GptImage2EditGenerator.MaxInputImages);
+        Assert.Equal(GoogleGenerator.MaxInputImages, UiTargetCatalog.Find(UiJobRunner.KeyGoogle3)!.MaxInputImages);
+        Assert.Equal(BFLGenerator.Flux3MaxInputImages, UiTargetCatalog.Find(UiJobRunner.KeyBflFlux3)!.MaxInputImages);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new GptImage2EditGenerator(
+            "unused", 1, Enumerable.Repeat("a.png", 17), "1024x1024", OpenAIGPTImageOneQuality.high, new MultiClientRunStats(), "ui"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new BFLGenerator(
+            ImageGeneratorApiType.BFLFlux3, "unused", 1, "1:1", false, 1024, 1024, new MultiClientRunStats(), "ui",
+            inputImagePaths: Enumerable.Repeat("a.png", 11).ToArray()));
+
+        var geminiCfg = GeminiVisionDescriber.GenerationConfig(GeminiVisionDescriber.NeonModel, maxTokens: 0, temperature: 0.2f, requestJsonOutput: true);
+        Assert.False(geminiCfg.ContainsKey("maxOutputTokens"));
+        var claudePayload = ClaudeVisionDescriber.BuildPayload(
+            ClaudeVisionDescriber.DefaultModel,
+            new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A },
+            "describe",
+            maxTokens: 0,
+            temperature: 0.2f);
+        Assert.Equal(ManagerCatalog.FindByKeyOrModel(ClaudeVisionDescriber.DefaultModel)!.MaxOutputTokens, claudePayload["max_tokens"]);
     }
 }
 

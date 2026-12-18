@@ -371,10 +371,7 @@ namespace MultiImageClient
         private static string SanitizeMeaning(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return "";
-            var cleaned = new string(raw.Where(ch => !char.IsControl(ch)).ToArray()).Trim();
-            return cleaned.Length > UiJobRunner.SketchComposerMeaningMaxChars
-                ? cleaned[..UiJobRunner.SketchComposerMeaningMaxChars].TrimEnd()
-                : cleaned;
+            return new string(raw.Where(ch => !char.IsControl(ch)).ToArray()).Trim();
         }
     }
 }

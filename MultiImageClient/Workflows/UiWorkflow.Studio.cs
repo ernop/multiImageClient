@@ -440,9 +440,9 @@ namespace MultiImageClient
 
                 var detail = (req.Detail ?? "").Trim().ToLowerInvariant();
                 if (detail.Length == 0)
-                    return RejectStudio(ctx, 400, "missing_detail", "detail is required (standard, high, or max).");
-                if (detail is not ("standard" or "high" or "max"))
-                    return RejectStudio(ctx, 400, "invalid_detail", "detail must be standard, high, or max.");
+                    return RejectStudio(ctx, 400, "missing_detail", $"detail is required ({string.Join(", ", UiShapeMapping.Details)}).");
+                if (!UiShapeMapping.IsKnownDetail(detail))
+                    return RejectStudio(ctx, 400, "invalid_detail", $"detail must be {string.Join(", ", UiShapeMapping.Details)}.");
 
                 if (req.SourcePageNum.HasValue && req.SourcePageNum.Value <= 0)
                     return RejectStudio(ctx, 400, "invalid_source_page_num", "sourcePageNum must be >= 1 when specified.");

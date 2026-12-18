@@ -265,8 +265,8 @@ namespace MultiImageClient
                     return (false, null, "unknown_shape", $"Unknown shape '{shape}'. Expected positive integer W:H or one of: {string.Join(", ", UiShapeMapping.Shapes)}.");
 
                 detail = (req.Detail ?? "").Trim().ToLowerInvariant();
-                if (detail is not ("standard" or "high" or "max"))
-                    return (false, null, "invalid_detail", "detail must be standard, high, or max.");
+                if (!UiShapeMapping.IsKnownDetail(detail))
+                    return (false, null, "invalid_detail", $"detail must be {string.Join(", ", UiShapeMapping.Details)}.");
 
                 if (string.Equals(creation.Kind, "comic", StringComparison.Ordinal))
                 {

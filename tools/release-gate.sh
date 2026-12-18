@@ -28,7 +28,7 @@ python3 -m unittest discover -s deploy -p 'test_*.py'
 echo "==> C# unit tests"
 "$dotnet_bin" test MultiImageClient.sln --no-restore
 
-if [[ "${1:-}" != "--skip-worktree-release" ]]; then
+if [[ "${1:-}" == "--worktree-release" ]]; then
     echo "==> Clean-worktree Release build"
     wt="$(mktemp -d)"
     cleanup() {

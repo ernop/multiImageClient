@@ -28,7 +28,14 @@ namespace MultiImageClient
     public static class UiShapeMapping
     {
         public static readonly string[] Shapes = { "auto", "square", "landscape", "portrait", "wide", "tall" };
-        public static readonly string[] Details = { "standard", "high", "max" };
+        public static readonly string[] Details = { "standard", "high", "max", "ultra" };
+
+        public static bool IsKnownDetail(string? detail)
+        {
+            if (string.IsNullOrWhiteSpace(detail)) return false;
+            var normalized = detail.Trim().ToLowerInvariant();
+            return Array.IndexOf(Details, normalized) >= 0;
+        }
         private static readonly Regex AspectRatioRegex = new(@"\A([1-9]\d*):([1-9]\d*)\z", RegexOptions.Compiled);
 
         private static readonly (string Name, int Width, int Height)[] IdeogramV464kResolutions =
@@ -194,19 +201,19 @@ namespace MultiImageClient
                 ("auto", _) => "auto",
                 ("square", "standard") => "1024x1024",
                 ("square", "high") => "2048x2048",
-                ("square", "max") => "2880x2880",
+                ("square", "max" or "ultra") => "2880x2880",
                 ("landscape", "standard") => "1536x1024",
                 ("landscape", "high") => "2304x1536",
-                ("landscape", "max") => "3216x2144",
+                ("landscape", "max" or "ultra") => "3216x2144",
                 ("portrait", "standard") => "1024x1536",
                 ("portrait", "high") => "1536x2304",
-                ("portrait", "max") => "2144x3216",
+                ("portrait", "max" or "ultra") => "2144x3216",
                 ("wide", "standard") => "1536x864",
                 ("wide", "high") => "2560x1440",
-                ("wide", "max") => "3824x2144",
+                ("wide", "max" or "ultra") => "3824x2144",
                 ("tall", "standard") => "864x1536",
                 ("tall", "high") => "1440x2560",
-                ("tall", "max") => "2144x3824",
+                ("tall", "max" or "ultra") => "2144x3824",
                 _ => "auto",
             };
         }
@@ -216,7 +223,7 @@ namespace MultiImageClient
             var targetPixels = normalizedDetail switch
             {
                 "high" => 4194304,
-                "max" => GptImage2Generator.SizeMaxPixels,
+                "max" or "ultra" => GptImage2Generator.SizeMaxPixels,
                 _ => 1048576,
             };
             var (width, height) = SizeMatchingInput(
@@ -361,7 +368,7 @@ namespace MultiImageClient
         /// verified 2K or 4K multiple-of-32 dimensions.
         public static string IdeogramV46Size(string shape, string detail)
         {
-            var is4k = Norm(detail, Details) == "max";
+            var is4k = Norm(detail, Details) is "max" or "ultra";
             if (TryParseAspectRatio(shape, out var rw, out var rh))
             {
                 return is4k
@@ -408,7 +415,7 @@ namespace MultiImageClient
             return d switch
             {
                 "standard" => "1k",
-                "max" => "4k",
+                "max" or "ultra" => "4k",
                 _ => "2k",
             };
         }
@@ -567,13 +574,14 @@ namespace MultiImageClient
         }
 
         /// Gemini imageConfig.imageSize ("K" must be uppercase). 1K and 2K
-        /// cost the same tokens; 4K is pricier.
-        public static string GoogleImageSize(string detail)
+        /// cost the same tokens; 4K and 8K (Nano Banana 3 only) are pricier.
+        public static string GoogleImageSize(string detail, bool supports8k = false)
         {
             return Norm(detail, Details) switch
             {
                 "high" => "2K",
                 "max" => "4K",
+                "ultra" => supports8k ? "8K" : "4K",
                 _ => "1K",
             };
         }

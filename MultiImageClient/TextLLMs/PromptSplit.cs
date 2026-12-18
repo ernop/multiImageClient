@@ -60,14 +60,13 @@ namespace MultiImageClient
         public const string Purpose = "split";
         public const string ModelKey = ManagerCatalog.KeyGemini4Neon;
         public const int MaxSourceChars = 100_000;
-        public const int MaxTitleChars = 80;
-        public const int MaxReasonChars = 1_000;
         // No image target accepts a longer prompt than the GPT image models.
         public const int MaxPartChars = GptImage2Generator.MaxPromptChars;
         // Safe default when splitting before choosing specific child image targets
         // (fits Ideogram 4.5/4.6, Recraft V4.x, Grok, FLUX 3, and GPT Image).
         public const int DefaultUnconstrainedPartBudget = 10_000;
         public const int MinPartChars = UiJobRunner.MinCondensedPromptChars;
+        // Shared-host concurrency guards preventing runaway parallel split calls.
         public const int MaxConcurrentSplitsPerAccount = 8;
         public const int MaxConcurrentSplits = 16;
 
@@ -99,7 +98,7 @@ namespace MultiImageClient
               "reason": "<one to three sentences that tell the user why you chose this number of images>",
               "shape": "<positive integer aspect ratio formatted as W:H, or auto>",
               "images": [
-                { "title": "<a short name for this image's part, one line, at most 80 characters>", "prompt": "<the complete prompt for this image>" }
+                { "title": "<a short one-line name for this image's part>", "prompt": "<the complete prompt for this image>" }
               ]
             }
 
@@ -465,10 +464,6 @@ namespace MultiImageClient
                     throw new InvalidDataException($"{source} must give imageCount as a whole number >= {lowest}.");
                 }
                 var reason = RequireText(root, "reason", source);
-                if (reason.Length > MaxReasonChars)
-                {
-                    throw new InvalidDataException($"{source} has a reason longer than {MaxReasonChars:N0} characters.");
-                }
                 string? suggestedShape = null;
                 if (root.TryGetProperty("shape", out var shapeElement) && shapeElement.ValueKind != JsonValueKind.Null)
                 {
@@ -516,9 +511,9 @@ namespace MultiImageClient
                     }
                     RequireExactFields(image, where, "title", "prompt");
                     var title = RequireText(image, "title", where);
-                    if (title.Length > MaxTitleChars || title.Any(char.IsControl))
+                    if (title.Any(char.IsControl))
                     {
-                        throw new InvalidDataException($"{where} needs a one-line title of at most {MaxTitleChars} characters.");
+                        throw new InvalidDataException($"{where} needs a one-line title with no control characters.");
                     }
                     var prompt = UiJobRunner.PromptFromFormField(RequireText(image, "prompt", where));
                     if (prompt.EnumerateRunes().Count() > MaxPartChars)
@@ -661,10 +656,8 @@ namespace MultiImageClient
                 || split.Index < 1
                 || split.Index > split.Count
                 || string.IsNullOrWhiteSpace(split.Title)
-                || split.Title.Length > MaxTitleChars
                 || string.IsNullOrWhiteSpace(split.Model)
-                || string.IsNullOrWhiteSpace(split.Reason)
-                || split.Reason.Length > MaxReasonChars)
+                || string.IsNullOrWhiteSpace(split.Reason))
             {
                 throw new InvalidDataException(
                     $"Split metadata is invalid: exchange '{split.ExchangeId}', part {split.Index} of {split.Count}.");

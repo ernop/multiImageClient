@@ -57,7 +57,6 @@ namespace MultiImageClient
         public const int MaxMatchedPrompts = 40;
         public const int MaxPromptCorpusChars = 48000;
         public const int MaxSinglePromptChars = 3000;
-        public const int MaxNotesChars = 2000;
 
         private static readonly ConcurrentDictionary<string, byte> RunningSyntheses = new(StringComparer.Ordinal);
 
@@ -77,8 +76,7 @@ namespace MultiImageClient
             2. Describe only enduring visual traits an image model can draw: apparent age, build, face, hair, eyes, skin, signature clothing or accessories for characters and animals; layout, architecture, materials, surroundings, and landmarks for places; shape, material, color, size, and markings for things.
             3. Leave out scene-specific actions, poses, camera directions, art styles, and one-off outfits. When prompts disagree, prefer the traits that recur most, and mention the conflict in "summary".
             4. Never invent traits that the prompts and notes do not support.
-            5. Stay between 25 and 90 words, in plain concrete language.
-            6. Favor clear, bright, readable visual details and natural balanced color. Do not add dim, murky, gloomy, or dark atmosphere unless the evidence defines the subject that way.
+            5. Keep the description concise, concrete, and in plain language.
             """;
 
         public static object BuildCatalogPayload(Settings settings)
@@ -90,7 +88,7 @@ namespace MultiImageClient
                 maxNameChars = UiCommunityStore.MaxSubjectTagNameChars,
                 maxQueryChars = UiCommunityStore.MaxSubjectTagQueryChars,
                 maxDescriptionChars = UiCommunityStore.MaxSubjectTagDescriptionChars,
-                maxNotesChars = MaxNotesChars,
+                maxNotesChars = (int?)null,
                 describePhotoAvailable = hasGoogle,
                 describePhotoProblem = hasGoogle ? "" : "Set GoogleGeminiApiKey in settings.json to describe photos.",
                 describePhotoModel = GeminiVisionDescriber.DefaultModel,
@@ -331,10 +329,6 @@ namespace MultiImageClient
             var normalizedKind = UiCommunityStore.NormalizeSubjectKind(kind);
             var terms = ExtractSearchTerms(displayName, searchQuery);
             notes = (notes ?? "").Trim();
-            if (notes.Length > MaxNotesChars)
-            {
-                throw new InvalidDataException($"Notes exceed the {MaxNotesChars}-character limit.");
-            }
             if (matchedPrompts.Count == 0 && notes.Length == 0)
             {
                 throw new InvalidDataException(

@@ -79,11 +79,17 @@ test("syntax errors and excessive combinations fail closed", () => {
   const allEmpty = fanout.expand("A fox {| | }");
   assert.match(allEmpty.error, /non-empty option/);
 
-  const tooMany = fanout.expand("{1|2|3|4|5} {a|b|c|d}");
-  assert.equal(tooMany.active, true);
-  assert.equal(tooMany.count, 20);
-  assert.match(tooMany.error, /expands to 20 variants \(maximum 16\)/);
-  assert.deepEqual(tooMany.variants, []);
+  const twenty = fanout.expand("{1|2|3|4|5} {a|b|c|d}");
+  assert.equal(twenty.active, true);
+  assert.equal(twenty.error, "");
+  assert.equal(twenty.count, 20);
+  assert.equal(twenty.variants.length, 20);
+
+  const runaway = fanout.expand("{1|2|3|4|5|6|7|8|9|10} {a|b|c|d|e|f|g|h|i|j} {x|y|z|w|v|u|t|s|r|q|p}");
+  assert.equal(runaway.active, true);
+  assert.equal(runaway.count, 1100);
+  assert.match(runaway.error, /expands to 1100 variants \(maximum 1000\)/);
+  assert.deepEqual(runaway.variants, []);
 });
 
 test("insertTemplate wraps selected text or inserts a starter group", () => {

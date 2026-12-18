@@ -6,6 +6,10 @@ Date: 2026-12-10 (updated 2026-12-16)
 
 Provide an owner-only (`ernie`) mobile-friendly subpage (`studio.html`) inside MultiImageClient (shared across local, AVE, and Vibecoders) where Overseer's periodic **AI Art Studio** publishes single images (with optional descriptor edits) and multi-page comics, displays canonical `llm-kit` writer/reviser/image-tool provenance and generalized source badges, lets Ernest regenerate any image creation inline with a chosen image model and optional prompt edit, and lets him submit new seed ideas, ratings, and replies on the go without notifications.
 
+## Requirements Discipline
+
+Follow the SpaceX 5-step requirements system in `../AGENTS.md` (`## Requirements System (SpaceX 5-Step Algorithm)`): question every rule, cap, default, and prompt directive across both `miic` Studio and Overseer (`~/proj/mybrowser/utilities/overseer/`); attach a named owner or physical/security constraint; delete unvalidated limits instead of preserving or optimizing them.
+
 ## Security and Storage Contract
 
 | Requirement | Settled Behavior |

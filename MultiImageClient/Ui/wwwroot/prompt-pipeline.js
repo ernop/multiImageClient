@@ -3,9 +3,7 @@
 // selection, and feed split/rewrite/describe-viz round-trip controls.
 // Loaded as a classic script after app.js; shares composer globals and helpers.
 
-const Stage1MaxPersonalPresets = 20;
 const Stage1TrayStorageKey = "mic_stage1_tray_v1";
-const Stage1TrayMaxSaved = 8;
 const Stage1DefaultDescribeVisualizer = "gpt26-flare";
 const Stage1DefaultDescribePriority = [
   "describe-openai",
@@ -545,10 +543,6 @@ function saveStage1PersonalPreset(mode) {
   if (existingIdx >= 0) {
     list[existingIdx] = { name, text };
   } else {
-    if (list.length >= Stage1MaxPersonalPresets) {
-      stage1Error.textContent = `You can save at most ${Stage1MaxPersonalPresets} presets here. Delete one first.`;
-      return;
-    }
     list.push({ name, text });
   }
   try {
@@ -1175,7 +1169,6 @@ function saveStage1TraySnapshot() {
           editedTextsByKey,
           excludedKeys,
         });
-        if (items.length >= Stage1TrayMaxSaved) break;
         continue;
       }
       if ((card.status !== "ready" && card.status !== "running") || !card.exchangeId) continue;
@@ -1201,7 +1194,6 @@ function saveStage1TraySnapshot() {
         batchCount: card.kind === "rewrite" ? (card.batchCount || 0) : 0,
         startedAt: card.startedAt || Date.now(),
       });
-      if (items.length >= Stage1TrayMaxSaved) break;
     }
     if (!items.length) {
       sessionStorage.removeItem(Stage1TrayStorageKey);
@@ -1296,7 +1288,7 @@ async function hydrateSavedStage1Tray() {
   const availableGenKeys = new Set(
     generators.filter((g) => g.kind !== "describe" && g.available).map((g) => g.key));
   const fallbackGens = checkedGeneratorKeys().filter((key) => !isDescribeGenKey(key));
-  for (let i = Math.min(saved.length, Stage1TrayMaxSaved) - 1; i >= 0; i--) {
+  for (let i = saved.length - 1; i >= 0; i--) {
     const entry = saved[i];
     if (!entry || typeof entry !== "object") continue;
     if (entry.kind === "describe") {

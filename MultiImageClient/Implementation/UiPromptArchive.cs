@@ -109,7 +109,6 @@ namespace MultiImageClient
     {
         public const string FileName = "prompt-archive.sqlite3";
         private const string SchemaVersion = "1";
-        private const int MaxPageSize = 100;
         private const int MaxRandomCount = 50;
         private const int MaxDetailOccurrences = 200;
 
@@ -390,8 +389,8 @@ namespace MultiImageClient
             int pageSize = 25)
         {
             if (page < 1) throw new InvalidDataException("page must be at least 1.");
-            if (pageSize < 1 || pageSize > MaxPageSize)
-                throw new InvalidDataException($"pageSize must be between 1 and {MaxPageSize}.");
+            if (pageSize < 1)
+                throw new InvalidDataException("pageSize must be at least 1.");
             var normalizedSort = string.IsNullOrWhiteSpace(sort) ? "newest" : sort.Trim().ToLowerInvariant();
             if (!AllowedSorts.Contains(normalizedSort))
                 throw new InvalidDataException($"Unsupported sort '{sort}'.");

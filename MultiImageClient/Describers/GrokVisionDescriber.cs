@@ -28,7 +28,7 @@ namespace MultiImageClient
 
         public string GetModelName() => _model;
 
-        public async Task<string> DescribeImageAsync(byte[] imageBytes, string prompt, int maxTokens = 512, float temperature = 0.8f)
+        public async Task<string> DescribeImageAsync(byte[] imageBytes, string prompt, int maxTokens = 0, float temperature = 0.8f)
         {
             // The data URI must carry the bytes' true type — UI describe inputs
             // can be JPEG or WEBP, not just PNG.
@@ -48,12 +48,14 @@ namespace MultiImageClient
                         },
                     },
                 },
-                ["max_output_tokens"] = maxTokens,
                 ["temperature"] = temperature,
                 ["store"] = false,
             };
-            // grok-4.6 and grok-4.7 reasoning defaults to high and shares the
-            // output cap. Low effort keeps JSON captions inside DescribeMaxTokens.
+            if (maxTokens > 0)
+            {
+                payload["max_output_tokens"] = maxTokens;
+            }
+            // Low reasoning effort keeps image descriptions fast without long thinking dumps.
             if (_model.StartsWith("grok-4.6", StringComparison.Ordinal)
                 || _model.StartsWith("grok-4.7", StringComparison.Ordinal))
             {

@@ -92,13 +92,20 @@
     return names;
   }
 
-  function requireExactDocumentFields(raw, fieldNames) {
+  function requireDocumentFields(raw, fields) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
       throw new Error("configuration must be an object");
     }
-    const expected = new Set(["format", "version", ...fieldNames]);
+    const fieldByName = new Map(fields.map((field) => [field.name, field]));
+    const expected = new Set(["format", "version", ...fieldByName.keys()]);
     const actual = Object.keys(raw);
-    const missing = [...expected].filter((key) => !Object.hasOwn(raw, key));
+    const missing = [...expected].filter((key) => {
+      if (Object.hasOwn(raw, key)) return false;
+      const descriptor = fieldByName.get(key);
+      // Additive optional fields declaring defaultValue fill automatically on
+      // load/import without forcing a new schema version + migrator.
+      return !(descriptor && Object.hasOwn(descriptor, "defaultValue"));
+    });
     const unknown = actual.filter((key) => !expected.has(key));
     if (missing.length || unknown.length) {
       const details = [
@@ -119,7 +126,7 @@
   }
 
   function normalize(raw, fields, migrate) {
-    const names = assertRegistry(fields);
+    assertRegistry(fields);
     let candidate = raw;
     if (candidate?.version !== Version) {
       if (typeof migrate !== "function") {
@@ -128,7 +135,7 @@
       }
       candidate = migrate(candidate, Version);
     }
-    requireExactDocumentFields(candidate, names);
+    requireDocumentFields(candidate, fields);
     if (candidate.format !== Format) {
       throw new Error(`format must be exactly "${Format}"`);
     }
@@ -138,7 +145,10 @@
     }
     const normalized = { format: Format, version: Version };
     for (const field of fields) {
-      normalized[field.name] = field.normalize(candidate[field.name]);
+      const rawValue = Object.hasOwn(candidate, field.name)
+        ? candidate[field.name]
+        : (typeof field.defaultValue === "function" ? field.defaultValue() : field.defaultValue);
+      normalized[field.name] = field.normalize(rawValue);
     }
     return normalized;
   }

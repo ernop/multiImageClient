@@ -41,8 +41,6 @@ const SketchScaleMaxPixels = 4096 * 4096;
 // revised sketch replaces the previous paragraph instead of stacking copies.
 const SketchLegendMarker = "Composition sketch legend:";
 const SketchHistoryDepth = 50;
-const SketchActionLimit = 200;
-const SketchFillActionLimit = 32;
 const SketchStrokePointLimit = 4096;
 const SketchReplayCheckpointGap = 8;
 const SketchReplayMaxBytes = 24 * 1024 * 1024;
@@ -403,7 +401,6 @@ function rebuildSketchLegendFields(meanings) {
     swatch.addEventListener("click", () => setSketchColor(index));
     const meaning = document.createElement("input");
     meaning.type = "text";
-    meaning.maxLength = 120;
     meaning.autocomplete = "off";
     meaning.placeholder = `${color.name} = …`;
     meaning.setAttribute("aria-label", `What the ${color.name} area means`);
@@ -590,21 +587,6 @@ function setSketchActionStatus(message = "", isError = false) {
 }
 
 function commitSketchAction(action, baseImage = null, keepPreview = false) {
-  if (sketchActions.length >= SketchActionLimit) {
-    setSketchActionStatus(
-      `This sketch already has ${SketchActionLimit} actions. Remove or combine actions before drawing more.`,
-      true);
-    renderSketchActions();
-    return false;
-  }
-  if (action.kind === "fill"
-      && sketchActions.filter((candidate) => candidate.kind === "fill").length >= SketchFillActionLimit) {
-    setSketchActionStatus(
-      `This sketch already has ${SketchFillActionLimit} fill actions. Remove one before adding another.`,
-      true);
-    renderSketchActions();
-    return false;
-  }
   rememberSketchState();
   const recorded = {
     ...action,
@@ -837,7 +819,7 @@ function syncSketchActionListChrome() {
     item.querySelector("[data-sketch-layer='back']").disabled = index === 0;
     item.querySelector("[data-sketch-layer='front']").disabled = index === last;
   }
-  el("sketch-action-count").textContent = `${sketchActions.length}/${SketchActionLimit}`;
+  el("sketch-action-count").textContent = `${sketchActions.length}`;
   el("sketch-undo").disabled = sketchHistoryPast.length === 0;
   el("sketch-redo").disabled = sketchHistoryFuture.length === 0;
 }
@@ -2080,12 +2062,6 @@ async function importImageIntoSketch(file) {
     setSketchActionStatus("Clipboard or file is not an image.", true);
     return;
   }
-  if (sketchActions.length >= SketchActionLimit) {
-    setSketchActionStatus(
-      `This sketch already has ${SketchActionLimit} actions. Remove or combine actions before pasting.`,
-      true);
-    return;
-  }
   let bitmap;
   try {
     bitmap = await createImageBitmap(file);
@@ -2349,12 +2325,6 @@ function extractDominantSketchColors() {
 }
 
 function commitSketchRegenTemplateMap() {
-  if (sketchActions.length >= SketchActionLimit) {
-    setSketchActionStatus(
-      `This sketch already has ${SketchActionLimit} actions. Remove or combine actions before drawing more.`,
-      true);
-    return;
-  }
   const extracted = extractDominantSketchColors();
   if (!extracted.ink) {
     setSketchActionStatus("The canvas is blank — paste or draw first.", true);
@@ -3035,12 +3005,6 @@ sketchCanvas.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
   event.preventDefault();
   updateSketchCursor(event);
-  if (sketchActions.length >= SketchActionLimit) {
-    setSketchActionStatus(
-      `This sketch already has ${SketchActionLimit} actions. Remove or combine actions before drawing more.`,
-      true);
-    return;
-  }
   const point = sketchCanvasPoint(event);
   const color = sketchCurrentColor();
 

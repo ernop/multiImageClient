@@ -76,7 +76,7 @@ namespace MultiImageClient
 
         public string GetModelName() => _model;
 
-        public async Task<string> DescribeImageAsync(byte[] imageBytes, string prompt, int maxTokens = 512, float temperature = 0.8f)
+        public async Task<string> DescribeImageAsync(byte[] imageBytes, string prompt, int maxTokens = 0, float temperature = 0.8f)
         {
             var mime = DescriberImageFormat.DetectMime(imageBytes);
             var dataUri = $"data:{mime};base64," + Convert.ToBase64String(imageBytes);
@@ -95,15 +95,16 @@ namespace MultiImageClient
                         },
                     },
                 },
-                ["max_output_tokens"] = maxTokens,
             };
+            if (maxTokens > 0)
+            {
+                payload["max_output_tokens"] = maxTokens;
+            }
             if (RequestJsonOutput)
             {
                 payload["text"] = new { format = new { type = "json_object" } };
             }
-            // GPT-5.x and GPT-6.x default to heavy reasoning, which can consume
-            // the 1200 output cap before the JSON object lands. Low effort
-            // keeps captions fast without a thinking dump.
+            // Low reasoning effort keeps image descriptions fast without a long thinking dump.
             if (_model.StartsWith("gpt-5", StringComparison.Ordinal)
                 || _model.StartsWith("gpt-6", StringComparison.Ordinal))
             {
@@ -184,7 +185,12 @@ namespace MultiImageClient
             var mime = DescriberImageFormat.DetectMime(imageBytes);
             var usesAlwaysOnThinking = model.StartsWith("claude-fable-5", StringComparison.Ordinal)
                 || string.Equals(model, "claude-opus-5-5", StringComparison.Ordinal);
-            var effectiveMaxTokens = usesAlwaysOnThinking ? Math.Max(maxTokens, 16_000) : maxTokens;
+            // Anthropic /v1/messages requires max_tokens on the wire; when caller passes <= 0,
+            // send the model's published output limit from the catalog rather than an invented cap.
+            var catalogMax = ManagerCatalog.FindByKeyOrModel(model)?.MaxOutputTokens ?? ManagerChatHttp.MaxOutputTokens;
+            var effectiveMaxTokens = maxTokens <= 0
+                ? catalogMax
+                : (usesAlwaysOnThinking ? Math.Max(maxTokens, 16_000) : maxTokens);
             var payload = new Dictionary<string, object>
             {
                 ["model"] = model,
@@ -322,27 +328,34 @@ namespace MultiImageClient
 
         public static Dictionary<string, object> GenerationConfig(string model, int maxTokens, float temperature, bool requestJsonOutput)
         {
-            var gemini4Cap = model is ArgonModel or CarbonModel
-                ? ManagerChatHttp.Gemini4MaxOutputTokens
-                : ManagerChatHttp.MaxOutputTokens;
             var config = IsGemini4(model)
                 ? new Dictionary<string, object>
                 {
-                    ["maxOutputTokens"] = gemini4Cap,
                     ["thinkingConfig"] = new { thinkingLevel = "low" },
                 }
                 : model.StartsWith("gemini-3", StringComparison.Ordinal)
                     ? new Dictionary<string, object>
                     {
-                        ["maxOutputTokens"] = maxTokens + ThinkingBudgetTokens,
                         ["thinkingConfig"] = new { thinkingLevel = "low" },
                     }
                     : new Dictionary<string, object>
                     {
-                        ["maxOutputTokens"] = maxTokens + ThinkingBudgetTokens,
                         ["temperature"] = temperature,
                         ["thinkingConfig"] = new { thinkingBudget = ThinkingBudgetTokens },
                     };
+            if (maxTokens > 0)
+            {
+                if (IsGemini4(model))
+                {
+                    config["maxOutputTokens"] = model is ArgonModel or CarbonModel
+                        ? ManagerChatHttp.Gemini4MaxOutputTokens
+                        : ManagerChatHttp.MaxOutputTokens;
+                }
+                else
+                {
+                    config["maxOutputTokens"] = maxTokens + ThinkingBudgetTokens;
+                }
+            }
             if (requestJsonOutput)
             {
                 config["responseMimeType"] = "application/json";
@@ -350,7 +363,7 @@ namespace MultiImageClient
             return config;
         }
 
-        public async Task<string> DescribeImageAsync(byte[] imageBytes, string prompt, int maxTokens = 512, float temperature = 0.8f)
+        public async Task<string> DescribeImageAsync(byte[] imageBytes, string prompt, int maxTokens = 0, float temperature = 0.8f)
         {
             var mime = DescriberImageFormat.DetectMime(imageBytes);
             var generationConfig = GenerationConfig(_model, maxTokens, temperature, RequestJsonOutput);

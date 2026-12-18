@@ -67,7 +67,6 @@ namespace MultiImageClient
         private static bool SupportsImageAspectOverride(string key)
             => UiTargetCatalog.Find(key)?.ImageAspectOverride == true;
 
-        private const string DefaultGpt2GuidanceText = UiTargetCatalog.DefaultGptAntiMurkGuidanceText;
         private const int MaxGeneratorExtraTextChars = 16000;
         private const int MaxGeneratorNotesChars = 16000;
         private const int MaxGeneratorConfigurationTotalChars = 128000;
@@ -493,8 +492,8 @@ namespace MultiImageClient
                         maxPromptChars = g.MaxPromptChars(imageSent: false),
                         maxImagePromptChars = g.MaxPromptChars(imageSent: true),
                         maxPromptUtf8Bytes = g.MaxPromptUtf8Bytes,
-                        maxInputImages = g.MaxInputImages,
-                        defaultExtraText = g.UsesGptAntiMurkDefault ? DefaultGpt2GuidanceText : "",
+                        maxInputImages = g.IsAnalysis ? (int?)null : g.MaxInputImages,
+                        defaultExtraText = "",
                         defaultNotes = "",
                         defaultOn = environmentDefaults != null
                             ? environmentDefaults.Contains(g.Key)
@@ -523,6 +522,7 @@ namespace MultiImageClient
                     new { key = "standard", label = "standard \u2248 1K" },
                     new { key = "high", label = "high \u2248 2K" },
                     new { key = "max", label = "max \u2248 4K" },
+                    new { key = "ultra", label = "ultra \u2248 8K (Nano Banana 3)" },
                 };
 
                 return Results.Json(new
@@ -625,11 +625,11 @@ namespace MultiImageClient
                         }),
                         defaultManagerKey = ManagerCatalog.DefaultKey,
                         defaultMaxTurns = UiGoalLoopRunner.DefaultMaxTurns,
-                        maxTurnsCap = UiGoalLoopRunner.MaxTurnsCap,
+                        maxTurnsCap = (int?)null,
                         maxGoalChars = UiGoalLoopRunner.MaxGoalChars,
                         maxEditedTextChars = UiGoalLoopRunner.MaxEditedTextChars,
-                        maxGenerators = UiGoalLoopSources.MaxGenerators,
-                        maxCritics = UiGoalLoopCritics.MaxCritics,
+                        maxGenerators = (int?)null,
+                        maxCritics = (int?)null,
                         runningCount = goalLoopRunner.RunningCount,
                     },
                     generatorPreferences = generatorPreferences == null
@@ -663,14 +663,6 @@ namespace MultiImageClient
                         maxConfigurationTotalChars = MaxGeneratorConfigurationTotalChars,
                         maxJobExtraTextTotalChars = MaxJobExtraTextTotalChars,
                     },
-                    // gpt-image-2 anti-murk guidance: on by default, textbox
-                    // prefilled with this text, appended server-side to the
-                    // gpt2 target's prompt only.
-                    gpt2Guidance = new
-                    {
-                        defaultEnabled = true,
-                        defaultText = DefaultGpt2GuidanceText,
-                    },
                     // Standard instruction used when a describe-only job is
                     // submitted with a blank prompt; the composer shows the
                     // same text so the card matches what actually went out.
@@ -681,7 +673,7 @@ namespace MultiImageClient
                         presets = UiDescribeViz.BuiltinPresets.Select(p => new { id = p.Id, name = p.Name, text = p.Text }),
                     },
                     defaults = new { shape = "auto", detail = "high", quality = "high", moderation = "low", n = 1 },
-                    maxInputImages = UiJobRunner.MaxInputImages,
+                    maxInputImages = (int?)null,
                     clientInstanceId,
                     // Exact code identity of the running server (embedded at
                     // build time), so any window can trace what this instance
@@ -1123,21 +1115,14 @@ namespace MultiImageClient
 
                 // Uploaded images (clipboard paste / drag-drop / file picker)
                 // are persisted under the day folder so job inputs are archived
-                // alongside outputs, then fed to edit generators by path.
-                // Accept repeated "images" parts and the legacy single "image".
+                // alongside outputs, then fed to edit/describe targets by path.
+                // Per-target API input limits are enforced by each target, not
+                // by an arbitrary global count cap here.
                 var uploadFiles = form.Files.GetFiles("images")
                     .Concat(form.Files.GetFiles("image"))
                     .Where(f => f != null && f.Length > 0)
-                    .Take(UiJobRunner.MaxInputImages + 1)
                     .ToList();
                 logInputCount = uploadFiles.Count;
-                if (uploadFiles.Count > UiJobRunner.MaxInputImages)
-                {
-                    return RejectJobSubmit(
-                        400,
-                        "too_many_inputs",
-                        $"At most {UiJobRunner.MaxInputImages} input images are accepted.");
-                }
                 UiSketchComposerState? sketchComposer;
                 try
                 {
@@ -3217,29 +3202,8 @@ namespace MultiImageClient
             var selected = selectedGeneratorKeys.ToHashSet(StringComparer.Ordinal);
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
 
-            // Deterministic compatibility for browser windows opened before
-            // per-endpoint configuration existed. Their two legacy gpt2 fields
-            // keep the old declared default and explicit off-switch semantics.
             if (!form.ContainsKey("generatorExtraTexts"))
             {
-                if (!selected.Contains(UiJobRunner.KeyGpt2))
-                {
-                    return result;
-                }
-                var enabled = !string.Equals(
-                    form["gpt2GuidanceEnabled"].ToString(),
-                    "false",
-                    StringComparison.OrdinalIgnoreCase);
-                if (!enabled)
-                {
-                    return result;
-                }
-                var legacyText = form.ContainsKey("gpt2GuidanceText")
-                    ? form["gpt2GuidanceText"].ToString().Trim()
-                    : DefaultGpt2GuidanceText;
-                result[UiJobRunner.KeyGpt2] = string.IsNullOrWhiteSpace(legacyText)
-                    ? DefaultGpt2GuidanceText
-                    : legacyText;
                 return result;
             }
 

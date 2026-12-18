@@ -28,6 +28,7 @@ namespace MultiImageClient
     // input_fidelity="high" are wrong for this model.
     public class GptImage2EditGenerator : IImageGenerator
     {
+        public const int MaxInputImages = 16;
         private const string EditsUrl = "https://api.openai.com/v1/images/edits";
 
         private static readonly HttpClient _http = new HttpClient
@@ -80,6 +81,12 @@ namespace MultiImageClient
             _inputImagePaths = (inputImagePaths ?? throw new ArgumentNullException(nameof(inputImagePaths)))
                 .Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
             if (_inputImagePaths.Count == 0) throw new ArgumentException("at least one input image required", nameof(inputImagePaths));
+            if (_inputImagePaths.Count > MaxInputImages)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(inputImagePaths),
+                    $"OpenAI {_modelId} /edits accepts at most {MaxInputImages} input images; received {_inputImagePaths.Count}.");
+            }
             if (imageCount < 1) throw new ArgumentException("imageCount must be >= 1", nameof(imageCount));
             _apiKey = apiKey;
             _semaphore = new SemaphoreSlim(maxConcurrency);

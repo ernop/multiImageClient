@@ -80,7 +80,7 @@ Strip the prompt to its useful core when exploring style, composition, setting, 
 List omitted criterion IDs in deferredCriteria and the restoration step in restoreNext.
 Add coherent small groups of elements when rebuilding, then inspect their interactions in the full scene.
 candidate.quality and candidate.detail may LOWER the operator's settings; null inherits them. Never raise those settings.
-Quality: low/medium/high/xhigh/max. Detail: standard/high/max. Some providers ignore these controls; savings are not guaranteed.
+Quality: low/medium/high/xhigh/max. Detail: standard/high/max/ultra. Some providers ignore these controls; savings are not guaranteed.
 All candidates share the turn budget and provider queue. Do not invent independent child runs or additional budgets.
 Calls take time and may cost money. A turn limit pauses work; it proves neither success nor failure.
 Prefer one interpretable change for a causal test. Broad alternatives are exploration, not evidence of a single cause.
@@ -88,7 +88,6 @@ One or two examples do not establish general reliability. Separate observations,
 State the sample count when discussing consistency. Describe a lone success as "in this image", never as reliable or reproducible.
 Provider failures are execution outcomes. Never infer that a particular prompt clause caused a failure without evidence.
 Report refusals as refusals. Do not devise workarounds for provider restrictions.
-Default to clear, bright daytime lighting unless the goal asks otherwise.
 
 Evaluation and context:
 Inspect every supplied image against the full rubric, including during component studies.

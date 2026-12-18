@@ -34,7 +34,7 @@ Surveyed 2026-08-04 against the live host. This records why that production
 `--ui` deployment (systemd unit `multiimageclient-ui.service` on `tpbeta`) has
 the memory limits it has, and what else on the machine consumes RAM. Companion
 to
-[.cursor/rules/shared-site-resident-memory.mdc](../.cursor/rules/shared-site-resident-memory.mdc)
+[AGENTS.md — Shared-Site Resident Memory](../AGENTS.md#shared-site-resident-memory)
 (the design rule) and [deploy/README.md](../deploy/README.md) (the install
 procedure).
 

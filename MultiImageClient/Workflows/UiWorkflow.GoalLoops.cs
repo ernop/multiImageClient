@@ -152,10 +152,6 @@ namespace MultiImageClient
                 {
                     return Results.BadRequest(new { error = "pick at least one image generator" });
                 }
-                if (generatorKeys.Count > UiGoalLoopSources.MaxGenerators)
-                {
-                    return Results.BadRequest(new { error = $"pick at most {UiGoalLoopSources.MaxGenerators} image generators" });
-                }
                 var duplicate = generatorKeys.GroupBy(k => k, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
                 if (duplicate != null)
                 {
@@ -188,10 +184,6 @@ namespace MultiImageClient
                 var criticKeys = form["critics"]
                     .SelectMany(v => (v ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     .ToList();
-                if (criticKeys.Count > UiGoalLoopCritics.MaxCritics)
-                {
-                    return Results.BadRequest(new { error = $"pick at most {UiGoalLoopCritics.MaxCritics} critics" });
-                }
                 var duplicateCritic = criticKeys.GroupBy(k => k, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
                 if (duplicateCritic != null)
                 {
@@ -235,9 +227,9 @@ namespace MultiImageClient
                     return Results.BadRequest(new { error = $"Unknown output shape '{shape}'. Expected positive integer W:H or one of: {string.Join(", ", UiShapeMapping.Shapes)}." });
                 }
                 var detail = NormalizeOption(form["detail"].ToString(), "standard");
-                if (detail is not ("standard" or "high" or "max"))
+                if (!UiShapeMapping.IsKnownDetail(detail))
                 {
-                    return Results.BadRequest(new { error = $"Unknown detail tier '{detail}'. Expected standard, high, or max." });
+                    return Results.BadRequest(new { error = $"Unknown detail tier '{detail}'. Expected {string.Join(", ", UiShapeMapping.Details)}." });
                 }
                 var quality = NormalizeOption(form["quality"].ToString(), "high");
                 if (quality is not ("low" or "medium" or "high" or "xhigh" or "max" or "auto"))

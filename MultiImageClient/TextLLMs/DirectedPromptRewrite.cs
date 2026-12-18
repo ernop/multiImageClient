@@ -45,7 +45,6 @@ namespace MultiImageClient
             + "Preserve explicit constraints, names, counts, requested wording, style, and the central idea. "
             + "Resolve underspecified details creatively without contradicting the source or replacing its concept. "
             + "Use clear natural language suited to intelligent image models; avoid keyword piles and generic quality slogans. "
-            + "Default to bright, clear normal daytime lighting unless the source explicitly requests darkness or another lighting condition. "
             + "Keep the composition readable and visually organized. "
             + "Return only the complete expanded prompt, without commentary or alternative proposals.";
 
@@ -82,8 +81,6 @@ namespace MultiImageClient
                 + "Merge descriptions that overlap. "
                 + "Do not add subjects, objects, or details. "
                 + "Keep any lighting the source states. "
-                + "If it states none, describe bright, clear daytime light in a few words. "
-                + "Never make the scene dim, murky, or dark unless the source asks for that. "
                 + "Return only the condensed prompt.";
         }
 

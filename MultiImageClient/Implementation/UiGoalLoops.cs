@@ -138,19 +138,26 @@ namespace MultiImageClient
     // the loop's generator list.
     public static class UiGoalLoopSources
     {
-        public const int MaxGenerators = 8;
-
         public static string Label(int index)
         {
-            if (index < 0 || index >= 26)
+            if (index < 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(index));
             }
-            return ((char)('A' + index)).ToString();
+            // Excel-style letters: A..Z, then AA..AZ, BA.. so any generator count works.
+            var chars = new List<char>();
+            var n = index;
+            do
+            {
+                chars.Add((char)('A' + (n % 26)));
+                n = (n / 26) - 1;
+            } while (n >= 0);
+            chars.Reverse();
+            return new string(chars.ToArray());
         }
 
         public static bool IsValid(string? value)
-            => value != null && value.Length == 1 && value[0] >= 'A' && value[0] <= 'Z';
+            => !string.IsNullOrEmpty(value) && value.All(c => c >= 'A' && c <= 'Z');
     }
 
     public sealed class UiGoalLoopGenerator
@@ -173,11 +180,9 @@ namespace MultiImageClient
     // reasoning — so their judgment is independent of the author's intent.
     public static class UiGoalLoopCritics
     {
-        public const int MaxCritics = 6;
-
         public static string Label(int index)
         {
-            if (index < 0 || index >= MaxCritics)
+            if (index < 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(index));
             }
@@ -632,7 +637,6 @@ namespace MultiImageClient
             + "- Iterate deliberately. Change one or two things per turn when the result is close; change the whole approach when it is far off. Vary composition, subject staging, camera and framing language, medium and rendering style, level of detail, ordering and emphasis of clauses, explicit negative instructions, text-rendering instructions, color palette, and lighting language. Learn what each source responds to and exploit it.\n"
             + "- You may return to an earlier direction that worked better; say so explicitly in your reasoning and reference the turn number.\n"
             + "- Prompts must be complete and self-contained. The generators never see this conversation, only the prompt text.\n"
-            + "- Default lighting and clarity unless the GOAL asks otherwise: clear, bright, full normal daytime lighting; not dim, murky, grimy, muddy, gloomy, shadow-choked, underexposed, dusk-like, night-like, or dark. Prefer readable, coherent, visually organized images with clean composition, clear separation of subjects or groups, concise high-contrast text when text is needed, and attractive balanced color. State this preference inside your prompt text when it matters.\n"
             + "- Score honestly on a 0-10 scale: 10 = the goal is fully met with no visible defects; 7-8 = clearly on target with fixable defects; 4-6 = partially on target; 0-3 = wrong or unusable. Set goalMet true only at 9 or above (and, for open-ended goals, only once the limit is demonstrated).\n"
             + "- Declare done only when the goal is met (bounded goals), or when you have evidence from the renders you have seen that further renders will not improve on the best result: a change that failed to improve it, or a defect the sources have repeatedly failed to fix. A sequence of renders that each improved on the last is evidence that the next one would improve too. Name the best render in bestTurn, bestVariant, and bestSource.\n\n"
             + "Reply format — every reply must be exactly one JSON object and nothing else (no prose before or after, no markdown fence), with these fields:\n"
@@ -1626,13 +1630,12 @@ namespace MultiImageClient
     public static class UiGoalLoopPlanner
     {
         public const int DefaultMaxTurns = 6;
-        public const int MaxTurnsCap = 30;
 
         public static int ValidateMaxTurns(int value)
         {
-            if (value < 1 || value > MaxTurnsCap)
+            if (value < 1)
             {
-                throw new InvalidDataException($"max turns must be between 1 and {MaxTurnsCap}; got {value}");
+                throw new InvalidDataException($"max turns must be at least 1; got {value}");
             }
             return value;
         }
@@ -1680,7 +1683,7 @@ namespace MultiImageClient
             {
                 throw new ArgumentException("protocol 5 planning needs the loop's generator list", nameof(generators));
             }
-            if (criticCount < 0 || criticCount > UiGoalLoopCritics.MaxCritics)
+            if (criticCount < 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(criticCount));
             }
@@ -2568,9 +2571,9 @@ namespace MultiImageClient
     internal sealed partial class UiGoalLoopRunner
     {
         public const int DefaultMaxTurns = UiGoalLoopPlanner.DefaultMaxTurns;
-        public const int MaxTurnsCap = UiGoalLoopPlanner.MaxTurnsCap;
         public const int MaxGoalChars = 20000;
         public const int MaxEditedTextChars = 60000;
+        // Shared-host RAM guard (4 GiB swapless tpbeta).
         private const int MaxRunningLoops = 6;
 
         private readonly Settings _settings;
@@ -2648,10 +2651,6 @@ namespace MultiImageClient
             {
                 throw new InvalidOperationException("a goal loop needs at least one image generator");
             }
-            if (loop.Generators.Count > UiGoalLoopSources.MaxGenerators)
-            {
-                throw new InvalidOperationException($"a goal loop allows at most {UiGoalLoopSources.MaxGenerators} image generators");
-            }
             for (var i = 0; i < loop.Generators.Count; i++)
             {
                 loop.Generators[i].Source = UiGoalLoopSources.Label(i);
@@ -2660,10 +2659,6 @@ namespace MultiImageClient
             loop.GeneratorLabel = loop.Generators[0].Label;
             if (loop.Critics != null)
             {
-                if (loop.Critics.Count > UiGoalLoopCritics.MaxCritics)
-                {
-                    throw new InvalidOperationException($"a goal loop allows at most {UiGoalLoopCritics.MaxCritics} critics");
-                }
                 for (var i = 0; i < loop.Critics.Count; i++)
                 {
                     var definition = ManagerCatalog.Find(loop.Critics[i].Key)

@@ -76,15 +76,20 @@ public sealed class PromptSplitTests
             Reply(2, "r"),
             Reply(3, "r", ("a", "x"), ("b", "y")),
             Reply(2, "r", ("a", "x"), ("two\nlines", "y")),
-            Reply(2, "r", ("a", "x"), (new string('t', 81), "y")),
             Reply(2, "r", ("a", "x"), ("b", "  ")),
-            Reply(2, new string('r', 1_001), ("a", "x"), ("b", "y")),
             """{"imageCount":2,"reason":"r","shape":"portrait","images":[{"title":"a","prompt":"x"},{"title":"b","prompt":"y","seed":1}]}""",
             """{"imageCount":2,"reason":"r","shape":"portrait","images":[{"title":"a","prompt":"x"},"y"]}""",
         })
         {
             Assert.Throws<InvalidDataException>(() => PromptSplit.ParseReply(reply, 1_000, "Opus 5.5"));
         }
+
+        var longMeta = PromptSplit.ParseReply(
+            Reply(2, new string('r', 1_200), ("a", "x"), (new string('t', 120), "y")),
+            1_000,
+            "Opus 5.5");
+        Assert.Equal(1_200, longMeta.Reason.Length);
+        Assert.Equal(120, longMeta.Parts[1].Title.Length);
     }
 
     [Fact]

@@ -30,7 +30,6 @@ namespace MultiImageClient
         public bool ImageAspectOverride { get; init; }
         public bool SketchCapable { get; init; }
         public bool DefaultSelected { get; init; }
-        public bool UsesGptAntiMurkDefault { get; init; }
         public int MaxInputImages { get; init; } = 1;
         public string InputImageRole { get; init; } = "NOT sent (text-only target, prompt only)";
         public int? TextPromptMaxChars { get; init; }
@@ -52,11 +51,6 @@ namespace MultiImageClient
     /// prompt limits, capabilities, and /api/config metadata all derive here.
     public static class UiTargetCatalog
     {
-        public const string DefaultGptAntiMurkGuidanceText =
-            "Render in normal daytime lighting. Absolutely do not make the image dim, murky, grimy, "
-            + "muddy, gloomy, shadow-choked, underexposed, hazy, dusk-like, night-like, or dark. "
-            + "No smudged, muddy, overly fine micro-texture.";
-
         public const string AccountOpenAi = "openai";
         public const string AccountIdeogram = "ideogram";
         public const string AccountRecraft = "recraft";
@@ -77,13 +71,12 @@ namespace MultiImageClient
                 Kind = UiTargetKind.Image,
                 SchedulerLane = UiTargetScheduler.LaneOpenAi,
                 ProviderAccountKey = AccountOpenAi,
-                Detail = "OpenAI flagship image model (2026-11-04): ~30s, high quality, same cost as flare. /edits with up to 4 images, /generations otherwise; supports xhigh/max quality and streaming.",
+                Detail = "OpenAI flagship image model (2026-11-04): ~30s, high quality, same cost as flare. /edits with up to 16 images, /generations otherwise; supports xhigh/max quality and streaming.",
                 ImageCapable = true,
                 ImageAspectOverride = true,
                 SketchCapable = true,
                 DefaultSelected = true,
-                UsesGptAntiMurkDefault = true,
-                MaxInputImages = 4,
+                MaxInputImages = GptImage2EditGenerator.MaxInputImages,
                 InputImageRole = "edit source",
                 TextPromptMaxChars = GptImage2Generator.MaxPromptChars,
                 ImagePromptMaxChars = GptImage2Generator.MaxPromptChars,
@@ -96,13 +89,12 @@ namespace MultiImageClient
                 Kind = UiTargetKind.Image,
                 SchedulerLane = UiTargetScheduler.LaneOpenAi,
                 ProviderAccountKey = AccountOpenAi,
-                Detail = "OpenAI GPT Image 2.6 tier (2026-11-04): small, fast, same cost as sunburst. /edits with up to 4 images, /generations otherwise; supports xhigh/max quality and streaming.",
+                Detail = "OpenAI GPT Image 2.6 tier (2026-11-04): small, fast, same cost as sunburst. /edits with up to 16 images, /generations otherwise; supports xhigh/max quality and streaming.",
                 ImageCapable = true,
                 ImageAspectOverride = true,
                 SketchCapable = true,
                 DefaultSelected = true,
-                UsesGptAntiMurkDefault = true,
-                MaxInputImages = 4,
+                MaxInputImages = GptImage2EditGenerator.MaxInputImages,
                 InputImageRole = "edit source",
                 TextPromptMaxChars = GptImage2Generator.MaxPromptChars,
                 ImagePromptMaxChars = GptImage2Generator.MaxPromptChars,
@@ -115,12 +107,11 @@ namespace MultiImageClient
                 Kind = UiTargetKind.Image,
                 SchedulerLane = UiTargetScheduler.LaneOpenAi,
                 ProviderAccountKey = AccountOpenAi,
-                Detail = "OpenAI gpt-image-2. /edits with up to 4 ordered images, /generations otherwise; default AR matches the primary input.",
+                Detail = "OpenAI gpt-image-2. /edits with up to 16 ordered images, /generations otherwise; default AR matches the primary input.",
                 ImageCapable = true,
                 ImageAspectOverride = true,
                 SketchCapable = true,
-                UsesGptAntiMurkDefault = true,
-                MaxInputImages = 4,
+                MaxInputImages = GptImage2EditGenerator.MaxInputImages,
                 InputImageRole = "edit source",
                 TextPromptMaxChars = GptImage2Generator.MaxPromptChars,
                 ImagePromptMaxChars = GptImage2Generator.MaxPromptChars,
@@ -133,12 +124,11 @@ namespace MultiImageClient
                 Kind = UiTargetKind.Image,
                 SchedulerLane = UiTargetScheduler.LaneOpenAi,
                 ProviderAccountKey = AccountOpenAi,
-                Detail = "OpenAI previous flagship image model (2026-09-08). /edits with up to 4 images, /generations otherwise; supports xhigh/max quality.",
+                Detail = "OpenAI previous flagship image model (2026-09-08). /edits with up to 16 images, /generations otherwise; supports xhigh/max quality.",
                 ImageCapable = true,
                 ImageAspectOverride = true,
                 SketchCapable = true,
-                UsesGptAntiMurkDefault = true,
-                MaxInputImages = 4,
+                MaxInputImages = GptImage2EditGenerator.MaxInputImages,
                 InputImageRole = "edit source",
                 TextPromptMaxChars = GptImage2Generator.MaxPromptChars,
                 ImagePromptMaxChars = GptImage2Generator.MaxPromptChars,
@@ -151,12 +141,11 @@ namespace MultiImageClient
                 Kind = UiTargetKind.Image,
                 SchedulerLane = UiTargetScheduler.LaneOpenAi,
                 ProviderAccountKey = AccountOpenAi,
-                Detail = "OpenAI fast GPT Image 2.5 tier (2026-09-08). /edits with up to 4 images, /generations otherwise; supports xhigh/max quality.",
+                Detail = "OpenAI fast GPT Image 2.5 tier (2026-09-08). /edits with up to 16 images, /generations otherwise; supports xhigh/max quality.",
                 ImageCapable = true,
                 ImageAspectOverride = true,
                 SketchCapable = true,
-                UsesGptAntiMurkDefault = true,
-                MaxInputImages = 4,
+                MaxInputImages = GptImage2EditGenerator.MaxInputImages,
                 InputImageRole = "edit source",
                 TextPromptMaxChars = GptImage2Generator.MaxPromptChars,
                 ImagePromptMaxChars = GptImage2Generator.MaxPromptChars,

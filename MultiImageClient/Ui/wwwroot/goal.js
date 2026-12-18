@@ -213,7 +213,11 @@ async function loadConfig() {
   optionsFor(el("goal-shape"), (config.shapes || []).map((s) => ({ key: s.key, label: s.label })), "auto");
   optionsFor(el("goal-detail"), (config.details || []).map((d) => ({ key: d.key, label: d.label })), "standard");
   el("goal-max-turns").value = String(config.goalLoop.defaultMaxTurns);
-  el("goal-max-turns").max = String(config.goalLoop.maxTurnsCap);
+  if (config.goalLoop.maxTurnsCap) {
+    el("goal-max-turns").max = String(config.goalLoop.maxTurnsCap);
+  } else {
+    el("goal-max-turns").removeAttribute("max");
+  }
   el("goal-text").maxLength = config.goalLoop.maxGoalChars;
   const pursuit = config.goalLoop.protocolVersion >= 7;
   const fanout = config.goalLoop.protocolVersion >= 8;

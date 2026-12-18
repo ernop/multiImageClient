@@ -90,10 +90,10 @@ hydrateMcpheeStorageMirrors();
 
 // ---------- state ----------
 
-// Ordered composer attachments. gpt-image-2 /edits receives every entry;
-// every other generator receives only index 0. Cap comes from /api/config.
+// Ordered composer attachments. Each target's real provider API input-image
+// limit comes from /api/config (target.maxInputImages; null = unlimited for
+// describe targets). There is no arbitrary global count cap in the composer.
 let inputImageItems = [];    // [{ file: Blob, url: objectURL }]
-let maxInputImages = 4;
 let generators = [];         // from /api/config
 let standardGeneratorGroups = []; // immutable endpoint-catalog groups
 let videoSource = null;       // { jobId, generator, index, url }
@@ -601,9 +601,7 @@ async function loadConfig() {
   if (typeof applyDescribeStage1Config === "function") {
     applyDescribeStage1Config();
   }
-  if (Number.isInteger(cfg.maxInputImages) && cfg.maxInputImages >= 1) {
-    maxInputImages = cfg.maxInputImages;
-  }
+  // Per-target maxInputImages is read directly from cfg.generators.
   authInfo = cfg.auth || authInfo;
   promptArchiveConfig = cfg.promptArchive || null;
   studioConfig = cfg.studio || null;
@@ -954,11 +952,22 @@ function updateGeneratorCompatibility() {
         cb.value,
         `${genLabel(cb.value)} doesn't accept input images — it will run from the prompt text only; the attached image is NOT sent to it`);
     }
-    else if (hasImage && effectiveImageCount > 1 && !generatorAcceptsMultipleInputs(cb.value) && imageCapable && !isDescribe)
+    else if (hasImage && effectiveImageCount > 1 && imageCapable && !isDescribe)
     {
-      label.title = generatorChooserTitle(
-        cb.value,
-        `${genLabel(cb.value)} will receive only the first of ${effectiveImageCount} attached images (multi-image edit models receive all)`);
+      const targetMax = generatorMetaByKey(cb.value)?.maxInputImages;
+      if (Number.isInteger(targetMax) && targetMax > 1 && effectiveImageCount > targetMax) {
+        label.title = generatorChooserTitle(
+          cb.value,
+          `${genLabel(cb.value)} accepts at most ${targetMax} input images (${effectiveImageCount} attached) — this target will fail unless you reduce attached images or deselect it`);
+      } else if (Number.isInteger(targetMax) && targetMax > 1) {
+        label.title = generatorChooserTitle(
+          cb.value,
+          `${genLabel(cb.value)} receives all ${effectiveImageCount} attached images in order (provider limit: ${targetMax})`);
+      } else {
+        label.title = generatorChooserTitle(
+          cb.value,
+          `${genLabel(cb.value)} will receive only the first of ${effectiveImageCount} attached images (multi-image targets receive up to their provider limit)`);
+      }
     }
     else if (hasImage && effectiveImageCount > 1 && isDescribe)
     {
@@ -1005,6 +1014,7 @@ function updateGeneratorCount() {
   // generator-selection change still funnels through here, so this remains
   // the recompute point for the prompt-length notice and Stage-1 auto-render.
   updatePromptLimitNotice();
+  updateMultiInputHint();
   if (typeof window.onComposerImageSelectionChanged === "function") {
     window.onComposerImageSelectionChanged();
   }
@@ -2721,12 +2731,12 @@ function renderInputThumbs() {
     wrap.appendChild(remove);
     inputThumbs.appendChild(wrap);
   });
-  if (inputImageItems.length > 0 && inputImageItems.length < maxInputImages) {
+  if (inputImageItems.length > 0) {
     const add = document.createElement("button");
     add.type = "button";
     add.id = "input-add-slot";
-    add.title = `Add another image (${inputImageItems.length}/${maxInputImages})`;
-    add.textContent = `+ add (${inputImageItems.length}/${maxInputImages})`;
+    add.title = `Add another image (${inputImageItems.length} attached)`;
+    add.textContent = `+ add (${inputImageItems.length})`;
     add.addEventListener("click", (e) => {
       e.stopPropagation();
       fileInput.click();
@@ -2739,7 +2749,7 @@ function renderInputThumbs() {
   pasteHint.hidden = hasImage;
   if (pasteZoneActions) pasteZoneActions.hidden = !hasImage;
   clearBtn.hidden = !hasImage;
-  multiInputHint.hidden = inputImageItems.length < 2;
+  updateMultiInputHint();
   pasteZone.classList.toggle("has-image", hasImage);
   if (typeof refreshCharacterPhotoComposerButton === "function") {
     refreshCharacterPhotoComposerButton();
@@ -2752,12 +2762,30 @@ function renderInputThumbs() {
   }
 }
 
+function updateMultiInputHint() {
+  if (!multiInputHint) return;
+  const effectiveCount = inputImageItems.length
+    + (typeof activeCharacterPhotoSubjects === "function" ? activeCharacterPhotoSubjects().length : 0);
+  if (effectiveCount < 2) {
+    multiInputHint.hidden = true;
+    return;
+  }
+  const overLimit = checkedGeneratorKeys()
+    .map((key) => generatorMetaByKey(key))
+    .filter((g) => g && g.kind !== "describe" && Number.isInteger(g.maxInputImages) && g.maxInputImages > 1 && effectiveCount > g.maxInputImages);
+  if (overLimit.length > 0) {
+    const summary = overLimit.map((g) => `${g.label} (max ${g.maxInputImages})`).join(", ");
+    multiInputHint.textContent =
+      `${effectiveCount} input images attached — exceeds provider limit for: ${summary}. Those targets will fail unless you reduce images or deselect them. Single-image targets receive only image 1.`;
+  } else {
+    multiInputHint.textContent =
+      `Multi-input targets receive all ${effectiveCount} images in order up to each provider's limit (GPT Image: 16, Nano Banana: 14, FLUX 3: 10, Grok 2.0 / Ideogram 4.5–4.6: 5); single-image targets receive only image 1.`;
+  }
+  multiInputHint.hidden = false;
+}
+
 function appendImage(fileOrBlob) {
   if (!fileOrBlob || !fileOrBlob.type.startsWith("image/")) return false;
-  if (inputImageItems.length >= maxInputImages) {
-    sendError.textContent = `At most ${maxInputImages} input images. Remove one to add another.`;
-    return false;
-  }
   sendError.textContent = "";
   inputImageItems.push({
     file: fileOrBlob,
@@ -2788,8 +2816,8 @@ function clearImage() {
 }
 
 function setImagesFromBlobs(blobs, { restoredSketch = null, sketchNotice = "" } = {}) {
-  if (!Array.isArray(blobs) || blobs.length > maxInputImages) {
-    throw new Error(`expected at most ${maxInputImages} input images`);
+  if (!Array.isArray(blobs)) {
+    throw new Error("expected an array of input images");
   }
   const nextItems = [];
   for (const blob of blobs) {
@@ -2838,10 +2866,6 @@ document.addEventListener("paste", (e) => {
 
 pasteZone.addEventListener("click", (e) => {
   if (e.target.closest("#clear-image, #paste-save-character, #paste-zone-actions, .input-thumb-remove, #input-add-slot")) return;
-  if (inputImageItems.length >= maxInputImages) {
-    sendError.textContent = `At most ${maxInputImages} input images. Remove one to add another.`;
-    return;
-  }
   fileInput.click();
 });
 pasteSaveCharacterBtn?.addEventListener("click", (e) => {
@@ -4746,6 +4770,12 @@ async function submit(via = "click") {
     sendError.textContent = fanout.error;
     return;
   }
+  const confirmAbove = window.MultiImagePromptFanout?.ConfirmAboveVariants || 16;
+  if (fanout.active && fanout.variants.length > confirmAbove) {
+    const ok = window.confirm(
+      `This pipe fanout expands to ${fanout.variants.length} prompt variants across ${gens.length} target(s). Start all ${fanout.variants.length} jobs?`);
+    if (!ok) return;
+  }
   const rawVariants = fanout.active ? fanout.variants : [promptBox.value];
 
   let generatorExtraTexts;
@@ -5641,11 +5671,6 @@ async function resolveComposerSubmission(raw = promptBox.value) {
   const photoSubjects = expanded.expanded.filter(
     (c) => c.hasImage && c.imageUrl && !disabledCharacterPhotos.has(c.id));
   const images = [...inputImageItems];
-  if (images.length + photoSubjects.length > maxInputImages) {
-    throw new Error(
-      `${images.length} attached image(s) plus ${photoSubjects.length} character photo(s) exceed the ${maxInputImages}-image limit. ` +
-      "Turn off a character photo chip below the prompt or remove an attached image.");
-  }
   for (const subject of photoSubjects) {
     const blob = await fetchCharacterPhotoBlob(subject);
     const ext = blob.type === "image/jpeg" ? ".jpg"
@@ -5721,7 +5746,11 @@ function configureCharacters(catalog) {
   characterQuickNameInput.maxLength = catalog.maxNameChars;
   characterQueryInput.maxLength = catalog.maxQueryChars;
   characterDescriptionInput.maxLength = catalog.maxDescriptionChars;
-  characterNotesInput.maxLength = catalog.maxNotesChars;
+  if (catalog.maxNotesChars) {
+    characterNotesInput.maxLength = catalog.maxNotesChars;
+  } else {
+    characterNotesInput.removeAttribute("maxlength");
+  }
   characterModelSelect.replaceChildren();
   for (const model of catalog.models) {
     const opt = document.createElement("option");

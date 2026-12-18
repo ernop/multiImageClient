@@ -77,7 +77,7 @@ enforces the idle gate, and updates both the original (AVE) and Vibecoders insta
 `tpbeta` carries only the .NET 10 ASP.NET Core runtime in `/home/tparkour/.dotnet` (no SDK, NuGet cache, or checkout).
 Use `workflow_dispatch` with `wait_minutes` to wait for busy instances instead of exiting with status 75.
 
-Run the local release gate before pushing (or run `bash tools/release-gate.sh` to execute all checks plus the clean-worktree Release build in one command):
+Run the local release gate before pushing (`bash tools/release-gate.sh` runs JS syntax checks, JS unit tests, Python deploy tests, and `dotnet test MultiImageClient.sln --no-restore`; `.github/workflows/ci.yml` runs the clean Release build before shipping to `tpbeta`; pass `--worktree-release` if you want a local clean-worktree Release build without touching the live `PC` service's `bin/Release`):
 
 ```bash
 node --check MultiImageClient/Ui/wwwroot/app.js
@@ -85,17 +85,6 @@ node --test MultiImageClient/Ui/tests/*.test.js
 python3 -m unittest discover -s deploy -p 'test_*.py'
 dotnet test MultiImageClient.sln --no-restore
 git status --short --branch
-```
-
-Also build Release once from a clean worktree. Some package checks run
-only in Release builds. On 2026-11-03, the ImageSharp 3.2.0 license check
-passed the Debug tests and then failed both releases. ImageSharp was
-removed on 2026-11-04; the Release check remains. Do not build Release
-in the repo itself: the local service runs from the repo's `bin/Release`.
-
-```bash
-wt=$(mktemp -d) && git worktree add -q --detach "$wt" HEAD &&
-  (cd "$wt" && dotnet build MultiImageClient.sln -c Release); git worktree remove --force "$wt"
 ```
 
 Push the intended commit to GitHub only after those checks pass. When releasing manually from the home workstation instead of GitHub Actions, run:

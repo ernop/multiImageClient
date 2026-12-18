@@ -28,14 +28,11 @@ namespace MultiImageClient
     {
         // Generator keys exposed to the browser. Availability is checked at
         // /api/config time and again defensively at build time.
-        // Composer + /api/jobs accept at most this many ordered input images.
-        // gpt-image-2 /edits allows up to 16; four is enough for the A+B(+…)
-        // gesture without turning the paste zone into a contact sheet.
-        public const int MaxInputImages = 5;
+        // Per-target input image limits live in UiTargetCatalog (real provider API limits);
+        // there is no arbitrary global input-count cap on the composer or /api/jobs.
         public const int SketchComposerStateVersion = 2;
         public const int SketchComposerStateVersionMin = 1;
         public const int SketchComposerMeaningCount = 8;
-        public const int SketchComposerMeaningMaxChars = 120;
         public const int SketchComposerPaletteNameMaxChars = 40;
 
         private static readonly string[] SketchComposerAspects =
@@ -224,9 +221,9 @@ namespace MultiImageClient
             + "For everyone in the image who resembles a real-world person, you may mention the "
             + "resemblance — and indeed must.";
 
-        // Describe wire parameters, matched to tools/describe-eval defaults
-        // (1200 max tokens) and the Workflow Lab's deterministic temperature.
-        private const int DescribeMaxTokens = 1200;
+        // Deterministic temperature for image descriptions; maxTokens=0 omits
+        // artificial output caps (each provider uses its native model limit,
+        // or its catalog max_output_tokens where the wire schema requires it).
         private const float DescribeTemperature = 0.2f;
 
         // The only tolerated cosmetic deviation across the structured-reply
@@ -608,12 +605,10 @@ namespace MultiImageClient
                     throw new JsonException($"meaning {meaningIndex} must be a string");
                 }
                 var meaning = meaningElement.GetString()!.Trim();
-                if (meaning.Length > SketchComposerMeaningMaxChars
-                    || meaning.Any(char.IsControl))
+                if (meaning.Any(char.IsControl))
                 {
                     throw new JsonException(
-                        $"meaning {meaningIndex} must be at most "
-                        + $"{SketchComposerMeaningMaxChars} characters with no control characters");
+                        $"meaning {meaningIndex} must not contain control characters");
                 }
                 meanings.Add(meaning);
                 meaningIndex++;
@@ -2718,10 +2713,11 @@ namespace MultiImageClient
 
         public static decimal CatalogDescribeCostEstimate(string managerKey, DateTimeOffset at)
         {
+            const decimal EstimatedDescribeOutputTokens = 1_200m;
             var (inputUsdPerMTok, outputUsdPerMTok) = ManagerCatalog.All
                 .Single(m => m.Key == managerKey)
                 .PricesAt(at);
-            return (2_000m * inputUsdPerMTok!.Value + DescribeMaxTokens * outputUsdPerMTok!.Value) / 1_000_000m;
+            return (2_000m * inputUsdPerMTok!.Value + EstimatedDescribeOutputTokens * outputUsdPerMTok!.Value) / 1_000_000m;
         }
 
         private ILocalVisionModel BuildDescriber(string key)
@@ -2783,14 +2779,6 @@ namespace MultiImageClient
             {
                 var suffixed = WithEndpointExtraText(copy.Prompt, extraText);
                 copy.ReplacePrompt(suffixed, suffixed, TransformationType.ManualSuffixation);
-            }
-            else if (key is KeyGpt2 or KeyGpt25Sunburst or KeyGpt25Flare or KeyGpt26Sunburst or KeyGpt26Flare)
-            {
-                // Loud on purpose: OpenAI image models without the default
-                // anti-murk suffix reliably come back darker, and this once went
-                // unnoticed for two days (2026-07-31 → 08-02). GPT Image 2.5
-                // and 2.6 share the lineage and the same default suffix.
-                Logger.Log($"[ui #{jobId}]   {key} extra text is blank for this call — anti-murk guidance was not sent");
             }
         }
 
@@ -2863,7 +2851,7 @@ namespace MultiImageClient
                     var raw = await describer.DescribeImageAsync(
                         imageBytes,
                         isIdeogram ? instruction : sentPrompt,
-                        maxTokens: DescribeMaxTokens,
+                        maxTokens: 0,
                         temperature: DescribeTemperature);
                     if (string.IsNullOrWhiteSpace(raw))
                     {
@@ -3016,7 +3004,7 @@ namespace MultiImageClient
                     var raw = await describer.DescribeImageAsync(
                         imageBytes,
                         sentPrompt,
-                        maxTokens: DescribeMaxTokens,
+                        maxTokens: 0,
                         temperature: DescribeTemperature);
                     if (string.IsNullOrWhiteSpace(raw))
                     {
@@ -3285,7 +3273,7 @@ namespace MultiImageClient
                         {
                             return new GptImage2EditGenerator(
                                 _settings.OpenAIApiKey, maxConcurrency: 2,
-                                job.InputImagePaths.Take(4).ToArray(),
+                                job.InputImagePaths,
                                 size, quality, _stats, "ui",
                                 imageCount: 1,
                                 modelId: modelId,
@@ -3413,9 +3401,9 @@ namespace MultiImageClient
                             _stats,
                             name: $"{key} ui",
                             aspectRatio: googleAspect == "" ? null : googleAspect,
-                            imageSize: UiShapeMapping.GoogleImageSize(spec.Detail),
+                            imageSize: UiShapeMapping.GoogleImageSize(spec.Detail, supports8k: key == KeyGoogle3),
                             inputImagePaths: job.HasInputImage
-                                ? job.InputImagePaths.Take(GoogleGenerator.MaxInputImages).ToArray()
+                                ? job.InputImagePaths
                                 : null,
                             thinkingLevel: key == KeyGoogle3
                                 ? UiShapeMapping.GoogleThinkingLevel(spec.Quality)
@@ -3439,7 +3427,7 @@ namespace MultiImageClient
                         return new BFLGenerator(
                             apiType, _settings.BFLApiKey,
                             maxConcurrency: 2, aspect, false, 1024, 1024, _stats, $"{key} ui",
-                            inputImagePaths: job.HasInputImage ? job.InputImagePaths.Take(10).ToArray() : null,
+                            inputImagePaths: job.HasInputImage ? job.InputImagePaths : null,
                             flux3Resolution: resolution);
                     }
 

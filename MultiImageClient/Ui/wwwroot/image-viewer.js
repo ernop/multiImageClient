@@ -770,10 +770,8 @@ function toggleImageViewerCompare() {
 }
 
 // The appended text is item-specific chrome: show only the suffix that rode
-// with the exact endpoint currently visible. gpt-image-2 additionally keeps
-// a visible blank state because omitting its default anti-murk text once went
-// unnoticed for two days. A target that received a condensed prompt shows it
-// first, because the prompt above is not the text that target received.
+// with the exact endpoint currently visible. A target that received a condensed
+// prompt shows it first, because the prompt above is not the text that target received.
 function renderImageViewerGuidance(current) {
   const key = current?.item?.generator || "";
   const extraText = current?.prompt?.generatorExtraTexts?.[key] || "";
@@ -799,13 +797,6 @@ function renderImageViewerGuidance(current) {
     const part = document.createElement("div");
     part.className = "guidance-sent";
     part.textContent = `+ appended extra text for ${genLabel(key)}: ${sentText}`;
-    parts.push(part);
-  } else if (generatorHasDefaultExtraText(key) &&
-      (current?.prompt?.generatorExtraTextsKnown || legacyGpt2State === "off")) {
-    const part = document.createElement("div");
-    part.className = "guidance-off";
-    part.textContent =
-      `${genLabel(key)} extra text was blank — anti-murk guidance was not sent with this image`;
     parts.push(part);
   }
   imageViewerGuidance.replaceChildren(...parts);
