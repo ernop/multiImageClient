@@ -626,12 +626,73 @@ async function dispatchStageSwipe(page, direction) {
       assert.equal(await page.locator('.miv-title').textContent(), 'Prior Use of the Sky');
 
       if (!run.phone) {
+        const readStageClearance = () => page.evaluate(() => {
+          const overlay = document.querySelector('.miv-overlay');
+          const stage = document.querySelector('.miv-stage');
+          const status = document.querySelector('.miv-status');
+          const place = document.querySelector('.miv-place');
+          const hud = document.querySelector('.miv-hud');
+          const overlap = (a, b) =>
+            a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+            a.left < b.right - 0.5 && a.right > b.left + 0.5 &&
+            a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+          const stageRect = stage.getBoundingClientRect();
+          const placeRect = place.getBoundingClientRect();
+          const hudRect = hud.getBoundingClientRect();
+          const currentTick = hud.querySelector('.miv-tick.current');
+          return {
+            sideStatus: document.querySelector('.miv-window').classList.contains('side-status'),
+            placeInStatus: status.contains(place) && !stage.contains(place),
+            hudOnOverlay: hud.parentElement === overlay && !stage.contains(hud),
+            placeVisible: getComputedStyle(place).display !== 'none' && placeRect.width > 0 && placeRect.height > 0,
+            hudVisible: !hud.hidden && getComputedStyle(hud).display !== 'none' && hudRect.width > 0 && hudRect.height > 0,
+            placeOverlapsStage: overlap(placeRect, stageRect),
+            hudOverlapsStage: overlap(hudRect, stageRect),
+            tickCount: hud.querySelectorAll('.miv-tick').length,
+            currentTickText: currentTick ? currentTick.textContent : '',
+          };
+        });
+
         assert.equal(await page.locator('.miv-place').textContent(), '1 / 5');
+        const landscapeClear = await readStageClearance();
+        assert.equal(landscapeClear.placeInStatus, true, `${run.name}: .miv-place lives in .miv-status, not .miv-stage.`);
+        assert.equal(landscapeClear.hudOnOverlay, true, `${run.name}: .miv-hud lives on .miv-overlay, not .miv-stage.`);
+        assert.equal(landscapeClear.placeVisible, true, `${run.name}: .miv-place visible on desktop.`);
+        assert.equal(landscapeClear.hudVisible, true, `${run.name}: .miv-hud visible on desktop.`);
+        assert.equal(landscapeClear.placeOverlapsStage, false, `${run.name}: .miv-place must not overlap .miv-stage.`);
+        assert.equal(landscapeClear.hudOverlapsStage, false, `${run.name}: .miv-hud must not overlap .miv-stage.`);
+        assert.equal(landscapeClear.currentTickText, '1');
+        if (shotsDir) {
+          await page.screenshot({ path: path.join(shotsDir, 'desktop-viewer-landscape.png') });
+        }
+
         await page.keyboard.press('ArrowRight');
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 5');
+        await page.waitForFunction(() => document.querySelector('.miv-dims').textContent.includes('420×600'));
         assert.ok((await page.locator('.miv-title').textContent()).includes('Night Ferry to Alameda'));
+        const portraitClear = await readStageClearance();
+        assert.equal(portraitClear.sideStatus, true, `${run.name}: portrait image uses side-status layout.`);
+        assert.equal(portraitClear.placeOverlapsStage, false, `${run.name}: portrait .miv-place must not overlap .miv-stage.`);
+        assert.equal(portraitClear.hudOverlapsStage, false, `${run.name}: portrait .miv-hud must not overlap .miv-stage.`);
+        assert.equal(portraitClear.currentTickText, '2');
+        if (shotsDir) {
+          await page.screenshot({ path: path.join(shotsDir, 'desktop-viewer-portrait.png') });
+        }
+
         await page.keyboard.press('ArrowLeft');
         await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '1 / 5');
+
+        // Wide 4:1 aspect (bottom-status layout) & tight 740x680 desktop with full 21-tick preload runway:
+        // verify neither .miv-place nor .miv-hud ever overlaps .miv-stage in bottom-status or narrow desktop.
+        await page.evaluate(() => {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        });
+        if (shotsDir) {
+          await page.screenshot({ path: path.join(shotsDir, 'desktop-viewer-dark.png') });
+        }
+        await page.evaluate(() => {
+          document.documentElement.removeAttribute('data-theme');
+        });
 
         // Viewer renders generic details.sections accordions cleanly.
         const viewerLayout = await page.evaluate(() => {
@@ -665,6 +726,9 @@ async function dispatchStageSwipe(page, direction) {
         { timeout: 6000 });
         assert.equal(regenRequests[0].shape, '4:1');
         assert.equal(regenRequests[0].detail, 'max');
+        const wideClear = await readStageClearance();
+        assert.equal(wideClear.placeOverlapsStage, false, `${run.name}: wide regen .miv-place must not overlap .miv-stage.`);
+        assert.equal(wideClear.hudOverlapsStage, false, `${run.name}: wide regen .miv-hud must not overlap .miv-stage.`);
 
         // Inline Feedback & revise inside the full-page viewer (blind visual test -> auto-opens Reader Feedback & Revision section).
         await page.locator('.miv-actions button', { hasText: 'Feedback & revise' }).click();
@@ -788,6 +852,29 @@ async function dispatchStageSwipe(page, direction) {
       await dispatchStageSwipe(page, 'left');
       await page.waitForFunction(() => document.querySelector('.miv-place').textContent === '2 / 5');
       await page.locator('.miv-mobile-details').click();
+      const phoneDetailsClear = await page.evaluate(() => {
+        const stage = document.querySelector('.miv-stage');
+        const status = document.querySelector('.miv-status');
+        const place = document.querySelector('.miv-place');
+        const hud = document.querySelector('.miv-hud');
+        const stageRect = stage.getBoundingClientRect();
+        const placeRect = place.getBoundingClientRect();
+        const overlaps =
+          stageRect.width > 0 && stageRect.height > 0 && placeRect.width > 0 && placeRect.height > 0 &&
+          placeRect.left < stageRect.right - 0.5 && placeRect.right > stageRect.left + 0.5 &&
+          placeRect.top < stageRect.bottom - 0.5 && placeRect.bottom > stageRect.top + 0.5;
+        return {
+          placeInStatus: status.contains(place) && !stage.contains(place),
+          placeOverlapsStage: overlaps,
+          hudHidden: hud.hidden || getComputedStyle(hud).display === 'none',
+        };
+      });
+      assert.equal(phoneDetailsClear.placeInStatus, true, `${run.name}: phone details .miv-place stays in .miv-status.`);
+      assert.equal(phoneDetailsClear.placeOverlapsStage, false, `${run.name}: phone details .miv-place must not overlap .miv-stage.`);
+      assert.equal(phoneDetailsClear.hudHidden, true, `${run.name}: phone details keeps .miv-hud hidden.`);
+      if (shotsDir && run.name === 'Pixel 7 portrait') {
+        await page.screenshot({ path: path.join(shotsDir, 'phone-details-viewer.png') });
+      }
       await page.locator('.miv-actions button', { hasText: 'Love' }).click();
       await page.waitForFunction(() =>
         [...document.querySelectorAll('.miv-actions button')].some((b) => b.textContent === 'Loved'));
@@ -831,6 +918,83 @@ async function dispatchStageSwipe(page, direction) {
       console.log(`PASS ${run.name}: Studio v5 mobile fullscreen, swipe, details, rating, and error retry.`);
       await context.close();
     }
+
+    // Stress-test full 21-tick preload runway + N/M indicator across both tight side-status (740x680)
+    // and ultra-wide 4:1 bottom-status (1400x900) layouts.
+    const stressCtx = await browser.newContext({ viewport: { width: 740, height: 680 } });
+    const stressPage = await stressCtx.newPage();
+    const stressErrors = [];
+    stressPage.on('pageerror', (err) => stressErrors.push(err.message));
+    const pngWide = makePng(1200, 300, (x, y, w, h) => [
+      Math.round(40 + 140 * (x / w)),
+      Math.round(80 + 90 * (y / h)),
+      150,
+    ]);
+    await stressPage.route('**/stress-viewer-img/*', (route) => {
+      const body = route.request().url().includes('/wide-') ? pngWide : pngComic1;
+      return route.fulfill({ status: 200, contentType: 'image/png', body });
+    });
+    const wwwroot = path.resolve(__dirname, '../MultiImageClient/Ui/wwwroot');
+    await stressPage.goto(new URL('healthz', base).href);
+    await stressPage.setContent('<html><body></body></html>');
+    await stressPage.addStyleTag({ path: path.join(wwwroot, 'viewer.css') });
+    await stressPage.addScriptTag({ path: path.join(wwwroot, 'viewer.js') });
+    await stressPage.evaluate(() => {
+      window.stressViewer = window.MultiImageViewer.create({
+        items: () => Array.from({ length: 25 }, (_, i) => ({
+          id: `item-${i}`,
+          url: i === 13 ? `/stress-viewer-img/wide-${i}` : `/stress-viewer-img/tall-${i}`,
+          width: i === 13 ? 1200 : 420,
+          height: i === 13 ? 300 : 600,
+          title: `Stress item ${i + 1}`,
+          prompt: `Prompt for item ${i + 1}`,
+        })),
+      });
+      window.stressViewer.open('item-12');
+    });
+    await stressPage.waitForFunction(() =>
+      document.querySelector('.miv-place')?.textContent === '13 / 25' &&
+      document.querySelectorAll('.miv-tick').length === 21);
+    const readStressClearance = () => stressPage.evaluate(() => {
+      const stage = document.querySelector('.miv-stage').getBoundingClientRect();
+      const place = document.querySelector('.miv-place').getBoundingClientRect();
+      const hud = document.querySelector('.miv-hud').getBoundingClientRect();
+      const overlap = (a, b) =>
+        a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+        a.left < b.right - 0.5 && a.right > b.left + 0.5 &&
+        a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+      return {
+        sideStatus: document.querySelector('.miv-window').classList.contains('side-status'),
+        ticks: document.querySelectorAll('.miv-tick').length,
+        currentText: document.querySelector('.miv-tick.current')?.textContent || '',
+        placeOverlapsStage: overlap(place, stage),
+        hudOverlapsStage: overlap(hud, stage),
+      };
+    });
+    const tightSide = await readStressClearance();
+    assert.equal(tightSide.sideStatus, true, '740x680 portrait uses side-status layout.');
+    assert.equal(tightSide.ticks, 21, '21 preload ticks rendered for middle item.');
+    assert.equal(tightSide.currentText, '13');
+    assert.equal(tightSide.placeOverlapsStage, false, '740x680 .miv-place must not overlap .miv-stage.');
+    assert.equal(tightSide.hudOverlapsStage, false, '740x680 21-tick .miv-hud must not overlap .miv-stage.');
+
+    await stressPage.setViewportSize({ width: 1400, height: 900 });
+    await stressPage.evaluate(() => window.stressViewer.open('item-13'));
+    await stressPage.waitForFunction(() =>
+      document.querySelector('.miv-place')?.textContent === '14 / 25' &&
+      document.querySelector('.miv-dims')?.textContent.includes('1200×300'));
+    const wideBottom = await readStressClearance();
+    assert.equal(wideBottom.sideStatus, false, '1400x900 4:1 panorama uses bottom-status layout.');
+    assert.equal(wideBottom.ticks, 21);
+    assert.equal(wideBottom.currentText, '14');
+    assert.equal(wideBottom.placeOverlapsStage, false, 'Bottom-status .miv-place must not overlap .miv-stage.');
+    assert.equal(wideBottom.hudOverlapsStage, false, 'Bottom-status 21-tick .miv-hud must not overlap .miv-stage.');
+    if (shotsDir) {
+      await stressPage.screenshot({ path: path.join(shotsDir, 'desktop-viewer-bottom-status.png') });
+    }
+    assert.deepEqual(stressErrors, []);
+    await stressCtx.close();
+    console.log('PASS Stress 21-tick preload runway: zero stage overlap in tight 740x680 side-status and 4:1 bottom-status.');
   } finally {
     await browser.close();
   }

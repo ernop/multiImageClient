@@ -126,63 +126,74 @@ body.miv-open { overflow: hidden; }
 }
 .miv-failed-actions button[hidden] { display: none; }
 
-.miv-place {
-  position: absolute;
-  right: 10px;
-  top: 10px;
-  z-index: 4;
-  padding: 3px 9px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.72);
-  color: #fff;
-  font: 700 14px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
-.miv-place:empty { display: none; }
-
+/* Sequential preload runway: viewport lower-right, over the dimmed overlay.
+   Clicks pass through so close-outside still works. Never overlaps .miv-stage. */
 .miv-hud {
   position: absolute;
   right: 10px;
   bottom: 10px;
-  z-index: 4;
+  z-index: 5;
   display: flex;
+  align-items: flex-end;
   gap: 3px;
-  align-items: center;
+  padding: 7px 8px 6px;
   pointer-events: none;
+  background: rgba(20, 22, 31, 0.78);
+  border: 1px solid #fff;
+  border-radius: 4px;
 }
+.miv-hud[hidden] { display: none; }
 .miv-tick {
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-  border: 1.5px solid #fff;
-  box-sizing: border-box;
-  position: relative;
-  color: #fff;
-  font: 700 11px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
-}
-.miv-tick.void { visibility: hidden; }
-.miv-tick.queued::after {
-  content: "";
-  position: absolute;
-  left: 3px; top: 3px;
-  width: 2px; height: 2px;
-  background: #fff;
-}
-.miv-tick.fetching { background: #fff; animation: miv-pulse 0.9s ease-in-out infinite; }
-.miv-tick.decoded { background: #fff; }
-.miv-tick.failed { border-color: #ef4444; background: #ef4444; }
-.miv-tick.current {
-  width: auto;
-  min-width: 22px;
-  height: 18px;
-  padding: 0 4px;
-  display: inline-flex;
+  display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  border-color: #38bdf8;
-  background: #0b2a3a;
+  width: 7px;
+  height: 7px;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  background: transparent;
+  box-sizing: border-box;
+  position: relative;
+}
+.miv-tick.queued::after {
+  content: "";
+  width: 2px;
+  height: 2px;
+  background: #fff;
+}
+.miv-tick.fetching,
+.miv-tick.decoded {
+  background: #fff;
+}
+.miv-tick.fetching {
+  animation: miv-tick-pulse 0.9s ease-in-out infinite;
+}
+.miv-tick.failed {
+  border-color: #ef4444;
+  background: #ef4444;
+}
+.miv-tick.current {
+  width: auto;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 3px;
   color: #fff;
+  font: 800 11px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.miv-tick.current.queued::after { display: none; }
+.miv-tick.current.fetching,
+.miv-tick.current.decoded {
+  color: #14161f;
+}
+.miv-tick.current.failed {
+  color: #fff;
+}
+@keyframes miv-tick-pulse {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 #fff; }
+  50% { transform: scale(1.28); box-shadow: 0 0 0 2px #fff; }
 }
 
 .miv-status {
@@ -212,6 +223,26 @@ body.miv-open { overflow: hidden; }
   align-items: center;
   gap: 6px;
   flex: 0 0 auto;
+}
+.miv-place {
+  color: var(--accent-dark, #183ea0);
+  font: 800 12px/1.3 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.miv-place:empty { display: none; }
+.miv-window.side-status .miv-status-top {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.miv-window.side-status .miv-status-top-controls {
+  order: -1;
+  width: 100%;
+  justify-content: flex-end;
+}
+.miv-window.side-status .miv-place {
+  margin-right: auto;
 }
 .miv-title {
   font-size: 16px;
@@ -352,6 +383,8 @@ body.miv-open { overflow: hidden; }
 
 @media (prefers-reduced-motion: reduce) {
   .miv-mobile-controls { transition: none; }
+  .miv-tick.fetching,
+  .miv-pulse { animation: none; }
 }
 
 /* ---------- phones (portrait & landscape) ---------- */
@@ -368,6 +401,19 @@ body.miv-open { overflow: hidden; }
   }
   .miv-status {
     padding: 8px 12px 10px;
+  }
+  .miv-status-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .miv-status-top-controls {
+    order: -1;
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .miv-place {
+    margin-right: auto;
   }
   .miv-window:not(.side-status) .miv-prompt {
     max-height: none;
@@ -431,7 +477,7 @@ body.miv-open { overflow: hidden; }
   }
 
   /* Uncluttered mobile fullscreen mode: edge-to-edge black stage, hidden
-     status panel and place pill, subtle top-right frosted details/exit controls. */
+     status panel and preload strip, subtle top-right frosted details/exit controls. */
   .miv-overlay.mobile-fullscreen {
     background: #000;
   }

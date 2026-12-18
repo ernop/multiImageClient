@@ -91,8 +91,6 @@
               <button type="button" class="miv-failed-details" hidden>details</button>
             </div>
           </div>
-          <div class="miv-place" aria-live="polite"></div>
-          <div class="miv-hud" aria-hidden="true"></div>
           <div class="miv-help" hidden></div>
         </div>
         <div class="miv-status">
@@ -107,6 +105,7 @@
           <div class="miv-status-top">
             <div class="miv-title"></div>
             <div class="miv-status-top-controls">
+              <span class="miv-place" aria-live="polite" title="Place in list: current item / total items"></span>
               <button type="button" class="miv-copy" title="copy this prompt">copy prompt</button>
               <button type="button" class="miv-help-toggle" title="Viewer navigation and controls (?)">?</button>
             </div>
@@ -121,7 +120,8 @@
           <div class="miv-extra-bottom" hidden></div>
           <div class="miv-help-line"><kbd>←</kbd> <kbd>→</kbd> step · <kbd>Ctrl+←/→</kbd> jump group · <kbd>Home</kbd> <kbd>End</kbd> · wheel · <kbd>f</kbd> fullscreen · <kbd>Esc</kbd> close · <kbd>?</kbd> help</div>
         </div>
-      </div>`;
+      </div>
+      <div class="miv-hud" hidden aria-hidden="true"></div>`;
     document.body.appendChild(overlay);
     const win = overlay.querySelector(".miv-window");
     const stage = overlay.querySelector(".miv-stage");
@@ -168,6 +168,16 @@
     let mobileChromeHidden = false;
     let suppressStageClickUntil = 0;
     let swipeState = null;
+    let hudTimer = null;
+
+    function hideHud() {
+      if (hudTimer) {
+        clearTimeout(hudTimer);
+        hudTimer = null;
+      }
+      hud.textContent = "";
+      hud.hidden = true;
+    }
 
     // Phone/browser Back-button exit: push one same-URL history entry while open.
     // Release is deferred by a microtask so synchronous close()+open() reuses the entry.
@@ -376,7 +386,7 @@
         win.classList.remove("side-status");
         clearWindowGeometry();
         setMobileChromeHidden(false);
-        hud.textContent = "";
+        hideHud();
         if (open && focus) win.focus({ preventScroll: true });
         return;
       }
@@ -469,7 +479,7 @@
       copyBtn.hidden = true;
       clearExtraSlot(extraBottomEl);
       place.textContent = "";
-      hud.textContent = "";
+      hideHud();
     }
 
     function paintChrome(item) {
@@ -546,10 +556,11 @@
       paintPreview(item);
       paintPlace();
       fitWindow();
-      scheduleHud();
       onChange(item, true);
       try {
-        const entry = await preloadNeighbors(index);
+        const pending = preloadNeighbors(index);
+        renderHud();
+        const entry = await pending;
         if (token !== selection || !open) return true;
         img.src = entry.blobUrl;
         pulse.hidden = true;
@@ -571,33 +582,39 @@
     }
 
     // ---- preload runway HUD ----
-    let hudTimer = null;
     function scheduleHud() {
       if (!open || hudTimer) return;
       hudTimer = setTimeout(() => { hudTimer = null; renderHud(); }, 80);
     }
 
     function renderHud() {
-      hud.textContent = "";
-      if (!open || mobileFullscreen || PhoneLayoutQuery.matches) return;
+      if (!open || mobileFullscreen || PhoneLayoutQuery.matches) {
+        hideHud();
+        return;
+      }
       const index = currentIndex();
-      if (index < 0) return;
-      for (let i = index - PreloadRadius; i <= index + PreloadRadius; i++) {
+      if (index < 0 || items.length === 0) {
+        hideHud();
+        return;
+      }
+      hud.textContent = "";
+      const start = Math.max(0, index - PreloadRadius);
+      const end = Math.min(items.length - 1, index + PreloadRadius);
+      const fragment = document.createDocumentFragment();
+      for (let i = start; i <= end; i++) {
         const tick = document.createElement("span");
         tick.className = "miv-tick";
-        if (i < 0 || i >= items.length) {
-          tick.classList.add("void");
-        } else {
-          const entry = cache.get(items[i].url);
-          const status = entry?.status === "decoding" ? "fetching" : entry ? entry.status : "none";
-          tick.classList.add(status);
-          if (i === index) {
-            tick.classList.add("current");
-            tick.textContent = String(i + 1);
-          }
+        const entry = cache.get(items[i].url);
+        const status = entry?.status === "decoding" ? "fetching" : entry ? entry.status : "none";
+        tick.classList.add(status);
+        if (i === index) {
+          tick.classList.add("current");
+          tick.textContent = String(i + 1);
         }
-        hud.appendChild(tick);
+        fragment.appendChild(tick);
       }
+      hud.appendChild(fragment);
+      hud.hidden = false;
     }
 
     // ---- window fitting ----
