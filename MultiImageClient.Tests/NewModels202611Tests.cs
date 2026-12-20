@@ -30,8 +30,29 @@ namespace MultiImageClient.Tests
             Assert.Equal(32_000, UiJobRunner.MaxPromptCharsFor(UiJobRunner.KeyGpt26Sunburst, false));
             Assert.Equal(32_000, UiJobRunner.MaxPromptCharsFor(UiJobRunner.KeyGpt26Flare, true));
 
-            var sunburstDetail = UiTargetCatalog.GetRequired(UiJobRunner.KeyGpt26Sunburst).Detail;
-            var flareDetail = UiTargetCatalog.GetRequired(UiJobRunner.KeyGpt26Flare).Detail;
+            var sunburst = UiTargetCatalog.GetRequired(UiJobRunner.KeyGpt26Sunburst);
+            var flare = UiTargetCatalog.GetRequired(UiJobRunner.KeyGpt26Flare);
+            Assert.Equal("gpt-image-2.6 sunburst (max quality)", sunburst.DisplayName);
+            Assert.Equal("gpt-image-2.6 flare (fast)", flare.DisplayName);
+            Assert.Equal("gpt-image-2.6 sunburst (max quality)", GeneratorPresentation.UiDisplayName(UiJobRunner.KeyGpt26Sunburst));
+            Assert.Equal("gpt-image-2.6 flare (fast)", GeneratorPresentation.UiDisplayName(UiJobRunner.KeyGpt26Flare));
+            Assert.Equal(
+                "gpt-image-2.6 sunburst (max quality) — OpenAI",
+                GeneratorPresentation.ContactSheetLabel(new TaskProcessResult
+                {
+                    ImageGenerator = ImageGeneratorApiType.GptImage26Sunburst,
+                    ImageGeneratorDescription = ImageGeneratorApiType.GptImage26Sunburst.ToString(),
+                }));
+            Assert.Equal(
+                "gpt-image-2.6 flare (fast) — OpenAI",
+                GeneratorPresentation.ContactSheetLabel(new TaskProcessResult
+                {
+                    ImageGenerator = ImageGeneratorApiType.GptImage26Flare,
+                    ImageGeneratorDescription = ImageGeneratorApiType.GptImage26Flare.ToString(),
+                }));
+
+            var sunburstDetail = sunburst.Detail;
+            var flareDetail = flare.Detail;
             Assert.Contains("30s", sunburstDetail, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("high quality", sunburstDetail, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("same cost", sunburstDetail, StringComparison.OrdinalIgnoreCase);

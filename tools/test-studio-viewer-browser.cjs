@@ -437,7 +437,7 @@ async function dispatchStageSwipe(page, direction) {
               jobId: 'regen-job-01',
               creationId: creation.id,
               generator: body.generator,
-              generatorLabel: body.generator === 'gpt26-flare' ? 'gpt-image-2.6 flare' : body.generator,
+              generatorLabel: body.generator === 'gpt26-flare' ? 'gpt-image-2.6 flare (fast)' : body.generator,
             }),
           });
         }
@@ -449,7 +449,7 @@ async function dispatchStageSwipe(page, direction) {
           }
           if (creation._pendingRegen) {
             const gen = creation._pendingRegen.generator;
-            const label = gen === 'gpt26-flare' ? 'gpt-image-2.6 flare' : gen;
+            const label = gen === 'gpt26-flare' ? 'gpt-image-2.6 flare (fast)' : gen;
             const nextPageNum = creation.pages.length + 1;
             creation.pages = [
               ...creation.pages,
@@ -722,7 +722,7 @@ async function dispatchStageSwipe(page, direction) {
         await page.locator('[data-viewer-regen="st-sky-01"] button', { hasText: 'Generate' }).click();
         await page.waitForFunction(() =>
           document.querySelector('.miv-place').textContent === '2 / 6' &&
-          document.querySelector('.miv-title').textContent.includes('Regen · gpt-image-2.6 flare'),
+          document.querySelector('.miv-title').textContent.includes('Regen · gpt-image-2.6 flare (fast)'),
         { timeout: 6000 });
         assert.equal(regenRequests[0].shape, '4:1');
         assert.equal(regenRequests[0].detail, 'max');

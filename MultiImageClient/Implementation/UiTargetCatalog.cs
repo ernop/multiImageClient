@@ -66,7 +66,7 @@ namespace MultiImageClient
             new()
             {
                 Key = UiJobRunner.KeyGpt26Sunburst,
-                DisplayName = "gpt-image-2.6 sunburst",
+                DisplayName = "gpt-image-2.6 sunburst (max quality)",
                 ContactSheetProvider = "OpenAI",
                 Kind = UiTargetKind.Image,
                 SchedulerLane = UiTargetScheduler.LaneOpenAi,
@@ -84,7 +84,7 @@ namespace MultiImageClient
             new()
             {
                 Key = UiJobRunner.KeyGpt26Flare,
-                DisplayName = "gpt-image-2.6 flare",
+                DisplayName = "gpt-image-2.6 flare (fast)",
                 ContactSheetProvider = "OpenAI",
                 Kind = UiTargetKind.Image,
                 SchedulerLane = UiTargetScheduler.LaneOpenAi,
