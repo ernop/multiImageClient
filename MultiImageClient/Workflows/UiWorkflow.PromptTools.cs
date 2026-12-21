@@ -808,25 +808,63 @@ namespace MultiImageClient
             });
 
             // Starts an iterative low-res draft + naive blind visual viewer test loop
-            // inside Compose -> Rewrite. Stores the final prompt in ui_claude_prompt_exchanges
-            // so "Use in prompt" and "Render" keep full rewrite provenance.
+            // inside Compose -> Rewrite. Accepts multipart/form-data (including optional
+            // attached composer input images so Designer and Draft Maker see them while
+            // naive viewers see ONLY the rendered draft). Stores the final prompt in
+            // ui_claude_prompt_exchanges so "Use in prompt" and "Render" keep full provenance.
             app.MapPost("/api/prompt/rewrite-visual", async (HttpContext ctx) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
                 var authUser = ctx.Items["micUser"] as string ?? "";
-                RewriteVisualRequest? req;
+                if (!ctx.Request.HasFormContentType)
+                {
+                    return RejectPromptTool("/api/prompt/rewrite-visual", 400, "invalid_content_type", authUser, "", "Expected multipart/form-data submission.");
+                }
+                IFormCollection form;
                 try
                 {
-                    req = await JsonSerializer.DeserializeAsync<RewriteVisualRequest>(ctx.Request.Body, visualJsonOptions, ctx.RequestAborted);
+                    form = await ctx.Request.ReadFormAsync(ctx.RequestAborted);
                 }
-                catch (JsonException ex)
+                catch (Exception ex) when (ex is InvalidDataException or BadHttpRequestException)
                 {
-                    return RejectPromptTool("/api/prompt/rewrite-visual", 400, "invalid_json", authUser, "", $"Invalid JSON body: {ex.Message}");
+                    return RejectPromptTool("/api/prompt/rewrite-visual", 400, "malformed_form", authUser, "", $"Could not read submission ({ex.Message}).");
                 }
-                if (req == null)
+
+                List<string>? reviewerModels = null;
+                var rawReviewers = form["reviewerModels"].ToString();
+                if (!string.IsNullOrWhiteSpace(rawReviewers))
                 {
-                    return RejectPromptTool("/api/prompt/rewrite-visual", 400, "empty_body", authUser, "", "Request body is required.");
+                    try
+                    {
+                        reviewerModels = JsonSerializer.Deserialize<List<string>>(rawReviewers, visualJsonOptions);
+                    }
+                    catch (JsonException ex)
+                    {
+                        return RejectPromptTool("/api/prompt/rewrite-visual", 400, "invalid_reviewers_json", authUser, form["model"].ToString(), $"Invalid reviewerModels JSON: {ex.Message}");
+                    }
                 }
+
+                int? maxRounds = null;
+                var rawMaxRounds = form["maxRounds"].ToString().Trim();
+                if (rawMaxRounds.Length > 0)
+                {
+                    if (!int.TryParse(rawMaxRounds, out var parsedRounds))
+                    {
+                        return RejectPromptTool("/api/prompt/rewrite-visual", 400, "invalid_rounds", authUser, form["model"].ToString(), "Rounds must be a whole number.");
+                    }
+                    maxRounds = parsedRounds;
+                }
+
+                var req = new RewriteVisualRequest(
+                    Model: form["model"].ToString(),
+                    Prompt: form["prompt"].ToString(),
+                    Instruction: form["instruction"].ToString(),
+                    User: form["user"].ToString(),
+                    MaxRounds: maxRounds,
+                    DraftGenerator: form["draftGenerator"].ToString(),
+                    Shape: form["shape"].ToString(),
+                    ReviewerModels: reviewerModels,
+                    NaiveViewerPrompt: form["naiveViewerPrompt"].ToString());
 
                 if (!TryResolveCreatorName(req.User, authUser, community, out var actorDisplay, out var identityError))
                 {
@@ -834,21 +872,50 @@ namespace MultiImageClient
                 }
                 var identityKey = PromptExchangeIdentityKey(authUser, actorDisplay);
 
-                var (ok, plan, errorCode, errorMsg) = RewriteVisualLoop.ValidateRequest(req, settings, runner);
-                if (!ok || plan == null)
-                {
-                    return RejectPromptTool("/api/prompt/rewrite-visual", 400, errorCode, actorDisplay, req.Model ?? "", errorMsg);
-                }
-
                 var diskProblem = DescribeDiskCapacityProblem(settings);
                 if (diskProblem != null)
                 {
-                    return RejectPromptTool("/api/prompt/rewrite-visual", 503, "disk_capacity", actorDisplay, plan.Designer.Model, diskProblem);
+                    return RejectPromptTool("/api/prompt/rewrite-visual", 503, "disk_capacity", actorDisplay, req.Model ?? "", diskProblem);
+                }
+
+                var uploadFiles = new List<IFormFile>();
+                foreach (var f in form.Files.GetFiles("images"))
+                {
+                    if (f != null && f.Length > 0) uploadFiles.Add(f);
+                }
+                foreach (var f in form.Files.GetFiles("image"))
+                {
+                    if (f != null && f.Length > 0) uploadFiles.Add(f);
+                }
+
+                var savedInputs = new List<(RewriteVisualInputImage Input, string ContentType)>();
+                try
+                {
+                    for (var i = 0; i < uploadFiles.Count; i++)
+                    {
+                        var (path, bytes, contentType, width, height) = await SaveInputImageAsync(uploadFiles[i], settings, $"vr_input{i}");
+                        var info = new UiGoalLoopImageInfo(contentType, width, height, bytes.LongLength);
+                        savedInputs.Add((new RewriteVisualInputImage(path, info, bytes, width, height), contentType));
+                    }
+                }
+                catch (InvalidDataException ex)
+                {
+                    DeleteRejectedJobInputs(savedInputs.Select(s => s.Input.Path));
+                    return RejectPromptTool("/api/prompt/rewrite-visual", 400, "invalid_input_image", actorDisplay, req.Model ?? "", ex.Message);
+                }
+
+                var inputImages = savedInputs.Select(s => s.Input).ToArray();
+                var (ok, plan, errorCode, errorMsg) = RewriteVisualLoop.ValidateRequest(req, settings, runner, inputImages);
+                if (!ok || plan == null)
+                {
+                    DeleteRejectedJobInputs(savedInputs.Select(s => s.Input.Path));
+                    return RejectPromptTool("/api/prompt/rewrite-visual", 400, errorCode, actorDisplay, req.Model ?? "", errorMsg);
                 }
 
                 var slotLease = DirectedPromptRewrite.TryBeginSlot(out var busy);
                 if (slotLease == null)
                 {
+                    DeleteRejectedJobInputs(savedInputs.Select(s => s.Input.Path));
                     return RejectPromptTool("/api/prompt/rewrite-visual", 409, "busy", actorDisplay, plan.Designer.Model, busy);
                 }
 
@@ -856,7 +923,7 @@ namespace MultiImageClient
                 try
                 {
                     var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    var wirePrompt = RewriteVisualLoop.BuildInitialDesignPrompt(plan.SourcePrompt, plan.Instruction);
+                    var wirePrompt = RewriteVisualLoop.BuildInitialDesignPrompt(plan.SourcePrompt, plan.Instruction, inputImages.Length);
                     var recordedInstruction = string.IsNullOrWhiteSpace(plan.Instruction)
                         ? DirectedPromptRewrite.Instruction
                         : plan.Instruction;
@@ -886,9 +953,11 @@ namespace MultiImageClient
                     visualRewriteSessions[exchange.Id] = sessionState;
                     Logger.Log(
                         $"UI visual rewrite {exchange.Id} accepted for '{actorDisplay}' "
-                        + $"({plan.Designer.Model}, rounds={plan.MaxRounds}, draft={plan.DraftGenerator}, reviewers={plan.Reviewers.Count}).");
+                        + $"({plan.Designer.Model}, rounds={plan.MaxRounds}, draft={plan.DraftGenerator}, reviewers={plan.Reviewers.Count}, inputs={inputImages.Length}).");
 
-                    var allowEmptyArchive = auth == null;
+                    var inputPaths = inputImages.Select(x => x.Path).ToArray();
+                    var primaryInputWidth = inputImages.Length > 0 ? inputImages[0].Width : 0;
+                    var primaryInputHeight = inputImages.Length > 0 ? inputImages[0].Height : 0;
                     promptExchangeRunner.Start(
                         exchange.Id,
                         identityKey,
@@ -915,7 +984,11 @@ namespace MultiImageClient
                                             Prompt = roundPrompt,
                                             CreatedBy = actorDisplay,
                                             CreatorLogin = authUser,
+                                            InputImagePaths = inputPaths,
+                                            InputImageWidth = primaryInputWidth,
+                                            InputImageHeight = primaryInputHeight,
                                             GeneratorKeys = genKeys,
+                                            IsInternalDraft = true,
                                         };
                                         var spec = new UiJobSpec
                                         {
@@ -931,18 +1004,19 @@ namespace MultiImageClient
                                         try
                                         {
                                             jobs.Add(draftJob);
-                                            promptArchive?.TryRecordLiveJob(draftJob, allowEmptyArchive);
-                                            community.RecordGenerationStart(
-                                                draftJob.CreatorLogin,
-                                                draftJob.CreatedBy,
-                                                draftJob.Id,
-                                                new DateTimeOffset(UiJobStorage.EnsureUtc(draftJob.CreatedAt)).ToUnixTimeMilliseconds());
+                                            for (var i = 0; i < savedInputs.Count; i++)
+                                            {
+                                                var s = savedInputs[i];
+                                                draftJob.StoreImage("input", i, s.Input.RawBytes, s.ContentType, s.Input.Path);
+                                            }
                                             draftJob.Emit(new
                                             {
                                                 type = "accepted",
                                                 gens = genKeys,
-                                                hasImage = false,
-                                                inputCount = 0,
+                                                hasImage = draftJob.HasInputImage,
+                                                inputCount = draftJob.InputImageCount,
+                                                inputWidth = draftJob.HasInputImage ? draftJob.InputImageWidth : (int?)null,
+                                                inputHeight = draftJob.HasInputImage ? draftJob.InputImageHeight : (int?)null,
                                                 shape = plan.Shape,
                                                 detail = spec.Detail,
                                                 quality = spec.Quality,
@@ -1047,7 +1121,7 @@ namespace MultiImageClient
                 }, statusCode: StatusCodes.Status202Accepted);
             });
 
-            app.MapGet("/api/prompt/rewrite-visual/{exchangeId}", (string exchangeId, HttpContext ctx) =>
+            app.MapGet("/api/prompt/rewrite-visual/{exchangeId}", (string exchangeId, string? jobId, HttpContext ctx) =>
             {
                 ctx.Response.Headers.CacheControl = "no-store";
                 var cleanId = (exchangeId ?? "").Trim();
@@ -1060,15 +1134,36 @@ namespace MultiImageClient
                 {
                     return Results.NotFound(new { error = $"Visual rewrite {cleanId} was not found.", code = "not_found" });
                 }
-                if (auth != null)
+                var authUser = ctx.Items["micUser"] as string ?? "";
+                var permitted = auth == null;
+                if (!permitted && authUser.Length > 0)
                 {
-                    var authUser = ctx.Items["micUser"] as string ?? "";
-                    var callerIdentity = authUser.Length > 0 ? PromptExchangeIdentityKey(authUser, authUser) : "";
-                    if (callerIdentity.Length == 0
-                        || !string.Equals(exchange.IdentityKey, callerIdentity, StringComparison.Ordinal))
+                    var callerIdentity = PromptExchangeIdentityKey(authUser, authUser);
+                    if (string.Equals(exchange.IdentityKey, callerIdentity, StringComparison.Ordinal))
                     {
-                        return Results.NotFound(new { error = $"Visual rewrite {cleanId} was not found.", code = "not_found" });
+                        permitted = true;
                     }
+                }
+                if (!permitted)
+                {
+                    var candidate = !string.IsNullOrWhiteSpace(jobId) ? jobs.Get(jobId.Trim()) : null;
+                    if (candidate != null
+                        && !visibility.IsPromptHidden(candidate.Id)
+                        && string.Equals(candidate.Rewrite?.ExchangeId, exchange.Id, StringComparison.Ordinal))
+                    {
+                        permitted = true;
+                    }
+                    else
+                    {
+                        permitted = jobs.ListChronological().Any(j =>
+                            !j.IsInternalDraft
+                            && !visibility.IsPromptHidden(j.Id)
+                            && string.Equals(j.Rewrite?.ExchangeId, exchange.Id, StringComparison.Ordinal));
+                    }
+                }
+                if (!permitted)
+                {
+                    return Results.NotFound(new { error = $"Visual rewrite {cleanId} was not found.", code = "not_found" });
                 }
                 var (errorHint, errorHintUrl) = ComputeExchangeActionHint(exchange);
                 if (visualRewriteSessions.TryGetValue(cleanId, out var live))

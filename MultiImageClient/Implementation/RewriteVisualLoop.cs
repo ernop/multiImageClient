@@ -57,6 +57,13 @@ namespace MultiImageClient
         bool Converged,
         string NextPrompt);
 
+    public sealed record RewriteVisualInputImage(
+        string Path,
+        UiGoalLoopImageInfo Info,
+        byte[] RawBytes,
+        int Width,
+        int Height);
+
     public sealed record RewriteVisualDraftResult(
         string JobId,
         string ImageUrl,
@@ -76,7 +83,8 @@ namespace MultiImageClient
         string DraftGenerator,
         string Shape,
         IReadOnlyList<ManagerDefinition> Reviewers,
-        string NaiveViewerPrompt);
+        string NaiveViewerPrompt,
+        IReadOnlyList<RewriteVisualInputImage>? InputImages = null);
 
     public sealed class RewriteVisualSessionState
     {
@@ -103,6 +111,7 @@ namespace MultiImageClient
             ReviewerKeys = plan.Reviewers.Select(r => r.Key).ToArray();
             ReviewerLabels = plan.Reviewers.Select(r => r.Label).ToArray();
             NaiveViewerPrompt = plan.NaiveViewerPrompt;
+            InputCount = plan.InputImages?.Count ?? 0;
             CreatedAtUnixMs = createdAtUnixMs;
             Status = "pending";
             Stage = "starting";
@@ -123,6 +132,7 @@ namespace MultiImageClient
         public string[] ReviewerKeys { get; }
         public string[] ReviewerLabels { get; }
         public string NaiveViewerPrompt { get; }
+        public int InputCount { get; }
         public long CreatedAtUnixMs { get; }
 
         public string Status { get; private set; }
@@ -229,6 +239,7 @@ namespace MultiImageClient
                     reviewerKeys = ReviewerKeys,
                     reviewerLabels = ReviewerLabels,
                     naiveViewerPrompt = NaiveViewerPrompt,
+                    inputCount = InputCount,
                     converged = Converged,
                     totalCostUsd = Math.Round(TotalCostUsd, 4),
                     rounds = _rounds.Select(r => new
@@ -291,7 +302,8 @@ namespace MultiImageClient
         public static (bool Ok, RewriteVisualValidatedPlan? Plan, string ErrorCode, string Error) ValidateRequest(
             RewriteVisualRequest req,
             Settings settings,
-            UiJobRunner? runner)
+            UiJobRunner? runner,
+            IReadOnlyList<RewriteVisualInputImage>? inputImages = null)
         {
             var prompt = UiJobRunner.PromptFromFormField(req.Prompt);
             if (prompt.Length == 0)
@@ -316,6 +328,22 @@ namespace MultiImageClient
                 return (false, null, "invalid_draft_generator", $"'{draftGen}' is not a supported image generator for drafts.");
             if (runner != null && !runner.IsAvailable(draftGen))
                 return (false, null, "unavailable_draft_generator", $"{draftGen} is unavailable: {runner.DescribeAvailabilityProblem(draftGen)}");
+
+            var inputs = inputImages ?? Array.Empty<RewriteVisualInputImage>();
+            if (inputs.Count > 0)
+            {
+                var draftTarget = UiTargetCatalog.Find(draftGen);
+                if (draftTarget == null || !draftTarget.ImageCapable || draftTarget.MaxInputImages <= 0)
+                {
+                    return (false, null, "draft_generator_text_only",
+                        $"Draft maker {GeneratorPresentation.UiDisplayName(draftGen)} is text-only and cannot edit the {inputs.Count} attached input image(s). Choose an image-capable draft maker (such as GPT Image 2.6 Sunburst).");
+                }
+                if (inputs.Count > draftTarget.MaxInputImages)
+                {
+                    return (false, null, "too_many_input_images",
+                        $"Draft maker {draftTarget.DisplayName} accepts at most {draftTarget.MaxInputImages} input image(s), but {inputs.Count} were attached.");
+                }
+            }
 
             var shape = (req.Shape ?? "auto").Trim().ToLowerInvariant();
             if (shape.Length == 0) shape = "auto";
@@ -352,14 +380,22 @@ namespace MultiImageClient
                 DraftGenerator: draftGen,
                 Shape: shape,
                 Reviewers: reviewers,
-                NaiveViewerPrompt: naivePrompt), "", "");
+                NaiveViewerPrompt: naivePrompt,
+                InputImages: inputs), "", "");
         }
 
-        public static string BuildInitialDesignPrompt(string sourcePrompt, string instruction)
+        public static string BuildInitialDesignPrompt(string sourcePrompt, string instruction, int inputImageCount = 0)
         {
             var effectiveInstruction = string.IsNullOrWhiteSpace(instruction)
                 ? DirectedPromptRewrite.Instruction
                 : instruction.Trim();
+            if (inputImageCount > 0)
+            {
+                var imgNote = inputImageCount == 1
+                    ? "The user attached 1 original source input image to this request (included visually above). Inspect the actual image carefully and write the prompt so an image-editing model accurately transforms/references what is really in it rather than inventing a different background or text."
+                    : $"The user attached {inputImageCount} original source input images to this request (included visually above in order). Inspect the actual images carefully and write the prompt so an image-editing model accurately uses what is really in them.";
+                effectiveInstruction = effectiveInstruction + "\n\n" + imgNote;
+            }
             return ClaudeService.BuildPromptAdviceWirePrompt(effectiveInstruction, sourcePrompt);
         }
 
@@ -369,11 +405,22 @@ namespace MultiImageClient
             string currentPrompt,
             int round,
             int maxRounds,
-            IReadOnlyList<RewriteVisualNaiveReading> readings)
+            IReadOnlyList<RewriteVisualNaiveReading> readings,
+            int inputImageCount = 0)
         {
             var sb = new StringBuilder();
             sb.AppendLine($"Visual test round {round} of {maxRounds}.");
-            sb.AppendLine("Below is the user's goal, the exact image prompt used to generate the attached low-resolution draft, and verbatim takeaways from naive viewers who saw ONLY the draft image (with zero prompt, zero goal, and no hint that it was a test).");
+            if (inputImageCount > 0)
+            {
+                sb.AppendLine(inputImageCount == 1
+                    ? "Attached images: image #1 is the user's ORIGINAL source input image; image #2 (final image) is the low-resolution edited draft generated from the current prompt."
+                    : $"Attached images: images #1 through #{inputImageCount} are the user's ORIGINAL source input images; the final image (#{inputImageCount + 1}) is the low-resolution edited draft generated from the current prompt.");
+                sb.AppendLine("Below is the user's goal, the exact image prompt used to generate this draft, and verbatim takeaways from naive viewers who saw ONLY the generated draft image (not the original input, no prompt, no goal, and no hint that it was a test).");
+            }
+            else
+            {
+                sb.AppendLine("Below is the user's goal, the exact image prompt used to generate the attached low-resolution draft, and verbatim takeaways from naive viewers who saw ONLY the draft image (with zero prompt, zero goal, and no hint that it was a test).");
+            }
             sb.AppendLine("Do NOT blame, scold, or argue with the naive viewers — they are an honest mirror of what actually comes across visually.");
             sb.AppendLine("Compare what they actually took away against the user's goal. Decide honestly whether the visual already meets the goal cleanly (converged=true) or needs prompt revisions so a fresh viewer gets it cleanly (converged=false).");
             sb.AppendLine();
@@ -452,12 +499,26 @@ namespace MultiImageClient
             CancellationToken ct = default)
         {
             var buildClient = clientFactory ?? ((def, expectJson) => ManagerCatalog.Build(def, settings, expectJson: expectJson));
+            var inputImages = plan.InputImages ?? Array.Empty<RewriteVisualInputImage>();
 
             sessionState?.SetStage("designing", $"{plan.Designer.Label} drafting initial prompt...", 0);
             var initClient = buildClient(plan.Designer, false);
+            var initAttachedImages = inputImages.Count > 0
+                ? BuildConformedImages(
+                    plan.Designer,
+                    inputImages.Select((img, idx) => (img.Info, img.RawBytes, $"input #{idx + 1} for {plan.Designer.Label}")).ToArray())
+                : Array.Empty<ManagerChatImage>();
             var initReply = await initClient.CompleteAsync(
                 ClaudeService.PromptAdviceSystemPrompt,
-                new[] { new ManagerChatMessage { Role = "user", Text = BuildInitialDesignPrompt(plan.SourcePrompt, plan.Instruction) } },
+                new[]
+                {
+                    new ManagerChatMessage
+                    {
+                        Role = "user",
+                        Text = BuildInitialDesignPrompt(plan.SourcePrompt, plan.Instruction, inputImages.Count),
+                        Images = initAttachedImages,
+                    },
+                },
                 ct);
             if (!string.IsNullOrWhiteSpace(initReply.ProviderStop))
                 throw new InvalidOperationException($"Designer {plan.Designer.Label} stopped early ({initReply.ProviderStop}).");
@@ -491,7 +552,7 @@ namespace MultiImageClient
                 {
                     var viewerClient = buildClient(def, false);
                     var chatImages = BuildSingleConformedImage(def, draft.ImageInfo, draft.RawBytes, $"round {round} naive viewer {def.Label}");
-                    // Zero leakage: send ONLY the neutral viewer prompt + draft image (no goal, no prompt, no test framing).
+                    // Zero leakage: send ONLY the neutral viewer prompt + draft image (no original input, no goal, no prompt, no test framing).
                     var reply = await viewerClient.CompleteAsync(
                         NaiveViewerSystemPrompt,
                         new[] { new ManagerChatMessage { Role = "user", Text = plan.NaiveViewerPrompt, Images = chatImages } },
@@ -514,8 +575,14 @@ namespace MultiImageClient
                     round);
 
                 var compareClient = buildClient(plan.Designer, true);
-                var compareImages = BuildSingleConformedImage(plan.Designer, draft.ImageInfo, draft.RawBytes, $"round {round} designer {plan.Designer.Label}");
-                var comparePrompt = BuildDesignerComparePrompt(plan.SourcePrompt, plan.Instruction, promptBefore, round, plan.MaxRounds, readings);
+                var compareImageSpecs = new List<(UiGoalLoopImageInfo Info, byte[] RawBytes, string Label)>(inputImages.Count + 1);
+                for (var i = 0; i < inputImages.Count; i++)
+                {
+                    compareImageSpecs.Add((inputImages[i].Info, inputImages[i].RawBytes, $"round {round} original input #{i + 1} for {plan.Designer.Label}"));
+                }
+                compareImageSpecs.Add((draft.ImageInfo, draft.RawBytes, $"round {round} draft for {plan.Designer.Label}"));
+                var compareImages = BuildConformedImages(plan.Designer, compareImageSpecs);
+                var comparePrompt = BuildDesignerComparePrompt(plan.SourcePrompt, plan.Instruction, promptBefore, round, plan.MaxRounds, readings, inputImages.Count);
                 var compareReply = await compareClient.CompleteAsync(
                     DesignerCompareSystemPrompt,
                     new[] { new ManagerChatMessage { Role = "user", Text = comparePrompt, Images = compareImages } },
@@ -563,20 +630,31 @@ namespace MultiImageClient
             UiGoalLoopImageInfo info,
             byte[] rawBytes,
             string label)
+            => BuildConformedImages(definition, new[] { (info, rawBytes, label) });
+
+        private static IReadOnlyList<ManagerChatImage> BuildConformedImages(
+            ManagerDefinition definition,
+            IReadOnlyList<(UiGoalLoopImageInfo Info, byte[] RawBytes, string Label)> specs)
         {
-            var pressure = UiGoalLoopImageTransport.RequestBudgetPressure(definition.ImageLimits, new[] { info.RawBytes });
-            return new[]
+            var pressure = UiGoalLoopImageTransport.RequestBudgetPressure(
+                definition.ImageLimits,
+                specs.Select(s => s.Info.RawBytes).ToArray());
+            var count = specs.Count;
+            var list = new List<ManagerChatImage>(count);
+            foreach (var spec in specs)
             {
-                new ManagerChatImage
+                var captured = spec;
+                list.Add(new ManagerChatImage
                 {
                     Load = _ =>
                     {
-                        var transportPlan = UiGoalLoopImageTransport.Make(definition.ImageLimits, info, 1, pressure);
-                        var payload = UiGoalLoopImageTransport.Apply(transportPlan, definition.ImageLimits, info, rawBytes, label);
+                        var transportPlan = UiGoalLoopImageTransport.Make(definition.ImageLimits, captured.Info, count, pressure);
+                        var payload = UiGoalLoopImageTransport.Apply(transportPlan, definition.ImageLimits, captured.Info, captured.RawBytes, captured.Label);
                         return Task.FromResult(payload);
                     },
-                },
-            };
+                });
+            }
+            return list;
         }
 
         private static string StripMarkdownFences(string text)

@@ -175,6 +175,7 @@ namespace MultiImageClient
                 Rewrite = job.Rewrite == null ? null : UiPersistedJobRewrite.From(job.Rewrite),
                 DescribeViz = job.DescribeViz == null ? null : UiPersistedJobDescribeViz.From(job.DescribeViz),
                 Done = job.IsDone,
+                IsInternalDraft = job.IsInternalDraft,
             };
             WriteJsonAtomically(_metadataPath, metadata);
             UiHistoryIndexCache.Upsert(_root, IndexEntryFromMetadata(_folderName, metadata), _historyIndexCachePath);
@@ -196,6 +197,7 @@ namespace MultiImageClient
                 DescribeVizGroupId = metadata.DescribeViz?.GroupId ?? "",
                 InputImageCount = inputPaths.Count,
                 Done = metadata.Done,
+                IsInternalDraft = metadata.IsInternalDraft,
             };
         }
 
@@ -759,6 +761,7 @@ namespace MultiImageClient
                     Split = metadata.Split?.ToJobSplit(),
                     Rewrite = metadata.Rewrite?.ToJobRewrite(),
                     DescribeViz = metadata.DescribeViz?.ToJobDescribeViz(),
+                    IsInternalDraft = metadata.IsInternalDraft,
                 };
                 job.AttachStorage(storage);
 
@@ -1048,6 +1051,7 @@ namespace MultiImageClient
             public UiPersistedJobRewrite? Rewrite { get; set; }
             public UiPersistedJobDescribeViz? DescribeViz { get; set; }
             public bool Done { get; set; }
+            public bool IsInternalDraft { get; set; }
         }
 
         private sealed class UiPersistedJobSplit
@@ -1085,6 +1089,7 @@ namespace MultiImageClient
             public string GroupId { get; set; } = "";
             public int GroupIndex { get; set; }
             public int GroupCount { get; set; }
+            public bool IsVisualTest { get; set; }
 
             public static UiPersistedJobRewrite From(UiJobRewrite rewrite) => new()
             {
@@ -1096,6 +1101,7 @@ namespace MultiImageClient
                 GroupId = rewrite.GroupId,
                 GroupIndex = rewrite.GroupIndex,
                 GroupCount = rewrite.GroupCount,
+                IsVisualTest = rewrite.IsVisualTest,
             };
 
             public UiJobRewrite ToJobRewrite()
@@ -1107,7 +1113,8 @@ namespace MultiImageClient
                     Edited,
                     GroupId,
                     GroupIndex,
-                    GroupCount));
+                    GroupCount,
+                    IsVisualTest));
         }
 
         private sealed class UiPersistedJobDescribeViz
@@ -1183,6 +1190,7 @@ namespace MultiImageClient
         public string DescribeVizGroupId { get; init; } = "";
         public int InputImageCount { get; init; }
         public bool Done { get; init; }
+        public bool IsInternalDraft { get; init; }
         public bool HasInputImage => InputImageCount > 0;
     }
 
@@ -1268,7 +1276,7 @@ namespace MultiImageClient
                     _index.Add(entry);
                 }
 
-                if (entry.CreatedAt.ToLocalTime().Date == today)
+                if (entry.CreatedAt.ToLocalTime().Date == today && !entry.IsInternalDraft)
                 {
                     var job = UiJobStorage.TryLoad(_historyRoot, entry.FolderName, _historyIndexCachePath);
                     if (job == null)
@@ -1283,7 +1291,10 @@ namespace MultiImageClient
                 }
                 else
                 {
-                    archivedCount++;
+                    if (!entry.IsInternalDraft)
+                    {
+                        archivedCount++;
+                    }
                     if (!entry.Done)
                     {
                         // Close abandoned in-flight jobs from prior days without
@@ -1329,10 +1340,12 @@ namespace MultiImageClient
                     DescribeVizGroupId = job.DescribeViz?.GroupId ?? "",
                     InputImageCount = job.InputImageCount,
                     Done = job.IsDone,
+                    IsInternalDraft = job.IsInternalDraft,
                 });
             }
-            // RegisterHydrated(live) wires the envelope callback + job-known.
-            RegisterHydrated(job, live: true);
+            // Internal visual-draft jobs stay out of the top-level live feed while keeping
+            // their storage and /api/jobs/{id}/images/... routes live.
+            RegisterHydrated(job, live: !job.IsInternalDraft);
         }
 
         private UiJob RegisterHydrated(UiJob job, bool live)
@@ -1378,13 +1391,16 @@ namespace MultiImageClient
                     DescribeVizGroupId = e.DescribeVizGroupId,
                     InputImageCount = e.InputImageCount,
                     Done = done,
+                    IsInternalDraft = e.IsInternalDraft,
                 };
             }
         }
 
         private void EvictColdArchiveJobsIfNeeded()
         {
-            var archiveIds = _jobs.Keys.Where(id => !IsInLiveFeed(id)).ToList();
+            var archiveIds = _jobs.Keys
+                .Where(id => !IsInLiveFeed(id) && _jobs.TryGetValue(id, out var j) && j.IsDone)
+                .ToList();
             if (archiveIds.Count <= MaxHydratedArchiveJobs)
             {
                 return;
@@ -1473,6 +1489,10 @@ namespace MultiImageClient
                 if (matches.Count >= limit)
                 {
                     break;
+                }
+                if (entry.IsInternalDraft)
+                {
+                    continue;
                 }
                 if (creatorLogin.Length > 0 && !string.Equals(entry.CreatorLogin, creatorLogin, StringComparison.Ordinal))
                 {
@@ -1610,7 +1630,7 @@ namespace MultiImageClient
             List<UiHistoryIndexEntry> snapshot;
             lock (_indexLock) snapshot = _index.ToList();
             return snapshot
-                .Where(e => !IsInLiveFeed(e.Id))
+                .Where(e => !e.IsInternalDraft && !IsInLiveFeed(e.Id))
                 // Server-local calendar day, same bucketing as the registry's
                 // "today" hydration and the saves/<day> folders.
                 .GroupBy(e => e.CreatedAt.ToLocalTime().Date)
@@ -1629,7 +1649,7 @@ namespace MultiImageClient
             lock (_indexLock)
             {
                 dayEntries = _index
-                    .Where(e => !IsInLiveFeed(e.Id) && e.CreatedAt.ToLocalTime().Date == day.Date)
+                    .Where(e => !e.IsInternalDraft && !IsInLiveFeed(e.Id) && e.CreatedAt.ToLocalTime().Date == day.Date)
                     .OrderBy(e => e.CreatedAt)
                     .ToList();
             }
@@ -1658,6 +1678,7 @@ namespace MultiImageClient
             List<UiHistoryIndexEntry> snapshot;
             lock (_indexLock) snapshot = _index.ToList();
             return snapshot
+                .Where(e => !e.IsInternalDraft)
                 .GroupBy(e => displayResolver(e.CreatorLogin, e.CreatedBy ?? ""))
                 .OrderByDescending(g => g.Count())
                 .Select(g => (g.Key, g.Select(entry => entry.Id).ToList()))
@@ -1817,6 +1838,7 @@ namespace MultiImageClient
                     DescribeVizGroupId = entry.DescribeVizGroupId,
                     InputImageCount = entry.InputImageCount,
                     Done = entry.Done,
+                    IsInternalDraft = entry.IsInternalDraft,
                 };
             }
             return job;
@@ -1830,7 +1852,7 @@ namespace MultiImageClient
             List<UiHistoryIndexEntry> snapshot;
             lock (_indexLock) snapshot = _index.ToList();
             return snapshot
-                .Where(e => e.HasInputImage && string.IsNullOrEmpty(e.SourceJobId))
+                .Where(e => !e.IsInternalDraft && e.HasInputImage && string.IsNullOrEmpty(e.SourceJobId))
                 .OrderByDescending(e => e.CreatedAt)
                 .ToList();
         }
@@ -1878,6 +1900,7 @@ namespace MultiImageClient
                         DescribeVizGroupId = current.DescribeVizGroupId,
                         InputImageCount = current.InputImageCount,
                         Done = current.Done,
+                        IsInternalDraft = current.IsInternalDraft,
                     };
                 }
             }

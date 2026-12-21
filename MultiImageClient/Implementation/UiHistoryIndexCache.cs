@@ -15,7 +15,7 @@ namespace MultiImageClient
     public static class UiHistoryIndexCache
     {
         public const string FileName = "index-cache.sqlite3";
-        private const string SchemaVersion = "4";
+        private const string SchemaVersion = "5";
         private static readonly object WriteGate = new();
 
         public static string CachePath(string historyRoot) => Path.Combine(historyRoot, FileName);
@@ -275,7 +275,8 @@ CREATE TABLE IF NOT EXISTS history_index (
     rewrite_group_id TEXT NOT NULL DEFAULT '',
     describe_viz_group_id TEXT NOT NULL DEFAULT '',
     input_image_count INTEGER NOT NULL,
-    done INTEGER NOT NULL
+    done INTEGER NOT NULL,
+    is_internal_draft INTEGER NOT NULL DEFAULT 0
 );";
 
         private static bool EnsureSchema(SqliteConnection connection)
@@ -318,7 +319,7 @@ INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', $v);";
             var map = new Dictionary<string, UiHistoryIndexEntry>(StringComparer.Ordinal);
             using var cmd = connection.CreateCommand();
             cmd.CommandText = @"
-SELECT folder_name, id, created_at_utc_ticks, created_by, creator_login, source_job_id, split_group_id, rewrite_group_id, describe_viz_group_id, input_image_count, done
+SELECT folder_name, id, created_at_utc_ticks, created_by, creator_login, source_job_id, split_group_id, rewrite_group_id, describe_viz_group_id, input_image_count, done, is_internal_draft
 FROM history_index;";
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
@@ -346,6 +347,7 @@ FROM history_index;";
                     DescribeVizGroupId = reader.GetString(8),
                     InputImageCount = reader.GetInt32(9),
                     Done = reader.GetInt32(10) != 0,
+                    IsInternalDraft = reader.GetInt32(11) != 0,
                 };
             }
             return map;
@@ -357,9 +359,9 @@ FROM history_index;";
             cmd.Transaction = transaction;
             cmd.CommandText = @"
 INSERT INTO history_index (
-    folder_name, id, created_at_utc_ticks, created_by, creator_login, source_job_id, split_group_id, rewrite_group_id, describe_viz_group_id, input_image_count, done
+    folder_name, id, created_at_utc_ticks, created_by, creator_login, source_job_id, split_group_id, rewrite_group_id, describe_viz_group_id, input_image_count, done, is_internal_draft
 ) VALUES (
-    $folder, $id, $ticks, $createdBy, $creatorLogin, $sourceJobId, $splitGroupId, $rewriteGroupId, $describeVizGroupId, $inputCount, $done
+    $folder, $id, $ticks, $createdBy, $creatorLogin, $sourceJobId, $splitGroupId, $rewriteGroupId, $describeVizGroupId, $inputCount, $done, $isInternalDraft
 )
 ON CONFLICT(folder_name) DO UPDATE SET
     id = excluded.id,
@@ -371,7 +373,8 @@ ON CONFLICT(folder_name) DO UPDATE SET
     rewrite_group_id = excluded.rewrite_group_id,
     describe_viz_group_id = excluded.describe_viz_group_id,
     input_image_count = excluded.input_image_count,
-    done = excluded.done;";
+    done = excluded.done,
+    is_internal_draft = excluded.is_internal_draft;";
             cmd.Parameters.AddWithValue("$folder", entry.FolderName);
             cmd.Parameters.AddWithValue("$id", entry.Id);
             cmd.Parameters.AddWithValue("$ticks", UiJobStorage.EnsureUtc(entry.CreatedAt).Ticks);
@@ -383,6 +386,7 @@ ON CONFLICT(folder_name) DO UPDATE SET
             cmd.Parameters.AddWithValue("$describeVizGroupId", entry.DescribeVizGroupId ?? "");
             cmd.Parameters.AddWithValue("$inputCount", entry.InputImageCount);
             cmd.Parameters.AddWithValue("$done", entry.Done ? 1 : 0);
+            cmd.Parameters.AddWithValue("$isInternalDraft", entry.IsInternalDraft ? 1 : 0);
             cmd.ExecuteNonQuery();
         }
 

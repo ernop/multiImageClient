@@ -445,7 +445,7 @@ public sealed class DescribeVizTests
                 vizJob.MarkDone();
             }
 
-            // Verify SQLite history cache is SchemaVersion 4
+            // Verify SQLite history cache is SchemaVersion 5
             var cachePath = UiHistoryIndexCache.CachePath(Path.Combine(folder, "UiHistory"));
             Assert.True(File.Exists(cachePath));
             using (var conn = new SqliteConnection($"Data Source={cachePath};Mode=ReadOnly"))
@@ -453,7 +453,7 @@ public sealed class DescribeVizTests
                 conn.Open();
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
-                Assert.Equal("4", cmd.ExecuteScalar() as string);
+                Assert.Equal("5", cmd.ExecuteScalar() as string);
             }
 
             // Fresh registry reads job.json + index-cache.sqlite3 and returns slots 1..3 in order

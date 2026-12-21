@@ -11,12 +11,14 @@
 <script src="theme.js?v=20261128-dark-mode"></script>
 <title>MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="stylesheet" href="style.css?v=20261214-landscape-viewer">
+<link rel="stylesheet" href="style.css?v=20261220-wip-toc">
 <link rel="stylesheet" href="mcphee/mcphee.css?v=20261208-mcphee-3-14-1">
 </head>
 <body class="composer-page">
 <header>
   <h1><span id="environment-name">MultiImageClient</span></h1>
+  <button id="toc-toggle" type="button" aria-expanded="false" aria-controls="feed-toc"
+    title="Show or hide the left-side session table of contents (shortcuts: [ prev, ] next)">sessions</button>
   <button id="night-toggle" type="button" aria-pressed="false"
     title="hide night mode — hide any job whose prompt contains a word from the hidden-word list (edit the list in settings)">night filter</button>
   <span id="ram-status" title="In-use process RAM (cgroup). The parenthetical limit is systemd MemoryHigh/Max, not usage.">RAM …</span>
@@ -232,6 +234,24 @@
   </div>
   <div id="activity-resize" title="Drag to resize" aria-hidden="true"></div>
 </section>
+
+<div id="feed-toc-backdrop" hidden></div>
+<aside id="feed-toc" hidden aria-label="Image-making sessions table of contents">
+  <div id="feed-toc-head">
+    <div id="feed-toc-title-row">
+      <strong>Sessions</strong>
+      <span id="feed-toc-pos">0</span>
+      <button id="feed-toc-close" type="button" title="Hide sessions sidebar" aria-label="Hide sessions sidebar">&times;</button>
+    </div>
+    <div id="feed-toc-nav">
+      <button id="feed-toc-compose" type="button" title="Jump to composer">Top</button>
+      <button id="feed-toc-prev" type="button" title="Previous session chunk ([)" disabled>&uarr; Prev</button>
+      <button id="feed-toc-next" type="button" title="Next session chunk (])" disabled>&darr; Next</button>
+    </div>
+  </div>
+  <div id="feed-toc-list" role="list"></div>
+  <div id="feed-toc-resize" role="separator" aria-orientation="vertical" aria-label="Resize sessions sidebar" title="Drag to resize · double-click to reset"></div>
+</aside>
 
 <main>
   <section id="composer">
@@ -1184,10 +1204,11 @@
 <script src="prompt-characters.js?v=20261128-characters-gallery"></script>
 <script src="build-badge.js?v=20261126-build-telemetry"></script>
 <script src="telemetry.js?v=20261126-build-telemetry"></script>
-<script src="app.js?v=20261216-studio-v5"></script>
+<script src="app.js?v=20261220-wip-toc"></script>
 <script src="activity-center.js?v=20261119-pipeline"></script>
 <script src="sketch-composer.js?v=20261201-describe-layout"></script>
 <script src="image-viewer.js?v=20261214-landscape-viewer"></script>
-<script src="prompt-pipeline.js?v=20261213-async-prompt-exchanges"></script>
+<script src="prompt-pipeline.js?v=20261220-wip-toc"></script>
+<script src="feed-toc.js?v=20261220-wip-toc"></script>
 </body>
 </html>

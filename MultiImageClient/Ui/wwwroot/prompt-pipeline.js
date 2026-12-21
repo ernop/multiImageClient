@@ -289,9 +289,42 @@ function openStage1DraftZoom(fullUrl, title) {
   document.body.appendChild(overlay);
 }
 
-function buildStage1VisualTestSection(cardState) {
-  const rounds = Array.isArray(cardState.visualRounds) ? cardState.visualRounds : [];
-  if (rounds.length === 0) return null;
+const visualRewriteRecordCache = new Map();
+
+function fetchVisualRewriteRecord(exchangeId, jobId = "") {
+  const cleanId = String(exchangeId || "").trim();
+  if (!cleanId) return Promise.resolve(null);
+  const existing = visualRewriteRecordCache.get(cleanId);
+  if (existing) return existing;
+  const qs = jobId ? `?jobId=${encodeURIComponent(jobId)}` : "";
+  const promise = fetch(apiUrl(`api/prompt/rewrite-visual/${encodeURIComponent(cleanId)}${qs}`))
+    .then(async (resp) => {
+      if (!resp.ok) return null;
+      const parsed = await readApiResponse(resp);
+      if (!parsed.ok || !parsed.data || typeof parsed.data !== "object") return null;
+      if (parsed.data.status === "pending") {
+        visualRewriteRecordCache.delete(cleanId);
+      }
+      return parsed.data;
+    })
+    .catch(() => {
+      visualRewriteRecordCache.delete(cleanId);
+      return null;
+    });
+  visualRewriteRecordCache.set(cleanId, promise);
+  return promise;
+}
+window.fetchVisualRewriteRecord = fetchVisualRewriteRecord;
+
+function buildVisualDraftWipElement({
+  rounds = [],
+  converged = false,
+  totalCostUsd = 0,
+  inputCount = 0,
+  draftGeneratorLabel = "",
+  statusText = "",
+} = {}) {
+  if (!Array.isArray(rounds) || rounds.length === 0) return null;
   const wrap = document.createElement("div");
   wrap.className = "stage1-visual-rounds";
 
@@ -314,32 +347,64 @@ function buildStage1VisualTestSection(cardState) {
     img.src = apiUrl(r.draftThumbUrl || r.draftImageUrl);
     img.alt = `Draft round ${r.round}`;
     img.loading = "lazy";
-    img.addEventListener("click", () => openStage1DraftZoom(apiUrl(r.draftImageUrl), `Round ${r.round} draft (${r.draftGeneratorLabel || r.draftGenerator || ""})`));
+    img.addEventListener("click", () =>
+      openStage1DraftZoom(
+        apiUrl(r.draftImageUrl),
+        `Round ${r.round} draft (${r.draftGeneratorLabel || r.draftGenerator || draftGeneratorLabel || ""})`));
     dCard.append(dHead, img);
     gallery.appendChild(dCard);
   }
   if (gallery.childNodes.length > 0) wrap.appendChild(gallery);
 
+  const details = document.createElement("details");
+  details.className = "stage1-visual-details";
+  const summary = document.createElement("summary");
+  summary.className = "stage1-visual-details-summary";
+  const summaryParts = [
+    `${rounds.length} round${rounds.length === 1 ? "" : "s"}`,
+    converged ? "converged" : (statusText || "completed"),
+  ];
+  if (inputCount > 0) {
+    summaryParts.push(`${inputCount} input image${inputCount === 1 ? "" : "s"}`);
+  }
+  const summaryMain = document.createElement("span");
+  summaryMain.textContent = `WIP blind reviews & prompt diffs (${summaryParts.join(" · ")})`;
+  summary.appendChild(summaryMain);
+  if (Number.isFinite(Number(totalCostUsd)) && Number(totalCostUsd) > 0) {
+    const costSpan = document.createElement("span");
+    costSpan.className = "job-cost stage1-visual-cost";
+    costSpan.textContent = `~$${Number(totalCostUsd).toFixed(2)}`;
+    summary.appendChild(costSpan);
+  }
+  details.appendChild(summary);
+
+  const roundsBody = document.createElement("div");
+  roundsBody.className = "stage1-visual-details-body";
   for (const r of rounds) {
-    const box = document.createElement("div");
-    box.className = "stage1-visual-round-box";
-    const head = document.createElement("div");
-    head.className = "stage1-visual-round-head";
+    const rDetails = document.createElement("details");
+    rDetails.className = "stage1-visual-round-box";
+
+    const rSummary = document.createElement("summary");
+    rSummary.className = "stage1-visual-round-head";
     const rTitle = document.createElement("span");
-    rTitle.textContent = `Round ${r.round} · ${r.draftGeneratorLabel || r.draftGenerator || "draft"}${r.draftSize ? ` (${r.draftSize})` : ""}`;
+    const readerCount = Array.isArray(r.naiveReadings) ? r.naiveReadings.length : 0;
+    const hasDiff = !!(r.promptBefore && r.promptAfter && r.promptBefore.trim() !== r.promptAfter.trim());
+    rTitle.textContent = `Round ${r.round} · ${r.draftGeneratorLabel || r.draftGenerator || "draft"}${r.draftSize ? ` (${r.draftSize})` : ""} · ${readerCount} blind read${readerCount === 1 ? "" : "s"}${hasDiff ? " · diff" : ""}`;
     const rBadge = document.createElement("span");
     rBadge.className = r.converged ? "stage1-visual-badge-ok" : "stage1-visual-badge-iter";
     rBadge.textContent = r.converged ? "Goal met" : "Iterated";
-    head.append(rTitle, rBadge);
-    box.appendChild(head);
+    rSummary.append(rTitle, rBadge);
+    rDetails.appendChild(rSummary);
 
+    const rInner = document.createElement("div");
+    rInner.className = "stage1-visual-round-inner";
     for (const nr of r.naiveReadings || []) {
       const nv = document.createElement("div");
       nv.className = "stage1-visual-text-block";
       const strong = document.createElement("strong");
       strong.textContent = `Naive viewer (${nr.reviewerLabel || nr.reviewerModel}): `;
       nv.append(strong, document.createTextNode(nr.takeaway || ""));
-      box.appendChild(nv);
+      rInner.appendChild(nv);
     }
 
     if (r.comparison) {
@@ -348,7 +413,15 @@ function buildStage1VisualTestSection(cardState) {
       const strong = document.createElement("strong");
       strong.textContent = "Comparison: ";
       cmp.append(strong, document.createTextNode(r.comparison));
-      box.appendChild(cmp);
+      rInner.appendChild(cmp);
+    }
+    if (r.landed) {
+      const landedEl = document.createElement("div");
+      landedEl.className = "stage1-visual-text-block";
+      const strong = document.createElement("strong");
+      strong.textContent = "Landed: ";
+      landedEl.append(strong, document.createTextNode(r.landed));
+      rInner.appendChild(landedEl);
     }
     if (r.gaps && r.gaps.toLowerCase() !== "none") {
       const gapsEl = document.createElement("div");
@@ -356,10 +429,10 @@ function buildStage1VisualTestSection(cardState) {
       const strong = document.createElement("strong");
       strong.textContent = "Gaps: ";
       gapsEl.append(strong, document.createTextNode(r.gaps));
-      box.appendChild(gapsEl);
+      rInner.appendChild(gapsEl);
     }
 
-    if (r.promptBefore && r.promptAfter && r.promptBefore.trim() !== r.promptAfter.trim()) {
+    if (hasDiff) {
       const diffLines = stage1ComputeDiff(r.promptBefore, r.promptAfter);
       if (diffLines.length > 0) {
         const diffEl = document.createElement("div");
@@ -371,12 +444,27 @@ function buildStage1VisualTestSection(cardState) {
           span.textContent = pfx + ln.text;
           diffEl.appendChild(span);
         }
-        box.appendChild(diffEl);
+        rInner.appendChild(diffEl);
       }
     }
-    wrap.appendChild(box);
+    rDetails.appendChild(rInner);
+    roundsBody.appendChild(rDetails);
   }
+  details.appendChild(roundsBody);
+  wrap.appendChild(details);
   return wrap;
+}
+window.buildVisualDraftWipElement = buildVisualDraftWipElement;
+
+function buildStage1VisualTestSection(cardState) {
+  return buildVisualDraftWipElement({
+    rounds: Array.isArray(cardState.visualRounds) ? cardState.visualRounds : [],
+    converged: !!cardState.visualConverged,
+    totalCostUsd: cardState.visualTotalCostUsd || 0,
+    inputCount: Array.isArray(cardState.images) ? cardState.images.length : 0,
+    draftGeneratorLabel: cardState.visualConfig?.draftGenerator || "",
+    statusText: cardState.status === "running" ? "in progress" : "completed",
+  });
 }
 
 function sanitizeLayoutMeaning(raw) {
@@ -4585,21 +4673,22 @@ async function runStage1Card(cardState) {
     if (cardState.kind === "rewrite" && cardState.isVisualTest) {
       cardState.visualRounds = [];
       cardState.visualStageDetail = "Starting visual draft test...";
-      const payload = {
-        model: cardState.modelKey,
-        instruction: cardState.instruction,
-        prompt: cardState.sourcePrompt,
-        user: cardState.user,
-        maxRounds: cardState.visualConfig?.maxRounds || 2,
-        draftGenerator: cardState.visualConfig?.draftGenerator || "gpt26-sunburst",
-        shape: cardState.requestedShape || "auto",
-        reviewerModels: cardState.visualConfig?.reviewerModels || [],
-        naiveViewerPrompt: cardState.visualConfig?.naiveViewerPrompt || "",
-      };
+      const form = new FormData();
+      form.append("model", cardState.modelKey);
+      form.append("instruction", cardState.instruction || "");
+      form.append("prompt", cardState.sourcePrompt);
+      form.append("user", cardState.user || "");
+      form.append("maxRounds", String(cardState.visualConfig?.maxRounds || 2));
+      form.append("draftGenerator", cardState.visualConfig?.draftGenerator || "gpt26-sunburst");
+      form.append("shape", cardState.requestedShape || "auto");
+      form.append("reviewerModels", JSON.stringify(cardState.visualConfig?.reviewerModels || []));
+      form.append("naiveViewerPrompt", cardState.visualConfig?.naiveViewerPrompt || "");
+      if (Array.isArray(cardState.images) && cardState.images.length > 0) {
+        appendInputImages(form, cardState.images);
+      }
       response = await fetch(apiUrl("api/prompt/rewrite-visual"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: form,
         signal: controller.signal,
       });
     } else if (cardState.kind === "split") {

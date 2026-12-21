@@ -974,7 +974,7 @@ namespace MultiImageClient
                 var authUser = ctx.Items["micUser"] as string ?? "";
                 var profileSnapshot = community.SnapshotProfiles();
                 var list = jobs.ListChronological()
-                    .Where(j => !visibility.IsPromptHidden(j.Id))
+                    .Where(j => !j.IsInternalDraft && !visibility.IsPromptHidden(j.Id))
                     .Select(j => new
                     {
                         id = j.Id,
@@ -990,7 +990,7 @@ namespace MultiImageClient
                         sourceGenerator = j.SourceGenerator,
                         sourceIndex = j.SourceIndex,
                         split = PromptSplit.ToMetadata(j.Split),
-                        rewrite = DirectedPromptRewrite.ToMetadata(j.Rewrite),
+                        rewrite = DirectedPromptRewrite.ToMetadata(EnrichJobRewriteVisualFlag(j.Rewrite, community)),
                         describeViz = UiDescribeViz.ToMetadata(j.DescribeViz),
                         canHide = CanManageVisibility(j, authUser, auth != null),
                         createdAtUnixMs = new DateTimeOffset(UiJobStorage.EnsureUtc(j.CreatedAt)).ToUnixTimeMilliseconds(),
@@ -2038,7 +2038,8 @@ namespace MultiImageClient
                     visibility,
                     authUser,
                     community.SnapshotProfiles(),
-                    auth != null);
+                    auth != null,
+                    community);
                 var visibilitySnapshot = visibility.Snapshot();
                 var visibilityPayload = string.Equals(
                     visibilityVersion,
@@ -2679,7 +2680,8 @@ namespace MultiImageClient
                     sb.Append(SerializeJobMetadataForViewer(
                         job,
                         CanManageVisibility(job, authUser, auth != null),
-                        profileSnapshot));
+                        profileSnapshot,
+                        community));
                     sb.Append(",\"events\":[");
                     sb.Append(string.Join(
                         ",",
@@ -3065,7 +3067,8 @@ namespace MultiImageClient
             UiVisibilityStore visibility,
             string authUser,
             UiProfileSnapshot profiles,
-            bool authenticationEnabled)
+            bool authenticationEnabled,
+            UiCommunityStore? community = null)
         {
             var visible = new List<string>(envelopes.Count);
             foreach (var envelopeJson in envelopes)
@@ -3081,7 +3084,7 @@ namespace MultiImageClient
                 if (string.Equals(kind, "job-known", StringComparison.Ordinal))
                 {
                     var job = jobs.Get(jobId);
-                    if (job == null)
+                    if (job == null || job.IsInternalDraft)
                     {
                         continue;
                     }
@@ -3095,6 +3098,7 @@ namespace MultiImageClient
                     metadata["originalUser"] = job.CreatedBy;
                     metadata["ownerId"] = UiCommunityStore.PublicIdentityId(job.CreatorLogin);
                     metadata["user"] = profiles.ResolveDisplay(job.CreatorLogin, job.CreatedBy);
+                    ApplyVisualRewriteFlagToMetadata(metadata, job.Rewrite, community);
                     visible.Add(envelope.ToJsonString());
                     continue;
                 }
@@ -3194,10 +3198,41 @@ namespace MultiImageClient
             return changed ? evt.ToJsonString() : eventJson;
         }
 
+        private static UiJobRewrite? EnrichJobRewriteVisualFlag(UiJobRewrite? rewrite, UiCommunityStore? community)
+        {
+            if (rewrite == null || rewrite.IsVisualTest || community == null)
+            {
+                return rewrite;
+            }
+            var exchange = community.GetClaudePromptExchangeById(rewrite.ExchangeId);
+            if (exchange != null && string.Equals(exchange.Purpose, RewriteVisualLoop.Purpose, StringComparison.Ordinal))
+            {
+                return rewrite with { IsVisualTest = true };
+            }
+            return rewrite;
+        }
+
+        private static void ApplyVisualRewriteFlagToMetadata(
+            JsonObject metadata,
+            UiJobRewrite? rewrite,
+            UiCommunityStore? community)
+        {
+            if (rewrite == null || metadata["rewrite"] is not JsonObject rwObj)
+            {
+                return;
+            }
+            var enriched = EnrichJobRewriteVisualFlag(rewrite, community);
+            if (enriched != null && enriched.IsVisualTest)
+            {
+                rwObj["isVisualTest"] = true;
+            }
+        }
+
         private static string SerializeJobMetadataForViewer(
             UiJob job,
             bool canHide,
-            UiProfileSnapshot profiles)
+            UiProfileSnapshot profiles,
+            UiCommunityStore? community = null)
         {
             var metadata = JsonNode.Parse(UiJobRegistry.SerializeJobMetadata(job))?.AsObject()
                 ?? throw new InvalidDataException(
@@ -3206,6 +3241,7 @@ namespace MultiImageClient
             metadata["originalUser"] = job.CreatedBy;
             metadata["ownerId"] = UiCommunityStore.PublicIdentityId(job.CreatorLogin);
             metadata["user"] = profiles.ResolveDisplay(job.CreatorLogin, job.CreatedBy);
+            ApplyVisualRewriteFlagToMetadata(metadata, job.Rewrite, community);
             return metadata.ToJsonString();
         }
 

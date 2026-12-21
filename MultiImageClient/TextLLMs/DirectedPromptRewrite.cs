@@ -22,7 +22,8 @@ namespace MultiImageClient
         bool Edited,
         string GroupId = "",
         int GroupIndex = 0,
-        int GroupCount = 0);
+        int GroupCount = 0,
+        bool IsVisualTest = false);
 
     public static class DirectedPromptRewrite
     {
@@ -274,6 +275,7 @@ namespace MultiImageClient
                 ? ""
                 : rawInstruction;
             var edited = !string.Equals(submittedPrompt, resultPrompt, StringComparison.Ordinal);
+            var isVisualTest = string.Equals(exchange.Purpose, RewriteVisualLoop.Purpose, StringComparison.Ordinal);
             return ValidateJobRewrite(new UiJobRewrite(
                 exchange.Id,
                 exchange.Model,
@@ -282,7 +284,8 @@ namespace MultiImageClient
                 edited,
                 groupId,
                 groupIndex,
-                groupCount));
+                groupCount,
+                isVisualTest));
         }
 
         public static string ModelLabel(string model)
@@ -299,6 +302,7 @@ namespace MultiImageClient
             groupId = rewrite.GroupId,
             groupIndex = rewrite.GroupIndex,
             groupCount = rewrite.GroupCount,
+            isVisualTest = rewrite.IsVisualTest,
         };
 
         public static string FormatContactSheetPrompt(

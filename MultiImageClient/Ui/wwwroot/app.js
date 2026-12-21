@@ -7608,9 +7608,9 @@ async function setActiveFromJob(id, card) {
   }
 }
 
-// Phone layouts and split groups clamp long job prompts to six lines in
-// style.css. Each toggle shows only while its clamp hides text, or while its
-// prompt is expanded.
+// Job prompts clamp to a concise preview by default (4 lines) across desktop
+// and mobile so long rewritten prompts stay navigable. Each toggle appears only
+// while its clamp hides text, or while expanded.
 const jobPromptToggles = new WeakMap();
 const jobPromptClampObserver = new ResizeObserver(entries => {
   for (const { target } of entries) {
@@ -7623,14 +7623,94 @@ function updateJobPromptToggle(prompt) {
   const toggle = jobPromptToggles.get(prompt);
   if (!toggle) return;
   const expanded = prompt.classList.contains("prompt-expanded");
-  const clamped = PhoneLayoutQuery.matches
-    || !!prompt.closest(".split-group")
-    || !!prompt.closest(".rewrite-group")
-    || !!prompt.closest(".describe-viz-group");
-  toggle.hidden = !clamped
-    || (!expanded && prompt.scrollHeight <= prompt.clientHeight + 1);
+  toggle.hidden = !expanded && prompt.scrollHeight <= prompt.clientHeight + 1;
   toggle.textContent = expanded ? "show less" : "show full prompt";
   toggle.setAttribute("aria-expanded", String(expanded));
+}
+
+const inlineClampToggles = new WeakMap();
+const inlineClampObserver = new ResizeObserver(entries => {
+  for (const { target } of entries) {
+    if (target.isConnected) updateInlineTextClamp(target);
+    else inlineClampObserver.unobserve(target);
+  }
+});
+
+function updateInlineTextClamp(elNode) {
+  const meta = inlineClampToggles.get(elNode);
+  if (!meta) return;
+  const expanded = elNode.classList.contains("is-expanded");
+  meta.btn.hidden = !expanded && elNode.scrollHeight <= elNode.clientHeight + 1;
+  meta.btn.textContent = expanded ? meta.labelLess : meta.labelMore;
+  meta.btn.setAttribute("aria-expanded", String(expanded));
+}
+
+function attachInlineTextClamp(elNode, { labelMore = "show full", labelLess = "show less" } = {}) {
+  elNode.classList.add("clamped-text-block");
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "inline-clamp-toggle";
+  btn.hidden = true;
+  btn.textContent = labelMore;
+  btn.setAttribute("aria-expanded", "false");
+  btn.addEventListener("click", () => {
+    const expanded = elNode.classList.toggle("is-expanded");
+    updateInlineTextClamp(elNode);
+    if (!expanded) {
+      const headerBottom = document.querySelector("body > header")?.getBoundingClientRect().bottom ?? 0;
+      const top = elNode.getBoundingClientRect().top;
+      if (top < headerBottom) window.scrollBy(0, top - headerBottom - 8);
+    }
+  });
+  inlineClampToggles.set(elNode, { btn, labelMore, labelLess });
+  inlineClampObserver.observe(elNode);
+  return btn;
+}
+
+function createJobVisualWipSlot(jobId, rewrite) {
+  if (!rewrite?.isVisualTest || !rewrite?.exchangeId) return null;
+  const slot = document.createElement("div");
+  slot.className = "job-visual-wip-slot";
+  const statusEl = document.createElement("div");
+  statusEl.className = "job-visual-wip-loading";
+  statusEl.textContent = "Loading visual drafting rounds…";
+  slot.appendChild(statusEl);
+
+  const hydrate = () => {
+    if (typeof window.fetchVisualRewriteRecord !== "function"
+        || typeof window.buildVisualDraftWipElement !== "function") {
+      return;
+    }
+    window.fetchVisualRewriteRecord(rewrite.exchangeId, jobId).then((rec) => {
+      if (!slot.isConnected) return;
+      slot.replaceChildren();
+      if (!rec || !Array.isArray(rec.rounds) || rec.rounds.length === 0) {
+        slot.hidden = true;
+        return;
+      }
+      const head = document.createElement("div");
+      head.className = "job-visual-wip-head";
+      const title = document.createElement("strong");
+      title.textContent = `2. Visual draft testing (${rec.rounds.length} round${rec.rounds.length === 1 ? "" : "s"} · ${rec.draftGeneratorLabel || rec.draftGenerator || "draft"})`;
+      const badge = document.createElement("span");
+      badge.className = rec.converged ? "stage1-visual-badge-ok" : "stage1-visual-badge-iter";
+      badge.textContent = rec.converged ? "Converged" : `${rec.rounds.length} tested`;
+      head.append(title, badge);
+      slot.appendChild(head);
+
+      const wipEl = window.buildVisualDraftWipElement({
+        rounds: rec.rounds,
+        converged: !!rec.converged,
+        totalCostUsd: rec.totalCostUsd || 0,
+        inputCount: rec.inputCount || 0,
+        draftGeneratorLabel: rec.draftGeneratorLabel || rec.draftGenerator || "",
+        statusText: rec.status === "pending" ? "in progress" : "completed",
+      });
+      if (wipEl) slot.appendChild(wipEl);
+    });
+  };
+  queueMicrotask(hydrate);
+  return slot;
 }
 
 // A split group shows each part's head in part order, then one row per image
@@ -7766,7 +7846,11 @@ function insertRewriteGroupCard(container, card, rewrite) {
     const sourceText = document.createElement("pre");
     sourceText.className = "rewrite-source-text";
     sourceText.textContent = rewrite.sourcePrompt || "";
-    sourceBox.append(sourceHead, sourceText);
+    const sourceClampBtn = attachInlineTextClamp(sourceText, {
+      labelMore: "show full original prompt",
+      labelLess: "show less",
+    });
+    sourceBox.append(sourceHead, sourceText, sourceClampBtn);
 
     if (rewrite.instruction) {
       const instWrap = document.createElement("div");
@@ -7774,7 +7858,11 @@ function insertRewriteGroupCard(container, card, rewrite) {
       const instLead = document.createElement("strong");
       instLead.textContent = "Editing instruction: ";
       instWrap.append(instLead, document.createTextNode(rewrite.instruction));
-      sourceBox.appendChild(instWrap);
+      const instClampBtn = attachInlineTextClamp(instWrap, {
+        labelMore: "show full instruction",
+        labelLess: "show less",
+      });
+      sourceBox.append(instWrap, instClampBtn);
     }
 
     const items = document.createElement("div");
@@ -7806,12 +7894,16 @@ function buildRewriteLineageElement(id, rewrite, gens) {
   const writerName = rewrite.modelLabel || rewrite.model || "Text model";
 
   if (rewrite.groupId) {
+    const groupWrap = document.createElement("div");
+    groupWrap.className = "job-rewrite-group-entry-head";
     const step = document.createElement("div");
     step.className = "job-rewrite-step";
 
     const s2 = document.createElement("span");
     s2.className = "job-rewrite-step-writer";
-    s2.textContent = `2. Rewritten by ${writerName}`;
+    s2.textContent = rewrite.isVisualTest
+      ? `2. Visual draft test (${writerName})`
+      : `2. Rewritten by ${writerName}`;
     step.appendChild(s2);
 
     if (rewrite.edited) {
@@ -7829,7 +7921,10 @@ function buildRewriteLineageElement(id, rewrite, gens) {
     s3.className = "job-rewrite-step-endpoint";
     s3.textContent = `3. ${endpointText}`;
     step.append(arrow, s3);
-    return step;
+    groupWrap.appendChild(step);
+    const wipSlot = createJobVisualWipSlot(id, rewrite);
+    if (wipSlot) groupWrap.appendChild(wipSlot);
+    return groupWrap;
   }
 
   const banner = document.createElement("div");
@@ -7839,13 +7934,15 @@ function buildRewriteLineageElement(id, rewrite, gens) {
   flow.className = "job-rewrite-flow";
   const f1 = document.createElement("span");
   f1.className = "rewrite-flow-step";
-  f1.textContent = "1. User prompt";
+  f1.textContent = "1. Original prompt";
   const a1 = document.createElement("span");
   a1.className = "rewrite-flow-arrow";
   a1.textContent = "⇒";
   const f2 = document.createElement("span");
   f2.className = "rewrite-flow-step rewrite-flow-writer";
-  f2.textContent = `2. Rewritten by ${writerName}`;
+  f2.textContent = rewrite.isVisualTest
+    ? `2. Visual draft test (${writerName})`
+    : `2. Rewritten by ${writerName}`;
   flow.append(f1, a1, f2);
   if (rewrite.edited) {
     const edited = document.createElement("span");
@@ -7868,10 +7965,12 @@ function buildRewriteLineageElement(id, rewrite, gens) {
   const sourceHead = document.createElement("div");
   sourceHead.className = "rewrite-source-head";
   const sourceLabel = document.createElement("strong");
-  sourceLabel.textContent = "1. User prompt";
+  sourceLabel.textContent = "1. Original prompt";
   const modeTag = document.createElement("span");
   modeTag.className = "rewrite-mode-tag";
-  modeTag.textContent = rewrite.instruction ? "custom instruction" : "standard flesh-out";
+  modeTag.textContent = rewrite.isVisualTest
+    ? (rewrite.instruction ? "visual test · custom instruction" : "visual test")
+    : (rewrite.instruction ? "custom instruction" : "standard flesh-out");
   const setSourceBtn = document.createElement("button");
   setSourceBtn.type = "button";
   setSourceBtn.className = "job-rewrite-set-source";
@@ -7935,7 +8034,11 @@ function buildRewriteLineageElement(id, rewrite, gens) {
   const sourceText = document.createElement("pre");
   sourceText.className = "rewrite-source-text";
   sourceText.textContent = rewrite.sourcePrompt || "";
-  sourceBox.append(sourceHead, sourceText);
+  const sourceClampBtn = attachInlineTextClamp(sourceText, {
+    labelMore: "show full original prompt",
+    labelLess: "show less",
+  });
+  sourceBox.append(sourceHead, sourceText, sourceClampBtn);
 
   if (rewrite.instruction) {
     const instWrap = document.createElement("div");
@@ -7943,15 +8046,28 @@ function buildRewriteLineageElement(id, rewrite, gens) {
     const instLead = document.createElement("strong");
     instLead.textContent = "Editing instruction: ";
     instWrap.append(instLead, document.createTextNode(rewrite.instruction));
-    sourceBox.appendChild(instWrap);
+    const instClampBtn = attachInlineTextClamp(instWrap, {
+      labelMore: "show full instruction",
+      labelLess: "show less",
+    });
+    sourceBox.append(instWrap, instClampBtn);
   }
   banner.appendChild(sourceBox);
 
+  const wipSlot = createJobVisualWipSlot(id, rewrite);
+  if (wipSlot) {
+    banner.appendChild(wipSlot);
+  }
+
   const rewrittenHeading = document.createElement("div");
   rewrittenHeading.className = "job-rewrite-output-label";
-  rewrittenHeading.textContent = rewrite.edited
-    ? `2. Rewritten prompt (${writerName}, edited)`
-    : `2. Rewritten prompt (${writerName})`;
+  rewrittenHeading.textContent = rewrite.isVisualTest
+    ? (rewrite.edited
+      ? `3. Final prompt sent to makers (${writerName}, edited)`
+      : `3. Final prompt sent to makers (${writerName})`)
+    : (rewrite.edited
+      ? `2. Rewritten prompt (${writerName}, edited)`
+      : `2. Rewritten prompt (${writerName})`);
   banner.appendChild(rewrittenHeading);
 
   return banner;

@@ -504,7 +504,7 @@ public class UiVisibilityStoreTests
             Assert.NotNull(method);
             var output = (List<string>)method.Invoke(null, new object?[]
             {
-                envelopes, jobs, new UiVisibilityStore(settings), "", new UiProfileSnapshot(), authenticationEnabled,
+                envelopes, jobs, new UiVisibilityStore(settings), "", new UiProfileSnapshot(), authenticationEnabled, null,
             })!;
             Assert.NotEmpty(output);
             using var parsed = System.Text.Json.JsonDocument.Parse(output[0]);
