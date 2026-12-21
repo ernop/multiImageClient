@@ -300,6 +300,19 @@ namespace MultiImageClient
                     );
                     CREATE INDEX IF NOT EXISTS ix_ui_subject_tags_identity_updated
                         ON ui_subject_tags(identity_key, updated_at_unix_ms DESC);
+
+                    CREATE TABLE IF NOT EXISTS ui_job_retrospectives (
+                        job_id TEXT PRIMARY KEY,
+                        exchange_id TEXT NOT NULL,
+                        original_designer_model TEXT NOT NULL,
+                        reviewer_model TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        result_json TEXT NOT NULL,
+                        error TEXT NOT NULL,
+                        cost_usd REAL NOT NULL,
+                        requested_at_unix_ms INTEGER NOT NULL,
+                        completed_at_unix_ms INTEGER
+                    );
                     """;
                 command.ExecuteNonQuery();
                 EnsureColumn(connection, "ui_generator_preferences", "default_view", "TEXT NOT NULL DEFAULT 'all'");
@@ -897,6 +910,199 @@ namespace MultiImageClient
             Error = reader.GetString(13),
             Purpose = reader.GetString(14),
         };
+
+        public UiJobRetrospectiveRecord? GetJobRetrospective(string jobId)
+        {
+            jobId = (jobId ?? "").Trim();
+            if (jobId.Length == 0)
+            {
+                return null;
+            }
+            lock (_sync)
+            {
+                using var connection = OpenConnection();
+                using var command = connection.CreateCommand();
+                command.CommandText =
+                    """
+                    SELECT job_id, exchange_id, original_designer_model, reviewer_model,
+                           status, result_json, error, cost_usd,
+                           requested_at_unix_ms, completed_at_unix_ms
+                    FROM ui_job_retrospectives
+                    WHERE job_id = $jobId
+                    LIMIT 1;
+                    """;
+                command.Parameters.AddWithValue("$jobId", jobId);
+                using var reader = command.ExecuteReader();
+                return reader.Read() ? ReadJobRetrospective(reader) : null;
+            }
+        }
+
+        public (bool Started, UiJobRetrospectiveRecord Record) TryStartJobRetrospective(
+            string jobId,
+            string exchangeId,
+            string originalDesignerModel,
+            string reviewerModel,
+            long requestedAtUnixMs,
+            bool force = false)
+        {
+            jobId = (jobId ?? "").Trim();
+            if (jobId.Length == 0)
+            {
+                throw new InvalidDataException("Job retrospective requires a job id.");
+            }
+            exchangeId = (exchangeId ?? "").Trim();
+            originalDesignerModel = (originalDesignerModel ?? "").Trim();
+            reviewerModel = (reviewerModel ?? "").Trim();
+            lock (_sync)
+            {
+                using var connection = OpenConnection();
+                using var tx = connection.BeginTransaction();
+
+                UiJobRetrospectiveRecord? existing = null;
+                using (var sel = connection.CreateCommand())
+                {
+                    sel.Transaction = tx;
+                    sel.CommandText =
+                        """
+                        SELECT job_id, exchange_id, original_designer_model, reviewer_model,
+                               status, result_json, error, cost_usd,
+                               requested_at_unix_ms, completed_at_unix_ms
+                        FROM ui_job_retrospectives
+                        WHERE job_id = $jobId
+                        LIMIT 1;
+                        """;
+                    sel.Parameters.AddWithValue("$jobId", jobId);
+                    using var reader = sel.ExecuteReader();
+                    if (reader.Read())
+                    {
+                        existing = ReadJobRetrospective(reader);
+                    }
+                }
+
+                if (existing != null)
+                {
+                    if (string.Equals(existing.Status, "pending", StringComparison.Ordinal))
+                    {
+                        return (false, existing);
+                    }
+                    if (string.Equals(existing.Status, "succeeded", StringComparison.Ordinal) && !force)
+                    {
+                        return (false, existing);
+                    }
+                }
+
+                using (var upsert = connection.CreateCommand())
+                {
+                    upsert.Transaction = tx;
+                    upsert.CommandText =
+                        """
+                        INSERT INTO ui_job_retrospectives(
+                            job_id, exchange_id, original_designer_model, reviewer_model,
+                            status, result_json, error, cost_usd,
+                            requested_at_unix_ms, completed_at_unix_ms)
+                        VALUES(
+                            $jobId, $exchangeId, $originalModel, $reviewerModel,
+                            'pending', '', '', 0, $requested, NULL)
+                        ON CONFLICT(job_id) DO UPDATE SET
+                            exchange_id = excluded.exchange_id,
+                            original_designer_model = excluded.original_designer_model,
+                            reviewer_model = excluded.reviewer_model,
+                            status = 'pending',
+                            result_json = '',
+                            error = '',
+                            cost_usd = 0,
+                            requested_at_unix_ms = excluded.requested_at_unix_ms,
+                            completed_at_unix_ms = NULL;
+                        """;
+                    upsert.Parameters.AddWithValue("$jobId", jobId);
+                    upsert.Parameters.AddWithValue("$exchangeId", exchangeId);
+                    upsert.Parameters.AddWithValue("$originalModel", originalDesignerModel);
+                    upsert.Parameters.AddWithValue("$reviewerModel", reviewerModel);
+                    upsert.Parameters.AddWithValue("$requested", requestedAtUnixMs);
+                    upsert.ExecuteNonQuery();
+                }
+
+                tx.Commit();
+                return (true, new UiJobRetrospectiveRecord(
+                    JobId: jobId,
+                    ExchangeId: exchangeId,
+                    OriginalDesignerModel: originalDesignerModel,
+                    ReviewerModel: reviewerModel,
+                    Status: "pending",
+                    ResultJson: "",
+                    Error: "",
+                    CostUsd: 0,
+                    RequestedAtUnixMs: requestedAtUnixMs,
+                    CompletedAtUnixMs: null));
+            }
+        }
+
+        public void CompleteJobRetrospective(
+            string jobId,
+            string resultJson,
+            string error,
+            double costUsd,
+            long completedAtUnixMs)
+        {
+            jobId = (jobId ?? "").Trim();
+            if (jobId.Length == 0) return;
+            var cleanError = (error ?? "").Trim();
+            var status = cleanError.Length > 0 ? "failed" : "succeeded";
+            lock (_sync)
+            {
+                using var connection = OpenConnection();
+                using var command = connection.CreateCommand();
+                command.CommandText =
+                    """
+                    UPDATE ui_job_retrospectives
+                    SET status = $status,
+                        result_json = $resultJson,
+                        error = $error,
+                        cost_usd = $costUsd,
+                        completed_at_unix_ms = $completed
+                    WHERE job_id = $jobId;
+                    """;
+                command.Parameters.AddWithValue("$jobId", jobId);
+                command.Parameters.AddWithValue("$status", status);
+                command.Parameters.AddWithValue("$resultJson", cleanError.Length > 0 ? "" : (resultJson ?? ""));
+                command.Parameters.AddWithValue("$error", cleanError);
+                command.Parameters.AddWithValue("$costUsd", double.IsFinite(costUsd) && costUsd > 0 ? costUsd : 0.0);
+                command.Parameters.AddWithValue("$completed", completedAtUnixMs);
+                command.ExecuteNonQuery();
+            }
+        }
+
+        public int FailAbandonedPendingRetrospectives(long completedAtUnixMs, string error)
+        {
+            lock (_sync)
+            {
+                using var connection = OpenConnection();
+                using var command = connection.CreateCommand();
+                command.CommandText =
+                    """
+                    UPDATE ui_job_retrospectives
+                    SET status = 'failed',
+                        error = $error,
+                        completed_at_unix_ms = $completed
+                    WHERE status = 'pending';
+                    """;
+                command.Parameters.AddWithValue("$completed", completedAtUnixMs);
+                command.Parameters.AddWithValue("$error", error);
+                return command.ExecuteNonQuery();
+            }
+        }
+
+        private static UiJobRetrospectiveRecord ReadJobRetrospective(SqliteDataReader reader) => new(
+            JobId: reader.GetString(0),
+            ExchangeId: reader.GetString(1),
+            OriginalDesignerModel: reader.GetString(2),
+            ReviewerModel: reader.GetString(3),
+            Status: reader.GetString(4),
+            ResultJson: reader.GetString(5),
+            Error: reader.GetString(6),
+            CostUsd: reader.GetDouble(7),
+            RequestedAtUnixMs: reader.GetInt64(8),
+            CompletedAtUnixMs: reader.IsDBNull(9) ? null : reader.GetInt64(9));
 
         public const int MaxSubjectTagNameChars = 80;
         public const int MaxSubjectTagDescriptionChars = 8000;

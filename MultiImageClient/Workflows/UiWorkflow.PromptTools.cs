@@ -855,6 +855,11 @@ namespace MultiImageClient
                     maxRounds = parsedRounds;
                 }
 
+                var testInitialPromptDirectly = string.Equals(
+                    form["testInitialPromptDirectly"].ToString().Trim(),
+                    "true",
+                    StringComparison.OrdinalIgnoreCase);
+
                 var req = new RewriteVisualRequest(
                     Model: form["model"].ToString(),
                     Prompt: form["prompt"].ToString(),
@@ -864,7 +869,8 @@ namespace MultiImageClient
                     DraftGenerator: form["draftGenerator"].ToString(),
                     Shape: form["shape"].ToString(),
                     ReviewerModels: reviewerModels,
-                    NaiveViewerPrompt: form["naiveViewerPrompt"].ToString());
+                    NaiveViewerPrompt: form["naiveViewerPrompt"].ToString(),
+                    TestInitialPromptDirectly: testInitialPromptDirectly);
 
                 if (!TryResolveCreatorName(req.User, authUser, community, out var actorDisplay, out var identityError))
                 {
@@ -923,7 +929,9 @@ namespace MultiImageClient
                 try
                 {
                     var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    var wirePrompt = RewriteVisualLoop.BuildInitialDesignPrompt(plan.SourcePrompt, plan.Instruction, inputImages.Length);
+                    var wirePrompt = plan.TestInitialPromptDirectly
+                        ? plan.SourcePrompt
+                        : RewriteVisualLoop.BuildInitialDesignPrompt(plan.SourcePrompt, plan.Instruction, inputImages.Length);
                     var recordedInstruction = string.IsNullOrWhiteSpace(plan.Instruction)
                         ? DirectedPromptRewrite.Instruction
                         : plan.Instruction;
@@ -968,7 +976,7 @@ namespace MultiImageClient
                             bool wasCancelled = false;
                             try
                             {
-                                var (resultPrompt, converged, _) = await RewriteVisualLoop.ExecuteAsync(
+                                var runResult = await RewriteVisualLoop.ExecuteAsync(
                                     plan,
                                     settings,
                                     sessionState,
@@ -1072,8 +1080,7 @@ namespace MultiImageClient
                                         }
                                     },
                                     ct: ct);
-                                finalPrompt = resultPrompt;
-                                _ = converged;
+                                finalPrompt = runResult.FinalPrompt;
                             }
                             catch (Exception ex)
                             {
@@ -1841,6 +1848,542 @@ namespace MultiImageClient
                     return Results.BadRequest(new { error = ex.Message });
                 }
             });
+            app.MapGet("/api/jobs/{jobId}/retrospective", (string jobId, HttpContext ctx) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                var cleanId = (jobId ?? "").Trim();
+                if (cleanId.Length == 0 || cleanId.Length > 80)
+                {
+                    return Results.BadRequest(new { error = "Job id is invalid.", code = "invalid_id" });
+                }
+                var job = jobs.Get(cleanId);
+                if (job == null || job.IsInternalDraft || visibility.IsPromptHidden(job.Id))
+                {
+                    return Results.NotFound(new { error = $"Job {cleanId} was not found.", code = "not_found" });
+                }
+                var authUser = ctx.Items["micUser"] as string ?? "";
+                var canActorTrigger = auth == null
+                    || string.Equals(authUser, job.CreatorLogin, StringComparison.Ordinal)
+                    || string.Equals(authUser, UiLoginLinks.OwnerLogin, StringComparison.Ordinal);
+                var exchange = job.Rewrite != null && !string.IsNullOrWhiteSpace(job.Rewrite.ExchangeId)
+                    ? community.GetClaudePromptExchangeById(job.Rewrite.ExchangeId)
+                    : null;
+                var designerOk = TryResolveRetrospectiveDesigner(
+                    job,
+                    exchange,
+                    settings,
+                    out var originalDesigner,
+                    out var unavailableReason);
+                var record = community.GetJobRetrospective(job.Id);
+                JsonNode? parsedResult = null;
+                if (record != null
+                    && string.Equals(record.Status, "succeeded", StringComparison.Ordinal)
+                    && !string.IsNullOrWhiteSpace(record.ResultJson))
+                {
+                    try
+                    {
+                        parsedResult = JsonNode.Parse(record.ResultJson);
+                    }
+                    catch (JsonException)
+                    {
+                        parsedResult = null;
+                    }
+                }
+                var status = record?.Status ?? "none";
+                if (status == "succeeded" && parsedResult == null)
+                {
+                    status = "failed";
+                }
+                return Results.Json(new
+                {
+                    jobId = job.Id,
+                    status,
+                    eligible = job.Rewrite != null && designerOk,
+                    canTrigger = canActorTrigger && job.Rewrite != null && designerOk && job.IsDone,
+                    jobDone = job.IsDone,
+                    originalDesignerModel = originalDesigner?.Model ?? exchange?.Model ?? job.Rewrite?.Model ?? "",
+                    originalDesignerLabel = originalDesigner?.Label
+                        ?? (!string.IsNullOrWhiteSpace(exchange?.Model) ? PromptSplit.ModelLabel(exchange!.Model)
+                            : !string.IsNullOrWhiteSpace(job.Rewrite?.Model) ? PromptSplit.ModelLabel(job.Rewrite!.Model) : ""),
+                    unavailableReason = job.Rewrite == null ? "This job was not created through a prompt designer." : unavailableReason,
+                    result = parsedResult,
+                    error = record?.Error ?? "",
+                    costUsd = record?.CostUsd ?? 0.0,
+                    requestedAtUnixMs = record?.RequestedAtUnixMs,
+                    completedAtUnixMs = record?.CompletedAtUnixMs,
+                });
+            });
+
+            app.MapPost("/api/jobs/{jobId}/retrospective", (string jobId, HttpContext ctx) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                var authUser = ctx.Items["micUser"] as string ?? "";
+                var cleanId = (jobId ?? "").Trim();
+                if (cleanId.Length == 0 || cleanId.Length > 80)
+                {
+                    return RejectPromptTool("/api/jobs/retrospective", 400, "invalid_id", authUser, "", "Job id is invalid.");
+                }
+                var job = jobs.Get(cleanId);
+                if (job == null || job.IsInternalDraft || visibility.IsPromptHidden(job.Id))
+                {
+                    return RejectPromptTool("/api/jobs/retrospective", 404, "not_found", authUser, "", $"Job {cleanId} was not found.");
+                }
+                var canActorTrigger = auth == null
+                    || string.Equals(authUser, job.CreatorLogin, StringComparison.Ordinal)
+                    || string.Equals(authUser, UiLoginLinks.OwnerLogin, StringComparison.Ordinal);
+                if (!canActorTrigger)
+                {
+                    return RejectPromptTool(
+                        "/api/jobs/retrospective", 403, "forbidden", authUser, "",
+                        "Only the job creator or site owner can start a designer review.");
+                }
+                var rawForce = ctx.Request.Query["force"].ToString().Trim();
+                var force = string.Equals(rawForce, "1", StringComparison.Ordinal)
+                    || string.Equals(rawForce, "true", StringComparison.OrdinalIgnoreCase);
+
+                var (started, record, errorCode, errorMsg, statusCode) = TryLaunchJobRetrospective(
+                    job,
+                    force,
+                    settings,
+                    jobs,
+                    runner,
+                    community);
+                if (errorMsg != null)
+                {
+                    return RejectPromptTool("/api/jobs/retrospective", statusCode, errorCode ?? "retrospective_error", authUser, job.Rewrite?.Model ?? "", errorMsg);
+                }
+                JsonNode? existingParsed = null;
+                if (record != null
+                    && string.Equals(record.Status, "succeeded", StringComparison.Ordinal)
+                    && !string.IsNullOrWhiteSpace(record.ResultJson))
+                {
+                    try { existingParsed = JsonNode.Parse(record.ResultJson); } catch (JsonException) { existingParsed = null; }
+                }
+                return Results.Json(new
+                {
+                    jobId = job.Id,
+                    started,
+                    status = record?.Status ?? "pending",
+                    result = existingParsed,
+                    costUsd = record?.CostUsd ?? 0.0,
+                    requestedAtUnixMs = record?.RequestedAtUnixMs,
+                    completedAtUnixMs = record?.CompletedAtUnixMs,
+                }, statusCode: started || record?.Status == "pending" ? StatusCodes.Status202Accepted : StatusCodes.Status200OK);
+            });
+        }
+
+        private static bool HasSucceededFinalImage(UiJob job)
+        {
+            var (events, _) = job.ReadFrom(0);
+            foreach (var rawLine in events)
+            {
+                if (string.IsNullOrWhiteSpace(rawLine)) continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(rawLine);
+                    var root = doc.RootElement;
+                    if (RewriteVisualLoop.OptionalStringField(root, "type") != "gen-result") continue;
+                    var gen = RewriteVisualLoop.OptionalStringField(root, "gen");
+                    if (!UiJobRunner.IsImageGeneratorKey(gen)) continue;
+                    if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True
+                        && root.TryGetProperty("images", out var imgsEl) && imgsEl.ValueKind == JsonValueKind.Array
+                        && imgsEl.GetArrayLength() > 0)
+                    {
+                        return true;
+                    }
+                }
+                catch (JsonException) { }
+            }
+            return false;
+        }
+
+        private static bool TryResolveRetrospectiveDesigner(
+            UiJob job,
+            UiClaudePromptExchangeRecord? exchange,
+            Settings settings,
+            out ManagerDefinition? designer,
+            out string unavailableReason)
+        {
+            designer = null;
+            unavailableReason = "";
+            if (job.Rewrite == null)
+            {
+                unavailableReason = "This job has no prompt designer lineage.";
+                return false;
+            }
+            var modelName = !string.IsNullOrWhiteSpace(exchange?.Model)
+                ? exchange!.Model
+                : job.Rewrite.Model;
+            if (string.IsNullOrWhiteSpace(modelName))
+            {
+                unavailableReason = "The original prompt designer model was not recorded on this job.";
+                return false;
+            }
+            var def = ManagerCatalog.FindByModel(modelName) ?? DirectedPromptRewrite.ResolveModel(modelName);
+            if (def == null)
+            {
+                unavailableReason = $"The original designer model '{modelName}' is no longer in the model catalog.";
+                return false;
+            }
+            var problem = ManagerCatalog.DescribeAvailabilityProblem(def, settings);
+            if (problem != null)
+            {
+                unavailableReason = $"Original designer {def.Label} is currently unavailable: {problem}";
+                return false;
+            }
+            designer = def;
+            return true;
+        }
+
+        private static (bool Started, UiJobRetrospectiveRecord? Record, string? ErrorCode, string? ErrorMessage, int StatusCode)
+            TryLaunchJobRetrospective(
+                UiJob job,
+                bool force,
+                Settings settings,
+                UiJobRegistry jobs,
+                UiJobRunner runner,
+                UiCommunityStore community)
+        {
+            if (job.Rewrite == null)
+            {
+                return (false, null, "no_rewrite_lineage", "This job was not created through a prompt designer.", 400);
+            }
+            if (!job.IsDone)
+            {
+                return (false, null, "job_still_running", "Wait for the final render job to finish before running the designer review.", 409);
+            }
+            var exchange = !string.IsNullOrWhiteSpace(job.Rewrite.ExchangeId)
+                ? community.GetClaudePromptExchangeById(job.Rewrite.ExchangeId)
+                : null;
+            if (!TryResolveRetrospectiveDesigner(job, exchange, settings, out var designer, out var unavailableReason) || designer == null)
+            {
+                return (false, null, "designer_unavailable", unavailableReason, 400);
+            }
+
+            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var (started, record) = community.TryStartJobRetrospective(
+                job.Id,
+                job.Rewrite.ExchangeId,
+                designer.Model,
+                designer.Model,
+                nowMs,
+                force);
+            if (!started)
+            {
+                return (false, record, null, null, 200);
+            }
+
+            Logger.Log($"UI designer retrospective started for job {job.Id} using original designer {designer.Label} ({designer.Model}).");
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var evidence = await BuildRetrospectiveEvidenceAsync(
+                        job,
+                        exchange,
+                        designer,
+                        jobs,
+                        runner,
+                        CancellationToken.None);
+                    if (evidence.FinalImages.Count == 0 && evidence.Drafts.Count == 0)
+                    {
+                        throw new InvalidOperationException("No rendered final images or draft images could be loaded for this job.");
+                    }
+                    var (resultJson, costUsd) = await DesignerRetrospectiveRunner.ExecuteAsync(
+                        evidence,
+                        settings,
+                        ct: CancellationToken.None);
+                    community.CompleteJobRetrospective(
+                        job.Id,
+                        resultJson,
+                        "",
+                        costUsd,
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    Logger.Log($"UI designer retrospective completed for job {job.Id} ({designer.Label}, ${costUsd:F4}).");
+                }
+                catch (Exception ex)
+                {
+                    community.CompleteJobRetrospective(
+                        job.Id,
+                        "",
+                        ex.Message,
+                        0.0,
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    Logger.Log($"UI designer retrospective failed for job {job.Id} ({designer.Label}): {ex.Message}");
+                }
+            });
+
+            return (true, record, null, null, 202);
+        }
+
+        private static async Task<DesignerRetrospectiveEvidence> BuildRetrospectiveEvidenceAsync(
+            UiJob job,
+            UiClaudePromptExchangeRecord? exchange,
+            ManagerDefinition designer,
+            UiJobRegistry jobs,
+            UiJobRunner runner,
+            CancellationToken ct)
+        {
+            var inputImages = new List<RewriteVisualInputImage>();
+            for (var i = 0; i < job.InputImageCount; i++)
+            {
+                var loadedInput = await runner.TryGetImageBytesIncludingHostedAsync(job, "input", i, cancellationToken: ct);
+                if (loadedInput == null || loadedInput.Value.Bytes.Length == 0) continue;
+                var bytes = loadedInput.Value.Bytes;
+                var mime = DescriberImageFormat.DetectMime(bytes);
+                if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) continue;
+                var identified = Raster.Identify(bytes);
+                var info = new UiGoalLoopImageInfo(mime, identified.Width, identified.Height, bytes.LongLength);
+                var path = i < job.InputImagePaths.Count ? job.InputImagePaths[i] : "";
+                inputImages.Add(new RewriteVisualInputImage(path, info, bytes, identified.Width, identified.Height));
+            }
+
+            var drafts = new List<DesignerRetrospectiveDraftSnapshot>();
+            var selectedRound = 0;
+            var stopReason = "";
+            var commOutcome = "";
+            var designBriefSummary = "";
+            var draftCostUsd = 0.0;
+
+            if (exchange != null
+                && string.Equals(exchange.Purpose, RewriteVisualLoop.Purpose, StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(exchange.RawResponse))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(exchange.RawResponse);
+                    var root = doc.RootElement;
+                    if (root.ValueKind == JsonValueKind.Object)
+                    {
+                        if (root.TryGetProperty("selectedRound", out var srEl) && srEl.TryGetInt32(out var sr) && sr > 0)
+                            selectedRound = sr;
+                        stopReason = RewriteVisualLoop.OptionalStringField(root, "stopReason");
+                        commOutcome = RewriteVisualLoop.OptionalStringField(root, "communicationOutcome");
+                        if (root.TryGetProperty("totalCostUsd", out var tcEl) && tcEl.TryGetDouble(out var tc) && double.IsFinite(tc) && tc > 0)
+                            draftCostUsd = tc;
+
+                        if (root.TryGetProperty("designBrief", out var dbEl) && dbEl.ValueKind == JsonValueKind.Object)
+                        {
+                            var bsb = new StringBuilder();
+                            var goal = RewriteVisualLoop.OptionalStringField(dbEl, "communicationGoal");
+                            if (goal.Length > 0) bsb.AppendLine($"Communication goal: {goal}");
+                            if (dbEl.TryGetProperty("essentialBeats", out var ebEl) && ebEl.ValueKind == JsonValueKind.Array)
+                            {
+                                var beats = new List<string>();
+                                foreach (var b in ebEl.EnumerateArray())
+                                {
+                                    if (b.ValueKind != JsonValueKind.Object) continue;
+                                    var bid = RewriteVisualLoop.OptionalStringField(b, "id");
+                                    var bmean = RewriteVisualLoop.OptionalStringField(b, "meaning");
+                                    if (bmean.Length > 0) beats.Add(bid.Length > 0 ? $"{bid}: {bmean}" : bmean);
+                                }
+                                if (beats.Count > 0) bsb.AppendLine("Essential beats: " + string.Join("; ", beats));
+                            }
+                            var strat = RewriteVisualLoop.OptionalStringField(dbEl, "visualStrategy");
+                            if (strat.Length > 0) bsb.AppendLine($"Visual strategy: {strat}");
+                            designBriefSummary = bsb.ToString().Trim();
+                        }
+
+                        if (root.TryGetProperty("rounds", out var roundsEl) && roundsEl.ValueKind == JsonValueKind.Array)
+                        {
+                            var idx = 0;
+                            foreach (var rEl in roundsEl.EnumerateArray())
+                            {
+                                idx++;
+                                if (rEl.ValueKind != JsonValueKind.Object) continue;
+                                var roundNum = rEl.TryGetProperty("round", out var rnEl) && rnEl.TryGetInt32(out var rn) && rn > 0 ? rn : idx;
+                                var draftJobId = RewriteVisualLoop.OptionalStringField(rEl, "draftJobId");
+                                var draftGen = RewriteVisualLoop.OptionalStringField(rEl, "draftGenerator");
+                                var draftGenLabel = RewriteVisualLoop.OptionalStringField(rEl, "draftGeneratorLabel");
+                                if (draftGenLabel.Length == 0 && draftGen.Length > 0)
+                                    draftGenLabel = GeneratorPresentation.UiDisplayName(draftGen);
+                                var promptBefore = RewriteVisualLoop.OptionalStringField(rEl, "promptBefore");
+                                var wordsBefore = rEl.TryGetProperty("promptWordsBefore", out var wbEl) && wbEl.TryGetInt32(out var wb) && wb > 0
+                                    ? wb
+                                    : RewriteVisualLoop.CountWords(promptBefore);
+                                var prefRound = rEl.TryGetProperty("preferredRound", out var prEl) && prEl.TryGetInt32(out var pr) && pr > 0
+                                    ? pr
+                                    : roundNum;
+
+                                var naiveReadings = new List<(string ReviewerLabel, string Takeaway)>();
+                                if (rEl.TryGetProperty("naiveReadings", out var nrEl) && nrEl.ValueKind == JsonValueKind.Array)
+                                {
+                                    foreach (var item in nrEl.EnumerateArray())
+                                    {
+                                        if (item.ValueKind != JsonValueKind.Object) continue;
+                                        var rl = RewriteVisualLoop.OptionalStringField(item, "reviewerLabel");
+                                        if (rl.Length == 0) rl = RewriteVisualLoop.OptionalStringField(item, "reviewerModel");
+                                        var tw = RewriteVisualLoop.OptionalStringField(item, "takeaway");
+                                        if (tw.Length > 0) naiveReadings.Add((rl.Length > 0 ? rl : "Viewer", tw));
+                                    }
+                                }
+
+                                UiGoalLoopImageInfo? draftInfo = null;
+                                byte[]? draftBytes = null;
+                                if (draftJobId.Length > 0 && draftGen.Length > 0)
+                                {
+                                    var draftJob = jobs.Get(draftJobId);
+                                    if (draftJob != null)
+                                    {
+                                        var loaded = await runner.TryGetImageBytesIncludingHostedAsync(draftJob, draftGen, 0, cancellationToken: ct);
+                                        if (loaded != null && loaded.Value.Bytes.Length > 0)
+                                        {
+                                            var mime = DescriberImageFormat.DetectMime(loaded.Value.Bytes);
+                                            if (mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                var identified = Raster.Identify(loaded.Value.Bytes);
+                                                draftBytes = loaded.Value.Bytes;
+                                                draftInfo = new UiGoalLoopImageInfo(mime, identified.Width, identified.Height, draftBytes.LongLength);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                drafts.Add(new DesignerRetrospectiveDraftSnapshot(
+                                    Round: roundNum,
+                                    DraftJobId: draftJobId,
+                                    DraftGeneratorLabel: draftGenLabel.Length > 0 ? draftGenLabel : "Draft maker",
+                                    PromptBefore: promptBefore,
+                                    PromptWordsBefore: wordsBefore,
+                                    Comparison: RewriteVisualLoop.OptionalStringField(rEl, "comparison"),
+                                    Landed: RewriteVisualLoop.OptionalStringField(rEl, "landed"),
+                                    Gaps: RewriteVisualLoop.OptionalStringField(rEl, "gaps"),
+                                    CommunicationOutcome: RewriteVisualLoop.OptionalStringField(rEl, "communicationOutcome"),
+                                    RevisionType: RewriteVisualLoop.OptionalStringField(rEl, "revisionType"),
+                                    Hypothesis: RewriteVisualLoop.OptionalStringField(rEl, "hypothesis"),
+                                    PreferredRound: prefRound,
+                                    NaiveReadings: naiveReadings,
+                                    ImageInfo: draftInfo,
+                                    RawBytes: draftBytes));
+                            }
+                        }
+                    }
+                }
+                catch (JsonException ex)
+                {
+                    Logger.Log($"UI designer retrospective: could not parse visual exchange {exchange.Id} RawResponse JSON: {ex.Message}");
+                }
+            }
+
+            if (selectedRound <= 0 && drafts.Count > 0)
+            {
+                selectedRound = Math.Clamp(drafts[^1].PreferredRound, 1, drafts.Count);
+            }
+
+            var selectedTestedPrompt = selectedRound >= 1 && selectedRound <= drafts.Count
+                ? drafts[selectedRound - 1].PromptBefore
+                : (!string.IsNullOrWhiteSpace(exchange?.ResultPrompt) ? exchange!.ResultPrompt : (job.Prompt ?? ""));
+
+            // Inspect durable job events for condensed prompts, final images, costs, and failed makers.
+            var (events, _) = job.ReadFrom(0);
+            var condensedByGen = new Dictionary<string, string>(StringComparer.Ordinal);
+            var finalImages = new List<DesignerRetrospectiveFinalImage>();
+            var failedMakers = new List<(string MakerKey, string MakerLabel, string Error)>();
+            var finalRenderCostUsd = 0.0;
+
+            foreach (var rawLine in events)
+            {
+                if (string.IsNullOrWhiteSpace(rawLine)) continue;
+                using var evDoc = JsonDocument.Parse(rawLine);
+                var root = evDoc.RootElement;
+                var type = RewriteVisualLoop.OptionalStringField(root, "type");
+                if (type == "accepted" && root.TryGetProperty("condensedPrompts", out var cpEl) && cpEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var cp in cpEl.EnumerateArray())
+                    {
+                        if (cp.ValueKind != JsonValueKind.Object) continue;
+                        var cpPrompt = RewriteVisualLoop.OptionalStringField(cp, "prompt");
+                        if (cpPrompt.Length == 0) continue;
+                        if (cp.TryGetProperty("generators", out var gensEl) && gensEl.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var g in gensEl.EnumerateArray())
+                            {
+                                var gk = (g.GetString() ?? "").Trim();
+                                if (gk.Length > 0) condensedByGen[gk] = cpPrompt;
+                            }
+                        }
+                    }
+                }
+                else if (type == "gen-result")
+                {
+                    var genKey = RewriteVisualLoop.OptionalStringField(root, "gen");
+                    if (genKey.Length == 0 || !UiJobRunner.IsImageGeneratorKey(genKey)) continue;
+                    var genLabel = GeneratorPresentation.UiDisplayName(genKey);
+                    var genCost = 0.0;
+                    if (root.TryGetProperty("cost", out var costEl) && costEl.TryGetDouble(out var c) && double.IsFinite(c) && c > 0)
+                    {
+                        genCost = c;
+                        finalRenderCostUsd += c;
+                    }
+                    var isOk = root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+                    if (!isOk)
+                    {
+                        var err = RewriteVisualLoop.OptionalStringField(root, "error");
+                        failedMakers.Add((genKey, genLabel, err.Length > 0 ? err : "Generation failed."));
+                        continue;
+                    }
+                    var size = RewriteVisualLoop.OptionalStringField(root, "size");
+                    var hasCondensed = condensedByGen.TryGetValue(genKey, out var effectivePrompt) && !string.IsNullOrWhiteSpace(effectivePrompt);
+                    var usedPrompt = hasCondensed ? effectivePrompt! : (job.Prompt ?? "");
+                    var imageCount = 0;
+                    if (root.TryGetProperty("images", out var imgsEl) && imgsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        imageCount = imgsEl.GetArrayLength();
+                    }
+                    for (var imgIdx = 0; imgIdx < imageCount; imgIdx++)
+                    {
+                        var loaded = await runner.TryGetImageBytesIncludingHostedAsync(job, genKey, imgIdx, cancellationToken: ct);
+                        if (loaded == null || loaded.Value.Bytes.Length == 0) continue;
+                        var bytes = loaded.Value.Bytes;
+                        var mime = DescriberImageFormat.DetectMime(bytes);
+                        if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) continue;
+                        var identified = Raster.Identify(bytes);
+                        var info = new UiGoalLoopImageInfo(mime, identified.Width, identified.Height, bytes.LongLength);
+                        var localUrl = $"/api/jobs/{Uri.EscapeDataString(job.Id)}/images/{Uri.EscapeDataString(genKey)}/{imgIdx}";
+                        finalImages.Add(new DesignerRetrospectiveFinalImage(
+                            MakerKey: genKey,
+                            MakerLabel: imageCount > 1 ? $"{genLabel} #{imgIdx + 1}" : genLabel,
+                            Index: imgIdx,
+                            ImageUrl: localUrl,
+                            ThumbUrl: localUrl + "?thumb=1",
+                            Size: size.Length > 0 ? size : $"{identified.Width}x{identified.Height}",
+                            CostUsd: imageCount > 0 ? genCost / imageCount : genCost,
+                            EffectivePrompt: usedPrompt,
+                            WasCondensed: hasCondensed,
+                            ImageInfo: info,
+                            RawBytes: bytes));
+                    }
+                }
+            }
+
+            var originalPrompt = !string.IsNullOrWhiteSpace(exchange?.OriginalPrompt)
+                ? exchange!.OriginalPrompt
+                : (job.Rewrite?.SourcePrompt ?? "");
+            var instruction = !string.IsNullOrWhiteSpace(exchange?.Instruction)
+                ? exchange!.Instruction
+                : (job.Rewrite?.Instruction ?? "");
+            var userEdited = !string.Equals((job.Prompt ?? "").Trim(), (selectedTestedPrompt ?? "").Trim(), StringComparison.Ordinal);
+
+            return new DesignerRetrospectiveEvidence(
+                JobId: job.Id,
+                ExchangeId: job.Rewrite?.ExchangeId ?? "",
+                OriginalDesigner: designer,
+                Reviewer: designer,
+                OriginalPrompt: originalPrompt,
+                Instruction: instruction,
+                SelectedTestedPrompt: selectedTestedPrompt ?? "",
+                SelectedRound: selectedRound,
+                FinalSubmittedPrompt: job.Prompt ?? "",
+                UserEditedFinalPrompt: userEdited,
+                DesignBriefSummary: designBriefSummary,
+                StopReason: stopReason,
+                CommunicationOutcome: commOutcome,
+                DraftCostUsd: draftCostUsd,
+                FinalRenderCostUsd: finalRenderCostUsd,
+                InputImages: inputImages,
+                Drafts: drafts,
+                FinalImages: finalImages,
+                FailedMakers: failedMakers);
         }
 
         // Owner of stored Claude prompt exchanges: the login when signed in,

@@ -5006,10 +5006,11 @@ promptBox.addEventListener("keydown", (e) => {
   }
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
     e.preventDefault();
-    if (typeof stage1Mode === "string"
-        && (stage1Mode === "rewrite" || stage1Mode === "split" || stage1Mode === "describe")
+    const visualDevActive = typeof window.isStage1VisualDevActive === "function" && window.isStage1VisualDevActive();
+    if (((typeof stage1Mode === "string"
+        && (stage1Mode === "rewrite" || stage1Mode === "split" || stage1Mode === "describe")) || visualDevActive)
         && typeof startStage1Run === "function") {
-      startStage1Run("ctrl_enter");
+      startStage1Run("ctrl_enter", visualDevActive ? { autoRenderOverride: true } : {});
       return;
     }
     submit("ctrl_enter");
@@ -7701,15 +7702,562 @@ function createJobVisualWipSlot(jobId, rewrite) {
       const wipEl = window.buildVisualDraftWipElement({
         rounds: rec.rounds,
         converged: !!rec.converged,
+        selectedRound: Number(rec.selectedRound) || 0,
+        communicationOutcome: rec.communicationOutcome || "",
+        stopReason: rec.stopReason || "",
+        suggestedUntestedPrompt: rec.suggestedUntestedPrompt || "",
         totalCostUsd: rec.totalCostUsd || 0,
         inputCount: rec.inputCount || 0,
         draftGeneratorLabel: rec.draftGeneratorLabel || rec.draftGenerator || "",
         statusText: rec.status === "pending" ? "in progress" : "completed",
+        onUseUntestedPrompt: typeof window.loadAlternativePromptIntoCompose === "function"
+          ? (text) => window.loadAlternativePromptIntoCompose(jobId, text)
+          : null,
       });
       if (wipEl) slot.appendChild(wipEl);
     });
   };
   queueMicrotask(hydrate);
+  return slot;
+}
+
+function retroBadgeClass(kind, value) {
+  const v = String(value || "").toLowerCase();
+  if (v === "strong" || v === "high" || v === "consistent") return "job-retro-badge is-good";
+  if (v === "substantial" || v === "moderate" || v === "mixed") return "job-retro-badge is-mid";
+  if (v === "partial" || v === "low") return "job-retro-badge is-warn";
+  if (v === "weak" || v === "negative" || v === "poor") return "job-retro-badge is-bad";
+  return "job-retro-badge is-neutral";
+}
+
+function createJobRetrospectiveSlot(jobId, rewrite) {
+  if (!rewrite) return null;
+  const slot = document.createElement("div");
+  slot.className = "job-retro-slot";
+  slot.dataset.jobId = jobId;
+  let pollTimer = null;
+  let inFlight = false;
+
+  const clearPoll = () => {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const renderRetrospective = (data) => {
+    if (!slot.isConnected) return;
+    slot.replaceChildren();
+    slot.hidden = false;
+
+    const status = data?.status || "none";
+    const designerLabel = data?.originalDesignerLabel || rewrite.modelLabel || rewrite.model || "Designer";
+    const card = slot.closest(".job");
+    const jobDone = data?.jobDone !== false && (!card || card.dataset.state === "done");
+
+    if (!jobDone && status === "none") {
+      if (rewrite.isVisualTest) {
+        const waitLine = document.createElement("div");
+        waitLine.className = "job-retro-pending-line";
+        waitLine.textContent = `4. Designer review (${designerLabel}) — runs automatically after final images finish`;
+        slot.appendChild(waitLine);
+      } else {
+        slot.hidden = true;
+      }
+      return;
+    }
+
+    if (status === "pending") {
+      const pend = document.createElement("div");
+      pend.className = "job-retro-pending-line";
+      const sp = document.createElement("span");
+      sp.className = "spinner job-retro-spinner";
+      const txt = document.createElement("span");
+      txt.textContent = `4. Designer review — ${designerLabel} is reviewing the drafts, blind readings & final images…`;
+      pend.append(sp, txt);
+      slot.appendChild(pend);
+      clearPoll();
+      pollTimer = setTimeout(() => void refresh(false), 2500);
+      return;
+    }
+
+    if (status === "failed") {
+      const errRow = document.createElement("div");
+      errRow.className = "job-retro-empty-row";
+      const label = document.createElement("span");
+      label.className = "job-retro-error-text";
+      label.textContent = `4. Designer review failed: ${data?.error || "Unknown error"}`;
+      errRow.appendChild(label);
+      if (data?.canTrigger) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "job-retro-trigger-btn";
+        retryBtn.textContent = "Retry designer review";
+        retryBtn.addEventListener("click", () => void startReview(true, retryBtn));
+        errRow.appendChild(retryBtn);
+      }
+      slot.appendChild(errRow);
+      return;
+    }
+
+    if (status === "none") {
+      if (!data?.canTrigger) {
+        if (rewrite.isVisualTest && data?.unavailableReason) {
+          const note = document.createElement("div");
+          note.className = "job-retro-muted-note";
+          note.textContent = `4. Designer review unavailable: ${data.unavailableReason}`;
+          slot.appendChild(note);
+        } else {
+          slot.hidden = true;
+        }
+        return;
+      }
+      const row = document.createElement("div");
+      row.className = "job-retro-empty-row";
+      const title = document.createElement("strong");
+      title.textContent = "4. Designer review";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "job-retro-trigger-btn";
+      btn.textContent = `Ask ${designerLabel} to review pipeline & results`;
+      btn.title = "Have the original prompt designer inspect the full pipeline, drafts, blind reads, and final images, and suggest improvements";
+      btn.addEventListener("click", () => void startReview(false, btn));
+      row.append(title, btn);
+      slot.appendChild(row);
+      return;
+    }
+
+    const r = data?.result;
+    if (!r || typeof r !== "object") {
+      slot.hidden = true;
+      return;
+    }
+
+    const stats = r.stats || {};
+    const verdict = r.verdict || {};
+    const traj = r.trajectoryReview || {};
+    const reviewerName = r.reviewerLabel || designerLabel;
+
+    // Compact always-visible overview (headline + verdict badges + 1-2 sentence bottom line)
+    const head = document.createElement("div");
+    head.className = "job-retro-head";
+    const hTitle = document.createElement("strong");
+    hTitle.className = "job-retro-title";
+    hTitle.textContent = `4. Designer review (${reviewerName})`;
+    head.appendChild(hTitle);
+
+    const badges = document.createElement("div");
+    badges.className = "job-retro-badges";
+    if (verdict.communication && verdict.communication !== "unknown") {
+      const b = document.createElement("span");
+      b.className = retroBadgeClass("comm", verdict.communication);
+      b.textContent = `clarity: ${verdict.communication}`;
+      badges.appendChild(b);
+    }
+    if (verdict.developmentValue && verdict.developmentValue !== "unknown") {
+      const b = document.createElement("span");
+      b.className = retroBadgeClass("dev", verdict.developmentValue);
+      b.textContent = `drafting: ${verdict.developmentValue}`;
+      badges.appendChild(b);
+    }
+    if (verdict.transfer && verdict.transfer !== "not_assessed") {
+      const b = document.createElement("span");
+      b.className = retroBadgeClass("transfer", verdict.transfer);
+      b.textContent = `transfer: ${verdict.transfer}`;
+      badges.appendChild(b);
+    }
+    const wordCounts = Array.isArray(stats.promptWordCounts) ? stats.promptWordCounts : [];
+    if (wordCounts.length >= 2) {
+      const firstW = wordCounts[0];
+      const lastW = wordCounts[wordCounts.length - 1];
+      const ratio = stats.promptGrowthRatio ? ` (${stats.promptGrowthRatio}×)` : "";
+      const b = document.createElement("span");
+      b.className = `job-retro-badge ${stats.promptGrowthRatio > 1.5 ? "is-warn" : "is-neutral"}`;
+      b.textContent = `length: ${firstW}w→${lastW}w${ratio}`;
+      badges.appendChild(b);
+    }
+    const alts = Array.isArray(r.alternativeStrategies) ? r.alternativeStrategies : [];
+    if (alts.length > 0) {
+      const b = document.createElement("span");
+      b.className = "job-retro-badge is-neutral";
+      b.textContent = `${alts.length} alternative${alts.length === 1 ? "" : "s"}`;
+      badges.appendChild(b);
+    }
+    if (Number.isFinite(Number(data.costUsd)) && Number(data.costUsd) > 0) {
+      const c = document.createElement("span");
+      c.className = "job-cost job-retro-cost";
+      c.textContent = `~$${Number(data.costUsd).toFixed(2)}`;
+      badges.appendChild(c);
+    }
+    head.appendChild(badges);
+    slot.appendChild(head);
+
+    if (r.headline) {
+      const headlineEl = document.createElement("div");
+      headlineEl.className = "job-retro-headline";
+      headlineEl.textContent = r.headline;
+      slot.appendChild(headlineEl);
+    }
+    if (verdict.summary && verdict.summary !== r.headline) {
+      const sumEl = document.createElement("div");
+      sumEl.className = "job-retro-summary";
+      sumEl.textContent = verdict.summary;
+      slot.appendChild(sumEl);
+    }
+
+    const metaNote = document.createElement("div");
+    metaNote.className = "job-retro-muted-note";
+    const covParts = [];
+    if (Number(stats.totalDraftImages) > 0) {
+      covParts.push(`inspected ${stats.inspectedDraftImages ?? 0}/${stats.totalDraftImages} drafts`);
+    }
+    if (Number(stats.totalFinalImages) > 0) {
+      covParts.push(`${stats.inspectedFinalImages ?? 0}/${stats.totalFinalImages} final images`);
+    }
+    covParts.push("goal-aware self-review (final images not blind-tested)");
+    metaNote.textContent = covParts.join(" · ");
+    slot.appendChild(metaNote);
+
+    // Closed-by-default deep breakdown + actionable alternatives
+    const details = document.createElement("details");
+    details.className = "job-retro-details";
+    const dSum = document.createElement("summary");
+    dSum.className = "job-retro-details-summary";
+    dSum.textContent = "Full designer review: what worked, per-maker notes, prompt critique & alternative prompts";
+    details.appendChild(dSum);
+
+    const body = document.createElement("div");
+    body.className = "job-retro-details-body";
+
+    const rec = r.recommendedNextAction;
+    if (rec && (rec.action || rec.explanation)) {
+      const recBox = document.createElement("div");
+      recBox.className = "job-retro-rec";
+      const recTag = document.createElement("span");
+      recTag.className = "job-retro-badge is-mid";
+      recTag.textContent = `Next: ${(rec.action || "keep").replace(/_/g, " ")}`;
+      const recText = document.createElement("span");
+      recText.textContent = rec.explanation || "";
+      recBox.append(recTag, recText);
+      body.appendChild(recBox);
+    }
+
+    const worked = Array.isArray(r.whatWorked) ? r.whatWorked : [];
+    const failed = Array.isArray(r.whatFailed) ? r.whatFailed : [];
+    if (worked.length > 0 || failed.length > 0) {
+      const cols = document.createElement("div");
+      cols.className = "job-retro-two-col";
+      const renderFindingsCol = (heading, items, cls) => {
+        const col = document.createElement("div");
+        col.className = `job-retro-col ${cls}`;
+        const h = document.createElement("strong");
+        h.textContent = heading;
+        col.appendChild(h);
+        if (items.length === 0) {
+          const p = document.createElement("div");
+          p.className = "job-retro-muted-note";
+          p.textContent = "None noted.";
+          col.appendChild(p);
+        } else {
+          const ul = document.createElement("ul");
+          ul.className = "job-retro-findings";
+          for (const item of items) {
+            const li = document.createElement("li");
+            const obs = document.createElement("span");
+            obs.textContent = item.observation || "";
+            li.appendChild(obs);
+            if (item.significance) {
+              const sig = document.createElement("div");
+              sig.className = "job-retro-finding-sig";
+              sig.textContent = item.significance;
+              li.appendChild(sig);
+            }
+            if (Array.isArray(item.evidenceRefs) && item.evidenceRefs.length > 0) {
+              const refs = document.createElement("div");
+              refs.className = "job-retro-refs";
+              for (const ref of item.evidenceRefs) {
+                const chip = document.createElement("span");
+                chip.className = "job-retro-ref-chip";
+                chip.textContent = ref;
+                refs.appendChild(chip);
+              }
+              li.appendChild(refs);
+            }
+            ul.appendChild(li);
+          }
+          col.appendChild(ul);
+        }
+        return col;
+      };
+      cols.append(
+        renderFindingsCol("What worked", worked, "is-worked"),
+        renderFindingsCol("What didn't", failed, "is-failed"));
+      body.appendChild(cols);
+    }
+
+    const finalReviews = Array.isArray(r.finalImageReviews) ? r.finalImageReviews : [];
+    const failedMakers = Array.isArray(stats.failedMakers) ? stats.failedMakers : [];
+    if (finalReviews.length > 0 || failedMakers.length > 0) {
+      const mSec = document.createElement("div");
+      mSec.className = "job-retro-section";
+      const mh = document.createElement("strong");
+      mh.textContent = "Per-maker final image breakdown";
+      mSec.appendChild(mh);
+      const mList = document.createElement("div");
+      mList.className = "job-retro-maker-list";
+      for (const mr of finalReviews) {
+        const cardEl = document.createElement("div");
+        cardEl.className = "job-retro-maker-card";
+        const top = document.createElement("div");
+        top.className = "job-retro-maker-top";
+        const nm = document.createElement("strong");
+        nm.textContent = mr.makerLabel || mr.makerKey || "Maker";
+        const bg = document.createElement("span");
+        bg.className = retroBadgeClass("comm", mr.communication);
+        bg.textContent = mr.communication || "unknown";
+        top.append(nm, bg);
+        cardEl.appendChild(top);
+        if (mr.strongestAspect) {
+          const line = document.createElement("div");
+          line.className = "job-retro-kv";
+          const k = document.createElement("strong");
+          k.textContent = "Strongest: ";
+          line.append(k, document.createTextNode(mr.strongestAspect));
+          cardEl.appendChild(line);
+        }
+        if (mr.principalProblem) {
+          const line = document.createElement("div");
+          line.className = "job-retro-kv";
+          const k = document.createElement("strong");
+          k.textContent = "Main issue: ";
+          line.append(k, document.createTextNode(mr.principalProblem));
+          cardEl.appendChild(line);
+        }
+        if (mr.promptAdherence) {
+          const line = document.createElement("div");
+          line.className = "job-retro-kv";
+          const k = document.createElement("strong");
+          k.textContent = "Prompt adherence: ";
+          line.append(k, document.createTextNode(mr.promptAdherence));
+          cardEl.appendChild(line);
+        }
+        mList.appendChild(cardEl);
+      }
+      for (const fm of failedMakers) {
+        const fEl = document.createElement("div");
+        fEl.className = "job-retro-maker-card is-failed-maker";
+        fEl.textContent = `${fm.makerLabel || fm.makerKey} failed (unavailable evidence): ${fm.error || "error"}`;
+        mList.appendChild(fEl);
+      }
+      mSec.appendChild(mList);
+      body.appendChild(mSec);
+    }
+
+    const trajLines = [
+      ["Best draft round", traj.bestDraftRound ? `Round ${traj.bestDraftRound}` : ""],
+      ["Most useful change", traj.mostUsefulChange],
+      ["Least useful change", traj.leastUsefulChange],
+      ["Unnecessary complexity", traj.unnecessaryComplexity],
+      ["Reading blind feedback", traj.feedbackReadingCritique],
+      ["Intermediate prompt writing", traj.promptWritingCritique],
+    ].filter(([, val]) => String(val || "").trim().length > 0);
+    if (trajLines.length > 0 || wordCounts.length > 0) {
+      const tSec = document.createElement("div");
+      tSec.className = "job-retro-section";
+      const th = document.createElement("strong");
+      th.textContent = "Drafting & prompt-writing critique";
+      tSec.appendChild(th);
+      if (wordCounts.length > 0) {
+        const barsWrap = document.createElement("div");
+        barsWrap.className = "job-retro-word-bars";
+        const allPts = wordCounts.map((w, i) => ({ label: `R${i + 1}`, words: w }));
+        if (Number(stats.finalPromptWords) > 0) {
+          allPts.push({ label: "Final", words: Number(stats.finalPromptWords) });
+        }
+        const maxW = Math.max(1, ...allPts.map((p) => p.words));
+        for (const pt of allPts) {
+          const row = document.createElement("div");
+          row.className = "job-retro-word-bar-row";
+          const lbl = document.createElement("span");
+          lbl.className = "job-retro-word-bar-lbl";
+          lbl.textContent = pt.label;
+          const track = document.createElement("span");
+          track.className = "job-retro-word-bar-track";
+          const fill = document.createElement("span");
+          fill.className = "job-retro-word-bar-fill";
+          fill.style.width = `${Math.max(4, Math.round((pt.words / maxW) * 100))}%`;
+          track.appendChild(fill);
+          const num = document.createElement("span");
+          num.className = "job-retro-word-bar-num";
+          num.textContent = `${pt.words}w`;
+          row.append(lbl, track, num);
+          barsWrap.appendChild(row);
+        }
+        tSec.appendChild(barsWrap);
+      }
+      for (const [label, val] of trajLines) {
+        const line = document.createElement("div");
+        line.className = "job-retro-kv";
+        const k = document.createElement("strong");
+        k.textContent = `${label}: `;
+        line.append(k, document.createTextNode(String(val)));
+        tSec.appendChild(line);
+      }
+      body.appendChild(tSec);
+    }
+
+    if (alts.length > 0) {
+      const aSec = document.createElement("div");
+      aSec.className = "job-retro-section";
+      const ah = document.createElement("strong");
+      ah.textContent = "Alternative strategies to try (untested)";
+      aSec.appendChild(ah);
+      const aList = document.createElement("div");
+      aList.className = "job-retro-alt-list";
+      for (const alt of alts) {
+        const aCard = document.createElement("div");
+        aCard.className = "job-retro-alt-card";
+        const aHead = document.createElement("div");
+        aHead.className = "job-retro-alt-head";
+        const aTitle = document.createElement("strong");
+        aTitle.textContent = alt.title || "Alternative";
+        const aLevel = document.createElement("span");
+        aLevel.className = "job-retro-badge is-neutral";
+        aLevel.textContent = (alt.level || "redesign").replace(/_/g, " ");
+        const aUntested = document.createElement("span");
+        aUntested.className = "job-retro-badge is-warn";
+        aUntested.textContent = "untested";
+        aHead.append(aTitle, aLevel, aUntested);
+        aCard.appendChild(aHead);
+
+        if (alt.strategy) {
+          const p = document.createElement("div");
+          p.className = "job-retro-kv";
+          p.textContent = alt.strategy;
+          aCard.appendChild(p);
+        }
+        if (alt.intendedImprovement) {
+          const p = document.createElement("div");
+          p.className = "job-retro-kv";
+          const k = document.createElement("strong");
+          k.textContent = "Aims to fix: ";
+          p.append(k, document.createTextNode(alt.intendedImprovement));
+          aCard.appendChild(p);
+        }
+        if (Array.isArray(alt.possibleTradeoffs) && alt.possibleTradeoffs.length > 0) {
+          const p = document.createElement("div");
+          p.className = "job-retro-kv";
+          const k = document.createElement("strong");
+          k.textContent = "Trade-offs: ";
+          p.append(k, document.createTextNode(alt.possibleTradeoffs.join("; ")));
+          aCard.appendChild(p);
+        }
+        if (alt.prompt) {
+          const pDetails = document.createElement("details");
+          pDetails.className = "job-retro-alt-prompt-details";
+          const pSum = document.createElement("summary");
+          const wc = alt.prompt.trim().split(/\s+/).filter(Boolean).length;
+          pSum.textContent = `View alternative prompt (${wc}w)`;
+          const pre = document.createElement("pre");
+          pre.textContent = alt.prompt;
+          pDetails.append(pSum, pre);
+          aCard.appendChild(pDetails);
+
+          const actions = document.createElement("div");
+          actions.className = "job-retro-alt-actions";
+          if (typeof window.loadAlternativePromptIntoCompose === "function") {
+            const useBtn = document.createElement("button");
+            useBtn.type = "button";
+            useBtn.textContent = "Use in Compose";
+            useBtn.addEventListener("click", () => void window.loadAlternativePromptIntoCompose(jobId, alt.prompt, { openVisualDev: false }));
+            const testBtn = document.createElement("button");
+            testBtn.type = "button";
+            testBtn.textContent = "Test with Visual Dev";
+            testBtn.addEventListener("click", () => void window.loadAlternativePromptIntoCompose(jobId, alt.prompt, { openVisualDev: true }));
+            actions.append(useBtn, testBtn);
+          }
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.textContent = "Copy prompt";
+          copyBtn.addEventListener("click", () => {
+            navigator.clipboard?.writeText(alt.prompt).then(() => {
+              copyBtn.textContent = "Copied";
+              setTimeout(() => { copyBtn.textContent = "Copy prompt"; }, 1400);
+            }).catch(() => {});
+          });
+          actions.appendChild(copyBtn);
+          aCard.appendChild(actions);
+        }
+        aList.appendChild(aCard);
+      }
+      aSec.appendChild(aList);
+      body.appendChild(aSec);
+    }
+
+    const foot = document.createElement("div");
+    foot.className = "job-retro-foot";
+    const lims = Array.isArray(verdict.evidenceLimitations) ? verdict.evidenceLimitations : [];
+    if (lims.length > 0) {
+      const limEl = document.createElement("div");
+      limEl.className = "job-retro-muted-note";
+      limEl.textContent = `Evidence notes: ${lims.join(" · ")}`;
+      foot.appendChild(limEl);
+    }
+    if (data?.canTrigger) {
+      const rerunBtn = document.createElement("button");
+      rerunBtn.type = "button";
+      rerunBtn.className = "job-retro-trigger-btn";
+      rerunBtn.textContent = "Re-run designer review";
+      rerunBtn.addEventListener("click", () => void startReview(true, rerunBtn));
+      foot.appendChild(rerunBtn);
+    }
+    if (foot.childNodes.length > 0) body.appendChild(foot);
+
+    details.appendChild(body);
+    slot.appendChild(details);
+  };
+
+  const startReview = async (force, btn) => {
+    if (typeof window.triggerJobRetrospective !== "function") return;
+    if (btn) btn.disabled = true;
+    try {
+      await window.triggerJobRetrospective(jobId, { force });
+      await refresh(true);
+    } catch (err) {
+      slot.replaceChildren();
+      const errEl = document.createElement("div");
+      errEl.className = "job-retro-error-text";
+      errEl.textContent = `Could not start designer review: ${err?.message || err}`;
+      slot.appendChild(errEl);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  const refresh = async (fromJobDone = false) => {
+    if (!slot.isConnected || inFlight) return;
+    if (typeof window.fetchJobRetrospective !== "function") return;
+    inFlight = true;
+    try {
+      const data = await window.fetchJobRetrospective(jobId);
+      if (data) {
+        renderRetrospective(data);
+        if (fromJobDone && rewrite.isVisualTest && data.status === "none" && data.jobDone) {
+          // Auto-retrospective launches asynchronously right after job-done; check once more shortly.
+          clearPoll();
+          pollTimer = setTimeout(() => void refresh(false), 1800);
+        }
+      }
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  slot._refreshRetrospective = () => {
+    clearPoll();
+    void refresh(true);
+  };
+  queueMicrotask(() => void refresh(false));
   return slot;
 }
 
@@ -7924,6 +8472,8 @@ function buildRewriteLineageElement(id, rewrite, gens) {
     groupWrap.appendChild(step);
     const wipSlot = createJobVisualWipSlot(id, rewrite);
     if (wipSlot) groupWrap.appendChild(wipSlot);
+    const retroSlot = createJobRetrospectiveSlot(id, rewrite);
+    if (retroSlot) groupWrap.appendChild(retroSlot);
     return groupWrap;
   }
 
@@ -7958,6 +8508,15 @@ function buildRewriteLineageElement(id, rewrite, gens) {
   f3.className = "rewrite-flow-step";
   f3.textContent = `3. ${endpointText}`;
   flow.append(a2, f3);
+  if (rewrite.isVisualTest) {
+    const a3 = document.createElement("span");
+    a3.className = "rewrite-flow-arrow";
+    a3.textContent = "⇒";
+    const f4 = document.createElement("span");
+    f4.className = "rewrite-flow-step";
+    f4.textContent = "4. Designer review";
+    flow.append(a3, f4);
+  }
   banner.appendChild(flow);
 
   const sourceBox = document.createElement("div");
@@ -8057,6 +8616,11 @@ function buildRewriteLineageElement(id, rewrite, gens) {
   const wipSlot = createJobVisualWipSlot(id, rewrite);
   if (wipSlot) {
     banner.appendChild(wipSlot);
+  }
+
+  const retroSlot = createJobRetrospectiveSlot(id, rewrite);
+  if (retroSlot) {
+    banner.appendChild(retroSlot);
   }
 
   const rewrittenHeading = document.createElement("div");
@@ -9241,6 +9805,10 @@ function applyJobEvent(id, card, evt) {
         : "no result";
     }
     updateJobProgress(card);
+    const retroSlot = card.querySelector(".job-retro-slot");
+    if (retroSlot && typeof retroSlot._refreshRetrospective === "function") {
+      retroSlot._refreshRetrospective();
+    }
     const splitGroup = card.closest(".split-group");
     if (splitGroup && typeof refreshSplitGroupSheets === "function") {
       refreshSplitGroupSheets(splitGroup);

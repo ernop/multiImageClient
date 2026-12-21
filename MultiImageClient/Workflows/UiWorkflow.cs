@@ -112,6 +112,13 @@ namespace MultiImageClient
                 {
                     Logger.Log($"UI prompt exchanges: closed {abandonedExchanges} pending exchange(s) left by a previous server process.");
                 }
+                var abandonedRetros = community.FailAbandonedPendingRetrospectives(
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    "The server restarted before the designer review finished.");
+                if (abandonedRetros > 0)
+                {
+                    Logger.Log($"UI designer retrospectives: closed {abandonedRetros} pending review(s) left by a previous server process.");
+                }
                 var accountLists = AddIdeogram45ToAccountDefaultsOnce(community);
                 if (accountLists > 0)
                 {
@@ -350,7 +357,9 @@ namespace MultiImageClient
                                 || (!policy.PromptRewrite && path.StartsWith("/api/prompt/advice", StringComparison.OrdinalIgnoreCase))
                                 || (!policy.PromptRewrite && path.StartsWith("/api/prompt/condense", StringComparison.OrdinalIgnoreCase))
                                 || (!policy.PromptRewrite && path.StartsWith("/api/prompt/split", StringComparison.OrdinalIgnoreCase))
+                                || (!policy.PromptRewrite && path.StartsWith("/api/prompt/rewrite-visual", StringComparison.OrdinalIgnoreCase))
                                 || (!policy.PromptRewrite && path.StartsWith("/api/prompt/exchange/", StringComparison.OrdinalIgnoreCase))
+                                || (!policy.PromptRewrite && HttpMethods.IsPost(ctx.Request.Method) && path.EndsWith("/retrospective", StringComparison.OrdinalIgnoreCase))
                                 || (!policy.PromptRewrite && path.StartsWith("/api/prompt/subjects/synthesize", StringComparison.OrdinalIgnoreCase))
                                 || (!policy.PromptRewrite && path.StartsWith("/api/prompt/subjects/describe-image", StringComparison.OrdinalIgnoreCase))
                                 || (!policy.AllowVibecoders && path.StartsWith("/api/discord/vibecoders", StringComparison.OrdinalIgnoreCase)))))
@@ -1713,12 +1722,30 @@ namespace MultiImageClient
                             prompt = jobPrompt,
                             at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                         });
+                        var rawAutoRetro = form["autoRetrospective"].ToString().Trim();
+                        var shouldAutoRetro = rewrite != null && !job.IsInternalDraft
+                            && (string.Equals(rawAutoRetro, "true", StringComparison.OrdinalIgnoreCase)
+                                || (rawAutoRetro.Length == 0 && rewrite.IsVisualTest));
                         var ownedAdmission = admissions[admissionIndex]!;
                         activeJobs[job.Id] = Task.Run(async () =>
                         {
                             try
                             {
                                 await runner.RunJobAsync(job, spec);
+                                if (shouldAutoRetro && HasSucceededFinalImage(job))
+                                {
+                                    var (_, _, _, retroErr, _) = TryLaunchJobRetrospective(
+                                        job,
+                                        force: false,
+                                        settings,
+                                        jobs,
+                                        runner,
+                                        community);
+                                    if (!string.IsNullOrWhiteSpace(retroErr))
+                                    {
+                                        Logger.Log($"[ui #{job.Id}] skipped auto designer review: {retroErr}");
+                                    }
+                                }
                             }
                             catch (Exception ex)
                             {

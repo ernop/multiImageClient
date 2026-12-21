@@ -57,6 +57,9 @@ const stage1RewritePresetBar = el("stage1-rewrite-preset-bar");
 const stage1RewritePresetName = el("stage1-rewrite-preset-name");
 const stage1RewritePresetConfirmBtn = el("stage1-rewrite-preset-confirm");
 const stage1RewritePresetCancelBtn = el("stage1-rewrite-preset-cancel");
+const stage1VisualDevSection = el("stage1-visual-dev-section");
+const stage1VisualDirectNote = el("stage1-visual-direct-note");
+const stage1VisualAutoRetro = el("stage1-visual-auto-retro");
 const stage1RewriteVisualToggle = el("stage1-rewrite-visual-toggle");
 const stage1RewriteVisualOptions = el("stage1-rewrite-visual-options");
 const stage1RewriteVisualRounds = el("stage1-rewrite-visual-rounds");
@@ -77,10 +80,12 @@ const stage1SplitPresetConfirmBtn = el("stage1-split-preset-confirm");
 const stage1SplitPresetCancelBtn = el("stage1-split-preset-cancel");
 const stage1SplitStyle = el("stage1-split-style");
 const stage1RunBtn = el("stage1-run");
+const stage1RunDevelopOnlyBtn = el("stage1-run-develop-only");
 const stage1DescribeLayoutLabel = el("stage1-describe-layout-label");
 const stage1DescribeLayoutToggle = el("stage1-describe-layout-toggle");
 const stage1DescribeSketchBtn = el("stage1-describe-sketch-btn");
 const stage1DescribeSketchPill = el("stage1-describe-sketch-pill");
+const stage1AutoRenderLabel = el("stage1-auto-render-label");
 const stage1AutoRenderInput = el("stage1-auto-render");
 const stage1RunNote = el("stage1-run-note");
 const stage1Error = el("stage1-error");
@@ -177,14 +182,55 @@ function applyRewriteVisualConfig() {
   }
 }
 
+function isStage1VisualDevActive() {
+  return (stage1Mode === "direct" || stage1Mode === "rewrite") && !!stage1RewriteVisualToggle?.checked;
+}
+window.isStage1VisualDevActive = isStage1VisualDevActive;
+
+function syncStage1VisualDevChrome() {
+  const showSection = stage1Mode === "direct" || stage1Mode === "rewrite";
+  if (stage1VisualDevSection) {
+    stage1VisualDevSection.hidden = !showSection;
+  }
+  const active = isStage1VisualDevActive();
+  if (stage1RewriteVisualOptions) {
+    stage1RewriteVisualOptions.hidden = !active;
+  }
+  if (stage1VisualDirectNote) {
+    stage1VisualDirectNote.hidden = !(stage1Mode === "direct" && active);
+  }
+  const open = stage1Mode !== "direct" || active;
+  if (stage1Body) {
+    stage1Body.hidden = !open;
+  }
+  if (stage1WritersRow) {
+    stage1WritersRow.hidden = stage1Mode === "describe";
+  }
+  if (active) {
+    applyRewriteVisualConfig();
+    renderStage1Writers();
+  }
+  if (promptBox) {
+    promptBox.placeholder = stage1Mode === "split"
+      ? "Prompt… (Ctrl+Enter to split)"
+      : active
+        ? "Prompt… (Ctrl+Enter to draft & render)"
+        : stage1Mode === "rewrite"
+          ? "Prompt… (Ctrl+Enter to rewrite)"
+          : stage1Mode === "describe"
+            ? "Prompt box unused in Describe mode — edit the describe instruction below (Ctrl+Enter to describe)"
+            : "Prompt… (Ctrl+Enter to send)";
+  }
+  renderStage1ActionRow();
+}
+
 if (stage1RewriteVisualToggle) {
   stage1RewriteVisualToggle.addEventListener("change", () => {
-    if (stage1RewriteVisualOptions) {
-      stage1RewriteVisualOptions.hidden = !stage1RewriteVisualToggle.checked;
-    }
-    if (stage1RewriteVisualToggle.checked) {
-      applyRewriteVisualConfig();
-    }
+    syncStage1VisualDevChrome();
+  });
+}
+if (stage1VisualAutoRetro) {
+  stage1VisualAutoRetro.addEventListener("change", () => {
     renderStage1ActionRow();
   });
 }
@@ -316,32 +362,120 @@ function fetchVisualRewriteRecord(exchangeId, jobId = "") {
 }
 window.fetchVisualRewriteRecord = fetchVisualRewriteRecord;
 
+async function fetchJobRetrospective(jobId) {
+  const cleanId = String(jobId || "").trim();
+  if (!cleanId) return null;
+  try {
+    const resp = await fetch(apiUrl(`api/jobs/${encodeURIComponent(cleanId)}/retrospective`));
+    if (!resp.ok) return null;
+    const parsed = await readApiResponse(resp);
+    return parsed.ok && parsed.data && typeof parsed.data === "object" ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+window.fetchJobRetrospective = fetchJobRetrospective;
+
+async function triggerJobRetrospective(jobId, { force = false } = {}) {
+  const cleanId = String(jobId || "").trim();
+  if (!cleanId) throw new Error("Missing job id.");
+  const qs = force ? "?force=1" : "";
+  const resp = await fetch(apiUrl(`api/jobs/${encodeURIComponent(cleanId)}/retrospective${qs}`), {
+    method: "POST",
+  });
+  if (resp.status === 401) { location.reload(); return null; }
+  const parsed = await readApiResponse(resp);
+  if (!parsed.ok) {
+    throw new Error(parsed.error || `HTTP ${parsed.status}`);
+  }
+  return parsed.data;
+}
+window.triggerJobRetrospective = triggerJobRetrospective;
+
+async function loadAlternativePromptIntoCompose(jobId, promptText, { openVisualDev = false } = {}) {
+  const text = String(promptText || "").trim();
+  if (!text) return;
+  try {
+    if (jobId && typeof fetchPrimaryJobInputBlobs === "function") {
+      const blobs = await fetchPrimaryJobInputBlobs(jobId);
+      if (blobs.length > 0 && typeof setImagesFromBlobs === "function") {
+        setImagesFromBlobs(blobs);
+      } else if (typeof clearImage === "function") {
+        clearImage();
+      }
+    }
+  } catch {}
+  if (typeof MultiImageTextEntry !== "undefined" && MultiImageTextEntry.replace) {
+    MultiImageTextEntry.replace(promptBox, text);
+  } else if (promptBox) {
+    promptBox.value = text;
+  }
+  if (typeof clearPromptAdviceLink === "function") clearPromptAdviceLink();
+  if (typeof mcpheeCtl !== "undefined" && mcpheeCtl) mcpheeCtl.refresh();
+  if (typeof refreshMcpheePanelIfOpen === "function") refreshMcpheePanelIfOpen();
+  if (openVisualDev && stage1RewriteVisualToggle) {
+    setStage1Mode("direct");
+    stage1RewriteVisualToggle.checked = true;
+    syncStage1VisualDevChrome();
+  }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  promptBox?.focus({ preventScroll: true });
+}
+window.loadAlternativePromptIntoCompose = loadAlternativePromptIntoCompose;
+
 function buildVisualDraftWipElement({
   rounds = [],
   converged = false,
+  selectedRound = 0,
+  communicationOutcome = "",
+  stopReason = "",
+  suggestedUntestedPrompt = "",
   totalCostUsd = 0,
   inputCount = 0,
   draftGeneratorLabel = "",
   statusText = "",
+  onUseUntestedPrompt = null,
 } = {}) {
   if (!Array.isArray(rounds) || rounds.length === 0) return null;
   const wrap = document.createElement("div");
   wrap.className = "stage1-visual-rounds";
 
+  const lastPref = rounds[rounds.length - 1]?.preferredRound || rounds.length;
+  const effectiveSelected = Number(selectedRound) > 0
+    ? Number(selectedRound)
+    : Number(lastPref) || rounds.length;
+
   const gallery = document.createElement("div");
   gallery.className = "stage1-visual-gallery";
   for (const r of rounds) {
     if (!r.draftImageUrl) continue;
+    const isSelected = rounds.length > 0 && Number(r.round) === effectiveSelected;
     const dCard = document.createElement("div");
-    dCard.className = "stage1-visual-draft-card";
+    dCard.className = `stage1-visual-draft-card${isSelected ? " is-selected" : ""}`;
     const dHead = document.createElement("div");
     dHead.className = "stage1-visual-draft-head";
     const dTitle = document.createElement("span");
-    dTitle.textContent = `Draft R${r.round}`;
+    const wc = Number(r.promptWordsBefore) > 0 ? ` · ${r.promptWordsBefore}w` : "";
+    dTitle.textContent = `R${r.round}${wc}`;
+    const dBadges = document.createElement("span");
+    dBadges.className = "stage1-visual-draft-badges";
+    if (isSelected) {
+      const sel = document.createElement("span");
+      sel.className = "stage1-visual-badge-selected";
+      sel.textContent = "★ Selected";
+      sel.title = "Tested draft prompt chosen for the final render";
+      dBadges.appendChild(sel);
+    }
     const dStatus = document.createElement("span");
-    dStatus.className = r.converged ? "stage1-visual-badge-ok" : "stage1-visual-badge-iter";
-    dStatus.textContent = r.converged ? "Got it" : "Revised";
-    dHead.append(dTitle, dStatus);
+    const outcome = String(r.communicationOutcome || "").toLowerCase();
+    dStatus.className = (r.converged || outcome === "strong" || outcome === "substantial")
+      ? "stage1-visual-badge-ok"
+      : "stage1-visual-badge-iter";
+    dStatus.textContent = outcome
+      ? outcome
+      : (r.converged ? "Got it" : "Revised");
+    dBadges.appendChild(dStatus);
+    dHead.append(dTitle, dBadges);
     const img = document.createElement("img");
     img.className = "stage1-visual-draft-img";
     img.src = apiUrl(r.draftThumbUrl || r.draftImageUrl);
@@ -356,14 +490,28 @@ function buildVisualDraftWipElement({
   }
   if (gallery.childNodes.length > 0) wrap.appendChild(gallery);
 
+  const wordCounts = rounds
+    .map((r) => ({ round: r.round, words: Number(r.promptWordsBefore) || 0 }))
+    .filter((w) => w.words > 0);
+
   const details = document.createElement("details");
   details.className = "stage1-visual-details";
   const summary = document.createElement("summary");
   summary.className = "stage1-visual-details-summary";
   const summaryParts = [
     `${rounds.length} round${rounds.length === 1 ? "" : "s"}`,
-    converged ? "converged" : (statusText || "completed"),
+    `selected R${effectiveSelected}`,
   ];
+  if (communicationOutcome) {
+    summaryParts.push(communicationOutcome);
+  } else {
+    summaryParts.push(converged ? "converged" : (statusText || "completed"));
+  }
+  if (wordCounts.length >= 2) {
+    summaryParts.push(wordCounts.map((w) => `R${w.round} ${w.words}w`).join(" → "));
+  } else if (wordCounts.length === 1) {
+    summaryParts.push(`${wordCounts[0].words}w`);
+  }
   if (inputCount > 0) {
     summaryParts.push(`${inputCount} input image${inputCount === 1 ? "" : "s"}`);
   }
@@ -389,10 +537,16 @@ function buildVisualDraftWipElement({
     const rTitle = document.createElement("span");
     const readerCount = Array.isArray(r.naiveReadings) ? r.naiveReadings.length : 0;
     const hasDiff = !!(r.promptBefore && r.promptAfter && r.promptBefore.trim() !== r.promptAfter.trim());
-    rTitle.textContent = `Round ${r.round} · ${r.draftGeneratorLabel || r.draftGenerator || "draft"}${r.draftSize ? ` (${r.draftSize})` : ""} · ${readerCount} blind read${readerCount === 1 ? "" : "s"}${hasDiff ? " · diff" : ""}`;
+    const wcText = Number(r.promptWordsBefore) > 0 ? ` · ${r.promptWordsBefore}w` : "";
+    const revText = r.revisionType && r.revisionType !== "keep_best" ? ` · ${r.revisionType.replace(/_/g, " ")}` : "";
+    const selTag = Number(r.round) === effectiveSelected ? " ★" : "";
+    rTitle.textContent = `Round ${r.round}${selTag} · ${r.draftGeneratorLabel || r.draftGenerator || "draft"}${r.draftSize ? ` (${r.draftSize})` : ""}${wcText} · ${readerCount} blind read${readerCount === 1 ? "" : "s"}${revText}${hasDiff ? " · diff" : ""}`;
     const rBadge = document.createElement("span");
-    rBadge.className = r.converged ? "stage1-visual-badge-ok" : "stage1-visual-badge-iter";
-    rBadge.textContent = r.converged ? "Goal met" : "Iterated";
+    const rOut = String(r.communicationOutcome || "").toLowerCase();
+    rBadge.className = (r.converged || rOut === "strong" || rOut === "substantial")
+      ? "stage1-visual-badge-ok"
+      : "stage1-visual-badge-iter";
+    rBadge.textContent = rOut || (r.converged ? "Goal met" : "Iterated");
     rSummary.append(rTitle, rBadge);
     rDetails.appendChild(rSummary);
 
@@ -405,6 +559,19 @@ function buildVisualDraftWipElement({
       strong.textContent = `Naive viewer (${nr.reviewerLabel || nr.reviewerModel}): `;
       nv.append(strong, document.createTextNode(nr.takeaway || ""));
       rInner.appendChild(nv);
+    }
+
+    if (Array.isArray(r.beatAssessments) && r.beatAssessments.length > 0) {
+      const beatsWrap = document.createElement("div");
+      beatsWrap.className = "stage1-visual-beats";
+      for (const b of r.beatAssessments) {
+        const chip = document.createElement("span");
+        chip.className = `stage1-visual-beat-chip is-${String(b.status || "partial").toLowerCase()}`;
+        chip.textContent = `${b.beat}: ${b.status}`;
+        if (b.evidence) chip.title = b.evidence;
+        beatsWrap.appendChild(chip);
+      }
+      rInner.appendChild(beatsWrap);
     }
 
     if (r.comparison) {
@@ -431,6 +598,14 @@ function buildVisualDraftWipElement({
       gapsEl.append(strong, document.createTextNode(r.gaps));
       rInner.appendChild(gapsEl);
     }
+    if (r.hypothesis) {
+      const hypEl = document.createElement("div");
+      hypEl.className = "stage1-visual-text-block";
+      const strong = document.createElement("strong");
+      strong.textContent = `Revision plan (${(r.revisionType || "revise").replace(/_/g, " ")}): `;
+      hypEl.append(strong, document.createTextNode(r.hypothesis));
+      rInner.appendChild(hypEl);
+    }
 
     if (hasDiff) {
       const diffLines = stage1ComputeDiff(r.promptBefore, r.promptAfter);
@@ -452,6 +627,29 @@ function buildVisualDraftWipElement({
   }
   details.appendChild(roundsBody);
   wrap.appendChild(details);
+
+  const untested = String(suggestedUntestedPrompt || "").trim();
+  if (untested) {
+    const uDetails = document.createElement("details");
+    uDetails.className = "stage1-visual-untested";
+    const uSum = document.createElement("summary");
+    uSum.textContent = "Untested next-round suggestion (not used for final render — kept best tested round)";
+    const uBody = document.createElement("div");
+    uBody.className = "stage1-visual-untested-body";
+    const uPre = document.createElement("pre");
+    uPre.textContent = untested;
+    uBody.appendChild(uPre);
+    if (typeof onUseUntestedPrompt === "function") {
+      const useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.textContent = "Use untested suggestion";
+      useBtn.addEventListener("click", () => onUseUntestedPrompt(untested));
+      uBody.appendChild(useBtn);
+    }
+    uDetails.append(uSum, uBody);
+    wrap.appendChild(uDetails);
+  }
+
   return wrap;
 }
 window.buildVisualDraftWipElement = buildVisualDraftWipElement;
@@ -460,10 +658,18 @@ function buildStage1VisualTestSection(cardState) {
   return buildVisualDraftWipElement({
     rounds: Array.isArray(cardState.visualRounds) ? cardState.visualRounds : [],
     converged: !!cardState.visualConverged,
+    selectedRound: cardState.visualSelectedRound || 0,
+    communicationOutcome: cardState.visualCommunicationOutcome || "",
+    stopReason: cardState.visualStopReason || "",
+    suggestedUntestedPrompt: cardState.visualSuggestedUntestedPrompt || "",
     totalCostUsd: cardState.visualTotalCostUsd || 0,
     inputCount: Array.isArray(cardState.images) ? cardState.images.length : 0,
     draftGeneratorLabel: cardState.visualConfig?.draftGenerator || "",
     statusText: cardState.status === "running" ? "in progress" : "completed",
+    onUseUntestedPrompt: (text) => {
+      cardState.rewriteText = text;
+      if (cardState.el?.isConnected) paintStage1Card(cardState);
+    },
   });
 }
 
@@ -1149,11 +1355,18 @@ window.applyDescribeStage1Config = function applyDescribeStage1Config() {
   refreshAllStage1CardPickers();
 };
 
+function activeStage1WriterMode() {
+  if (stage1Mode === "split") return "split";
+  if (stage1Mode === "rewrite" || isStage1VisualDevActive()) return "rewrite";
+  return "";
+}
+
 function renderStage1Writers() {
-  if (stage1Mode !== "rewrite" && stage1Mode !== "split") return;
-  const writers = ensureStage1WritersForMode(stage1Mode);
-  const available = stage1AvailableWriterOptions(stage1Mode);
-  const all = stage1AllWriterOptions(stage1Mode);
+  const wMode = activeStage1WriterMode();
+  if (!wMode) return;
+  const writers = ensureStage1WritersForMode(wMode);
+  const available = stage1AvailableWriterOptions(wMode);
+  const all = stage1AllWriterOptions(wMode);
   stage1WriterChips.replaceChildren();
 
   writers.forEach((selectedKey, index) => {
@@ -1174,7 +1387,7 @@ function renderStage1Writers() {
       select.appendChild(option);
     }
     if (selectedKey && !optionsSource.some((entry) => entry.key === selectedKey)) {
-      const fallback = stage1FindWriter(stage1Mode, selectedKey);
+      const fallback = stage1FindWriter(wMode, selectedKey);
       const option = document.createElement("option");
       option.value = selectedKey;
       option.textContent = fallback ? fallback.label : selectedKey;
@@ -1182,8 +1395,8 @@ function renderStage1Writers() {
     }
     select.value = selectedKey;
     select.addEventListener("change", () => {
-      stage1WritersByMode[stage1Mode][index] = select.value;
-      stage1WritersCustomized[stage1Mode] = true;
+      stage1WritersByMode[wMode][index] = select.value;
+      stage1WritersCustomized[wMode] = true;
       renderStage1Writers();
       renderStage1ActionRow();
     });
@@ -1197,8 +1410,8 @@ function renderStage1Writers() {
       remove.title = "Remove this text model";
       remove.setAttribute("aria-label", "Remove this text model");
       remove.addEventListener("click", () => {
-        stage1WritersByMode[stage1Mode].splice(index, 1);
-        stage1WritersCustomized[stage1Mode] = true;
+        stage1WritersByMode[wMode].splice(index, 1);
+        stage1WritersCustomized[wMode] = true;
         renderStage1Writers();
         renderStage1ActionRow();
       });
@@ -1213,10 +1426,10 @@ function renderStage1Writers() {
     ? "Run another text model in parallel and compare all results"
     : "Every configured text model is already selected";
 
-  const slot = stage1SlotForMode(stage1Mode);
+  const slot = stage1SlotForMode(wMode);
   const currentDefault = resolvePromptAssistantModel(slot);
   const firstKey = writers[0] || "";
-  const firstEntry = stage1FindWriter(stage1Mode, firstKey);
+  const firstEntry = stage1FindWriter(wMode, firstKey);
   const differsFromDefault =
     !!firstEntry?.available &&
     !!firstKey &&
@@ -1230,8 +1443,15 @@ function renderStage1Writers() {
 
 function renderStage1ActionRow() {
   const mode = stage1Mode;
+  const visualActive = isStage1VisualDevActive();
   if (stage1AutoRenderInput) {
     stage1AutoRenderInput.checked = !!promptSplitSettings.stage1AutoRender;
+  }
+  if (stage1RunDevelopOnlyBtn) {
+    stage1RunDevelopOnlyBtn.hidden = !visualActive;
+  }
+  if (stage1AutoRenderLabel) {
+    stage1AutoRenderLabel.hidden = visualActive;
   }
   const inDescribe = mode === "describe";
   if (stage1DescribeLayoutLabel) {
@@ -1246,7 +1466,7 @@ function renderStage1ActionRow() {
       : "Also run Gemini 3.8 Flash layout map so you can attach a clean spatial sketch to sketch-capable visualizers";
   }
   renderPendingDescribeSketchPill();
-  if (mode === "direct") {
+  if (mode === "direct" && !visualActive) {
     stage1Summary.textContent = "";
     return;
   }
@@ -1311,14 +1531,16 @@ function renderStage1ActionRow() {
     stage1Summary.textContent = `${describeNames}${layoutTag}${autoRender ? " · auto-visualize" : ""}`;
     return;
   }
-  const writers = ensureStage1WritersForMode(mode);
+  const wMode = activeStage1WriterMode() || "rewrite";
+  const writers = ensureStage1WritersForMode(wMode);
   const entries = writers
-    .map((key) => stage1FindWriter(mode, key))
+    .map((key) => stage1FindWriter(wMode, key))
     .filter((entry) => entry && entry.available);
   const verb = mode === "split" ? "Split" : "Rewrite";
   if (entries.length === 0) {
     stage1RunBtn.disabled = true;
     stage1RunBtn.textContent = `${verb} unavailable`;
+    if (stage1RunDevelopOnlyBtn) stage1RunDevelopOnlyBtn.disabled = true;
     const problem = mode === "split"
       ? (promptSplitConfig?.availabilityProblem || "No text model is configured.")
       : (claudeAdvice?.availabilityProblem || "No text model is configured.");
@@ -1327,12 +1549,27 @@ function renderStage1ActionRow() {
     return;
   }
   stage1RunBtn.disabled = false;
-  const visualActive = mode === "rewrite" && !!stage1RewriteVisualToggle?.checked;
-  const visualRoundsNum = Math.max(1, Number.parseInt(stage1RewriteVisualRounds?.value || "2", 10) || 2);
-  const effectiveVerb = visualActive ? `Test (${visualRoundsNum}r) & rewrite` : verb;
+  if (stage1RunDevelopOnlyBtn) stage1RunDevelopOnlyBtn.disabled = false;
+  const writerNames = entries.map((entry) => entry.label).join(" · ");
+  if (visualActive) {
+    const visualRoundsNum = Math.max(1, Number.parseInt(stage1RewriteVisualRounds?.value || "2", 10) || 2);
+    const autoRetro = !stage1VisualAutoRetro || stage1VisualAutoRetro.checked;
+    const directTag = mode === "direct" ? "direct prompt first" : writerNames;
+    stage1RunBtn.textContent = selectedImageGens.length > 0
+      ? `Draft (${visualRoundsNum}r) & render (${selectedImageGens.length})`
+      : `Draft (${visualRoundsNum}r) & render`;
+    if (stage1RunDevelopOnlyBtn) {
+      stage1RunDevelopOnlyBtn.textContent = `Develop prompt only (${visualRoundsNum}r)`;
+    }
+    stage1RunNote.textContent = selectedImageGens.length > 0
+      ? `Tests drafts with blind viewers, keeps the best tested prompt, renders to ${selectedImageGens.map(genLabel).join(", ")}${autoRetro ? ", then runs designer review." : "."}`
+      : "Select at least one final image model below for Draft & render, or use Develop prompt only.";
+    stage1Summary.textContent = `${directTag} · visual dev (${visualRoundsNum}r)${autoRetro ? " + review" : ""}`;
+    return;
+  }
   const baseLabel = entries.length === 1
-    ? `${effectiveVerb} with ${entries[0].label}`
-    : `${effectiveVerb} with ${entries.length} models`;
+    ? `${verb} with ${entries[0].label}`
+    : `${verb} with ${entries.length} models`;
   if (autoRender) {
     stage1RunBtn.textContent = selectedImageGens.length > 0
       ? `${baseLabel} & render (${selectedImageGens.length})`
@@ -1342,11 +1579,8 @@ function renderStage1ActionRow() {
       : "Select at least one image model below to auto-render.";
   } else {
     stage1RunBtn.textContent = baseLabel;
-    stage1RunNote.textContent = visualActive
-      ? "Renders low-res drafts, asks naive image reviewers, iterates up to max rounds, then lets you render the final."
-      : "Review results below before rendering.";
+    stage1RunNote.textContent = "Review results below before rendering.";
   }
-  const writerNames = entries.map((entry) => entry.label).join(" · ");
   stage1Summary.textContent = autoRender ? `${writerNames} · auto-render` : writerNames;
   if (stage1SplitInstructionLabel && mode === "split") {
     stage1SplitInstructionLabel.textContent = entries.length === 1
@@ -1381,9 +1615,6 @@ function setStage1Mode(nextMode, { focus = false } = {}) {
     tab.classList.toggle("active", active);
     tab.setAttribute("aria-selected", String(active));
   }
-  const open = stage1Mode !== "direct";
-  stage1Body.hidden = !open;
-  if (stage1WritersRow) stage1WritersRow.hidden = stage1Mode === "describe";
   if (stage1DescribeFields) stage1DescribeFields.hidden = stage1Mode !== "describe";
   stage1RewriteFields.hidden = stage1Mode !== "rewrite";
   stage1SplitFields.hidden = stage1Mode !== "split";
@@ -1395,19 +1626,10 @@ function setStage1Mode(nextMode, { focus = false } = {}) {
   } else if (stage1Mode === "describe") {
     syncStage1DescribeInputsFromSettings();
   }
-  if (open && stage1Mode !== "describe") {
+  syncStage1VisualDevChrome();
+  if (activeStage1WriterMode()) {
     renderStage1Writers();
   }
-  if (promptBox) {
-    promptBox.placeholder = stage1Mode === "split"
-      ? "Prompt… (Ctrl+Enter to split)"
-      : stage1Mode === "rewrite"
-        ? "Prompt… (Ctrl+Enter to rewrite)"
-        : stage1Mode === "describe"
-          ? "Prompt box unused in Describe mode — edit the describe instruction below (Ctrl+Enter to describe)"
-          : "Prompt… (Ctrl+Enter to send)";
-  }
-  renderStage1ActionRow();
   if (focus) {
     stage1Bar.scrollIntoView({ behavior: "smooth", block: "nearest" });
     if (stage1Mode === "split") stage1SplitInstruction.focus();
@@ -1825,6 +2047,10 @@ async function hydrateSavedStage1Tray() {
           visualRounds: Array.isArray(record.rounds) ? record.rounds : [],
           visualStageDetail: record.stageDetail || "",
           visualConverged: !!record.converged,
+          visualSelectedRound: Number(record.selectedRound) || 0,
+          visualCommunicationOutcome: record.communicationOutcome || "",
+          visualStopReason: record.stopReason || "",
+          visualSuggestedUntestedPrompt: record.suggestedUntestedPrompt || "",
           visualTotalCostUsd: typeof record.totalCostUsd === "number" ? record.totalCostUsd : 0,
           modelKey: record.modelKey || record.model || entry.modelKey || "",
           modelLabel: record.modelLabel || entry.modelLabel || record.model || "Rewrite",
@@ -2605,6 +2831,9 @@ async function renderStage1Card(cardState, { auto = false } = {}) {
       form.append("generatorExtraTexts", JSON.stringify(generatorExtraTextsFor(gens)));
       if (cardState.kind === "rewrite" && cardState.exchangeId) {
         form.append("rewriteExchangeId", cardState.exchangeId);
+        if (cardState.isVisualTest) {
+          form.append("autoRetrospective", cardState.visualConfig?.autoRetrospective === false ? "false" : "true");
+        }
         if (cardState.batchId && cardState.batchCount >= 2 && cardState.batchIndex >= 1) {
           form.append("rewriteGroupId", cardState.batchId);
           form.append("rewriteGroupIndex", String(cardState.batchIndex));
@@ -4551,6 +4780,10 @@ function applyStage1SucceededRecord(cardState, record) {
       cardState.visualRounds = Array.isArray(record.rounds) ? record.rounds : [];
       cardState.visualStageDetail = record.stageDetail || "";
       cardState.visualConverged = !!record.converged;
+      cardState.visualSelectedRound = Number(record.selectedRound) || 0;
+      cardState.visualCommunicationOutcome = record.communicationOutcome || "";
+      cardState.visualStopReason = record.stopReason || "";
+      cardState.visualSuggestedUntestedPrompt = record.suggestedUntestedPrompt || "";
       cardState.visualTotalCostUsd = typeof record.totalCostUsd === "number" ? record.totalCostUsd : 0;
     }
   }
@@ -4683,6 +4916,7 @@ async function runStage1Card(cardState) {
       form.append("shape", cardState.requestedShape || "auto");
       form.append("reviewerModels", JSON.stringify(cardState.visualConfig?.reviewerModels || []));
       form.append("naiveViewerPrompt", cardState.visualConfig?.naiveViewerPrompt || "");
+      form.append("testInitialPromptDirectly", cardState.visualConfig?.testInitialPromptDirectly ? "true" : "false");
       if (Array.isArray(cardState.images) && cardState.images.length > 0) {
         appendInputImages(form, cardState.images);
       }
@@ -4769,15 +5003,18 @@ function addStage1Card(cardState) {
   updateStage1TrayHeader();
 }
 
-async function startStage1Run(via = "click") {
+async function startStage1Run(via = "click", { autoRenderOverride = null } = {}) {
   const triggerVia = typeof via === "string" && via ? via : "click";
   stage1Error.textContent = "";
-  const mode = stage1Mode;
-  if (mode === "describe") {
+  const rawMode = stage1Mode;
+  if (rawMode === "describe") {
     await startStage1DescribeRun(triggerVia);
     return;
   }
-  if (mode !== "split" && mode !== "rewrite") return;
+  const visualActive = isStage1VisualDevActive();
+  if (rawMode !== "split" && rawMode !== "rewrite" && !visualActive) return;
+  const mode = rawMode === "split" ? "split" : "rewrite";
+  const testInitialPromptDirectly = rawMode === "direct" && visualActive;
 
   const rawPrompt = promptBox.value.trim();
   if (!rawPrompt) {
@@ -4795,7 +5032,7 @@ async function startStage1Run(via = "click") {
   }
   const instruction = mode === "split"
     ? stage1SplitInstruction.value.trim()
-    : stage1RewriteInstruction.value.trim();
+    : (testInitialPromptDirectly ? "" : stage1RewriteInstruction.value.trim());
   if (mode === "split" && !instruction) {
     stage1Error.textContent = "Write a split instruction first.";
     return;
@@ -4811,15 +5048,19 @@ async function startStage1Run(via = "click") {
   }
 
   const initialGens = checkedGeneratorKeys().filter((key) => !isDescribeGenKey(key));
-  const autoRender = !!promptSplitSettings.stage1AutoRender;
+  const autoRender = autoRenderOverride !== null
+    ? !!autoRenderOverride
+    : (visualActive ? true : !!promptSplitSettings.stage1AutoRender);
   if (autoRender && !initialGens.length) {
-    stage1Error.textContent = "Select at least one image model below to auto-render, or uncheck auto-render to review first.";
+    stage1Error.textContent = visualActive
+      ? "Select at least one final image model below for Draft & render, or click Develop prompt only."
+      : "Select at least one image model below to auto-render, or uncheck auto-render to review first.";
     return;
   }
 
   let isVisualTest = false;
   let visualConfig = null;
-  if (mode === "rewrite" && stage1RewriteVisualToggle?.checked) {
+  if (visualActive) {
     isVisualTest = true;
     const maxRounds = Number.parseInt(stage1RewriteVisualRounds?.value || "", 10);
     if (!Number.isFinite(maxRounds) || maxRounds < 1) {
@@ -4837,7 +5078,15 @@ async function startStage1Run(via = "click") {
       return;
     }
     const naiveViewerPrompt = String(stage1RewriteVisualPrompt?.value || "").trim() || defaultRewriteVisualNaivePrompt();
-    visualConfig = { maxRounds, draftGenerator, reviewerModels, naiveViewerPrompt };
+    const autoRetrospective = stage1VisualAutoRetro ? !!stage1VisualAutoRetro.checked : true;
+    visualConfig = {
+      maxRounds,
+      draftGenerator,
+      reviewerModels,
+      naiveViewerPrompt,
+      testInitialPromptDirectly,
+      autoRetrospective,
+    };
   }
 
   let resolved;
@@ -5906,26 +6155,28 @@ if (promptSplitBtn) {
 }
 
 stage1AddWriterBtn.addEventListener("click", () => {
-  if (stage1Mode !== "rewrite" && stage1Mode !== "split") return;
-  const writers = ensureStage1WritersForMode(stage1Mode);
-  const next = stage1AvailableWriterOptions(stage1Mode)
+  const wMode = activeStage1WriterMode();
+  if (!wMode) return;
+  const writers = ensureStage1WritersForMode(wMode);
+  const next = stage1AvailableWriterOptions(wMode)
     .find((entry) => !writers.includes(entry.key));
   if (!next) return;
   writers.push(next.key);
-  stage1WritersCustomized[stage1Mode] = true;
+  stage1WritersCustomized[wMode] = true;
   renderStage1Writers();
   renderStage1ActionRow();
 });
 
 stage1MakeDefaultBtn.addEventListener("click", () => {
-  if (stage1Mode !== "rewrite" && stage1Mode !== "split") return;
-  const writers = ensureStage1WritersForMode(stage1Mode);
+  const wMode = activeStage1WriterMode();
+  if (!wMode) return;
+  const writers = ensureStage1WritersForMode(wMode);
   const firstKey = writers[0];
-  const entry = stage1FindWriter(stage1Mode, firstKey);
+  const entry = stage1FindWriter(wMode, firstKey);
   if (!entry?.available) return;
-  const slot = stage1SlotForMode(stage1Mode);
+  const slot = stage1SlotForMode(wMode);
   promptToolModels[slot] = entry.key;
-  if (writers.length === 1) stage1WritersCustomized[stage1Mode] = false;
+  if (writers.length === 1) stage1WritersCustomized[wMode] = false;
   renderPromptAssistantModelSelectors();
   applyPromptAssistantModels();
   try {
@@ -6007,7 +6258,18 @@ stage1DescribeModelsNoneBtn?.addEventListener("click", () => {
   setStage1DescribeModels([], { explicitEmpty: true });
 });
 
-stage1RunBtn.addEventListener("click", () => startStage1Run("click"));
+stage1RunBtn.addEventListener("click", () => {
+  if (isStage1VisualDevActive()) {
+    startStage1Run("click", { autoRenderOverride: true });
+  } else {
+    startStage1Run("click");
+  }
+});
+if (stage1RunDevelopOnlyBtn) {
+  stage1RunDevelopOnlyBtn.addEventListener("click", () => {
+    startStage1Run("click_develop_only", { autoRenderOverride: false });
+  });
+}
 for (const stage1Field of [
   stage1RewriteInstruction,
   stage1SplitInstruction,

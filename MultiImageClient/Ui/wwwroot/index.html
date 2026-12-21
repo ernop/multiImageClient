@@ -11,7 +11,7 @@
 <script src="theme.js?v=20261128-dark-mode"></script>
 <title>MultiImageClient</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="stylesheet" href="style.css?v=20261220-wip-toc">
+<link rel="stylesheet" href="style.css?v=20261220-retro">
 <link rel="stylesheet" href="mcphee/mcphee.css?v=20261208-mcphee-3-14-1">
 </head>
 <body class="composer-page">
@@ -462,6 +462,40 @@
         </div>
         <span id="stage1-summary"></span>
       </div>
+      <div id="stage1-visual-dev-section" class="stage1-visual-test-wrap">
+        <label class="stage1-visual-test-toggle" for="stage1-rewrite-visual-toggle">
+          <input id="stage1-rewrite-visual-toggle" type="checkbox">
+          <span>Visual development (low-res draft &rarr; blind viewer read &rarr; compare &amp; revise)</span>
+        </label>
+        <div id="stage1-rewrite-visual-options" class="stage1-visual-test-options" hidden>
+          <p id="stage1-visual-direct-note" class="stage1-visual-direct-note" hidden>
+            Direct + Visual development: tests your exact prompt on Round 1; the designer revises only if blind viewers miss the mark.
+          </p>
+          <div class="stage1-visual-test-row">
+            <label class="stage1-visual-field" for="stage1-rewrite-visual-rounds">
+              <span>Max rounds</span>
+              <input id="stage1-rewrite-visual-rounds" type="number" min="1" value="2">
+            </label>
+            <label class="stage1-visual-field" for="stage1-rewrite-visual-generator">
+              <span>Draft maker (low-res)</span>
+              <select id="stage1-rewrite-visual-generator"></select>
+            </label>
+          </div>
+          <div class="stage1-visual-field">
+            <span>Naive image reviewers (see only the draft image, no goal or prompt)</span>
+            <div id="stage1-rewrite-visual-reviewers" class="stage1-visual-reviewer-chips"></div>
+          </div>
+          <label class="stage1-visual-retro-toggle" for="stage1-visual-auto-retro">
+            <input id="stage1-visual-auto-retro" type="checkbox" checked>
+            <span>Review final results with original designer after final render</span>
+          </label>
+          <details class="stage1-visual-prompt-details">
+            <summary>Naive viewer prompt (editable, non-leading)</summary>
+            <textarea id="stage1-rewrite-visual-prompt" rows="2"></textarea>
+            <button id="stage1-rewrite-visual-prompt-reset" type="button">reset default</button>
+          </details>
+        </div>
+      </div>
       <div id="stage1-body" hidden>
         <div id="stage1-writers-row">
           <strong class="stage1-field-label">Text models</strong>
@@ -518,33 +552,6 @@
           </div>
           <textarea id="stage1-rewrite-instruction" rows="2"
             placeholder="Optional editing instruction; leave blank for standard flesh-out…"></textarea>
-          <div class="stage1-visual-test-wrap">
-            <label class="stage1-visual-test-toggle" for="stage1-rewrite-visual-toggle">
-              <input id="stage1-rewrite-visual-toggle" type="checkbox">
-              <span>Test drafts with naive image reviewers (low-res draft &rarr; blind read &rarr; compare &amp; revise)</span>
-            </label>
-            <div id="stage1-rewrite-visual-options" class="stage1-visual-test-options" hidden>
-              <div class="stage1-visual-test-row">
-                <label class="stage1-visual-field" for="stage1-rewrite-visual-rounds">
-                  <span>Max rounds</span>
-                  <input id="stage1-rewrite-visual-rounds" type="number" min="1" value="2">
-                </label>
-                <label class="stage1-visual-field" for="stage1-rewrite-visual-generator">
-                  <span>Draft maker (low-res)</span>
-                  <select id="stage1-rewrite-visual-generator"></select>
-                </label>
-              </div>
-              <div class="stage1-visual-field">
-                <span>Naive image reviewers (see only the draft image, no goal or prompt)</span>
-                <div id="stage1-rewrite-visual-reviewers" class="stage1-visual-reviewer-chips"></div>
-              </div>
-              <details class="stage1-visual-prompt-details">
-                <summary>Naive viewer prompt (editable, non-leading)</summary>
-                <textarea id="stage1-rewrite-visual-prompt" rows="2"></textarea>
-                <button id="stage1-rewrite-visual-prompt-reset" type="button">reset default</button>
-              </details>
-            </div>
-          </div>
         </div>
         <div id="stage1-split-fields" hidden>
           <div class="stage1-field-head">
@@ -570,6 +577,8 @@
         </div>
         <div id="stage1-actions">
           <button id="stage1-run" type="button" class="primary">Split with Gemini 4 Neon</button>
+          <button id="stage1-run-develop-only" type="button" hidden
+            title="Run visual drafting rounds and stop in the review tray so you can inspect or tweak before final render">Develop prompt only</button>
           <label id="stage1-describe-layout-label" for="stage1-describe-layout-toggle" hidden
             title="Also run Gemini 3.8 Flash layout map so you can attach a clean spatial sketch to sketch-capable visualizers">
             <input id="stage1-describe-layout-toggle" type="checkbox">
@@ -1204,11 +1213,11 @@
 <script src="prompt-characters.js?v=20261128-characters-gallery"></script>
 <script src="build-badge.js?v=20261126-build-telemetry"></script>
 <script src="telemetry.js?v=20261126-build-telemetry"></script>
-<script src="app.js?v=20261220-wip-toc"></script>
+<script src="app.js?v=20261220-retro"></script>
 <script src="activity-center.js?v=20261119-pipeline"></script>
 <script src="sketch-composer.js?v=20261201-describe-layout"></script>
 <script src="image-viewer.js?v=20261214-landscape-viewer"></script>
-<script src="prompt-pipeline.js?v=20261220-wip-toc"></script>
+<script src="prompt-pipeline.js?v=20261220-retro"></script>
 <script src="feed-toc.js?v=20261220-wip-toc"></script>
 </body>
 </html>
