@@ -747,7 +747,8 @@ namespace MultiImageClient
                             imagesInspected,
                             llmCostUsd,
                             nowUtc,
-                            rerenderSummary);
+                            rerenderSummary,
+                            targetCreation.SourcePrompt);
 
                         studio.AppendFeedbackSection(targetCreation.Id, feedbackSection, llmCostUsd);
                         Logger.Log($"UI studio feedback '{feedbackJobId}': saved {reviews.Count} critique(s) + {plan.Author.Label} revision on '{targetCreation.Id}' (${llmCostUsd:F4}).");

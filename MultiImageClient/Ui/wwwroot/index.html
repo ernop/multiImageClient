@@ -498,6 +498,33 @@
           </div>
           <textarea id="stage1-rewrite-instruction" rows="2"
             placeholder="Optional editing instruction; leave blank for standard flesh-out…"></textarea>
+          <div class="stage1-visual-test-wrap">
+            <label class="stage1-visual-test-toggle" for="stage1-rewrite-visual-toggle">
+              <input id="stage1-rewrite-visual-toggle" type="checkbox">
+              <span>Test drafts with naive image reviewers (low-res draft &rarr; blind read &rarr; compare &amp; revise)</span>
+            </label>
+            <div id="stage1-rewrite-visual-options" class="stage1-visual-test-options" hidden>
+              <div class="stage1-visual-test-row">
+                <label class="stage1-visual-field" for="stage1-rewrite-visual-rounds">
+                  <span>Max rounds</span>
+                  <input id="stage1-rewrite-visual-rounds" type="number" min="1" value="2">
+                </label>
+                <label class="stage1-visual-field" for="stage1-rewrite-visual-generator">
+                  <span>Draft maker (low-res)</span>
+                  <select id="stage1-rewrite-visual-generator"></select>
+                </label>
+              </div>
+              <div class="stage1-visual-field">
+                <span>Naive image reviewers (see only the draft image, no goal or prompt)</span>
+                <div id="stage1-rewrite-visual-reviewers" class="stage1-visual-reviewer-chips"></div>
+              </div>
+              <details class="stage1-visual-prompt-details">
+                <summary>Naive viewer prompt (editable, non-leading)</summary>
+                <textarea id="stage1-rewrite-visual-prompt" rows="2"></textarea>
+                <button id="stage1-rewrite-visual-prompt-reset" type="button">reset default</button>
+              </details>
+            </div>
+          </div>
         </div>
         <div id="stage1-split-fields" hidden>
           <div class="stage1-field-head">

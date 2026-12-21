@@ -200,12 +200,13 @@ public sealed class JobSubmitDiagnosticsTests
                 var line = lines[i];
                 var isPromptPost = (line.Contains("api/prompt/split\"", StringComparison.Ordinal)
                     || line.Contains("api/prompt/advice\"", StringComparison.Ordinal)
-                    || line.Contains("api/prompt/condense\"", StringComparison.Ordinal))
+                    || line.Contains("api/prompt/condense\"", StringComparison.Ordinal)
+                    || line.Contains("api/prompt/rewrite-visual\"", StringComparison.Ordinal))
                     && line.Contains("fetch(", StringComparison.Ordinal);
                 if (!isPromptPost) continue;
 
                 matched++;
-                var window = string.Join("\n", lines[i..Math.Min(lines.Length, i + 26)]);
+                var window = string.Join("\n", lines[i..Math.Min(lines.Length, i + 40)]);
                 Assert.Contains("readApiResponse(", window);
                 Assert.DoesNotContain("response.json()", window);
             }

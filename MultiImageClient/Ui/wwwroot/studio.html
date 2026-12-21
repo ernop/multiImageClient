@@ -648,6 +648,122 @@
     border: 1px solid var(--line);
     object-fit: cover;
   }
+  .studio-diff {
+    margin: 0;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--paper);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.45;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .studio-diff-line {
+    display: block;
+    padding: 1px 4px;
+    border-radius: 3px;
+  }
+  .studio-diff-line.is-add {
+    background: #e6f6ea;
+    color: #0b4f1f;
+  }
+  .studio-diff-line.is-del {
+    background: #fdeceb;
+    color: #7a1414;
+  }
+  .studio-draft-gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .studio-draft-card {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--paper);
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .studio-draft-card-head {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .studio-draft-img-btn {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    cursor: zoom-in;
+    display: block;
+    width: 100%;
+    text-align: left;
+  }
+  .studio-draft-img {
+    display: block;
+    width: 100%;
+    max-height: 200px;
+    object-fit: contain;
+    border-radius: 4px;
+    border: 1px solid var(--line-subtle);
+    background: var(--surface-alt);
+  }
+  .studio-draft-caption {
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--ink);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .studio-feedback-prompts {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--paper);
+    padding: 6px 8px;
+  }
+  .studio-feedback-prompts > summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .studio-feedback-prompts-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .studio-draft-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 12000;
+    background: rgba(15, 18, 22, 0.86);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    gap: 10px;
+  }
+  .studio-draft-lightbox img {
+    max-width: 94vw;
+    max-height: 82vh;
+    object-fit: contain;
+    border-radius: 6px;
+    background: #111;
+  }
+  .studio-draft-lightbox-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #fff;
+    font-size: 13px;
+    max-width: 94vw;
+  }
   .studio-load-more-wrap {
     display: flex;
     justify-content: center;

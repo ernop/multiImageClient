@@ -591,6 +591,7 @@ async function loadConfig() {
   claudeAdvice = serverClaudeAdvice;
   serverPromptCondense = cfg.promptCondense || serverPromptCondense;
   serverPromptSplit = cfg.promptSplit || serverPromptSplit;
+  window.rewriteVisualConfig = cfg.rewriteVisual || null;
   promptAssistantModels = cfg.promptAssistantModels || [];
   promptAssistantDefaults = cfg.promptAssistantDefaults || {};
   promptRewriteModels = promptAssistantModels.length ? promptAssistantModels : (cfg.promptRewrites || []);
@@ -600,6 +601,9 @@ async function loadConfig() {
   describeConfig = cfg.describe || describeConfig;
   if (typeof applyDescribeStage1Config === "function") {
     applyDescribeStage1Config();
+  }
+  if (typeof applyRewriteVisualConfig === "function") {
+    applyRewriteVisualConfig();
   }
   // Per-target maxInputImages is read directly from cfg.generators.
   authInfo = cfg.auth || authInfo;

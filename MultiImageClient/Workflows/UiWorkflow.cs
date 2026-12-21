@@ -672,6 +672,20 @@ namespace MultiImageClient
                         replyContract = UiJobRunner.DescribeJsonReplyContract,
                         presets = UiDescribeViz.BuiltinPresets.Select(p => new { id = p.Id, name = p.Name, text = p.Text }),
                     },
+                    studioFeedback = new
+                    {
+                        defaultCritiquePrompt = StudioFeedbackRunner.DefaultCritiquePrompt,
+                        defaultBlindImagesPrompt = StudioFeedbackRunner.DefaultBlindImagesPrompt,
+                        defaultRevisionPrompt = StudioFeedbackRunner.DefaultRevisionPrompt,
+                    },
+                    rewriteVisual = new
+                    {
+                        defaultRounds = RewriteVisualLoop.DefaultRounds,
+                        defaultDraftGenerator = RewriteVisualLoop.DefaultDraftGenerator,
+                        defaultDraftDetail = RewriteVisualLoop.DefaultDraftDetail,
+                        defaultDraftQuality = RewriteVisualLoop.DefaultDraftQuality,
+                        defaultNaiveViewerPrompt = RewriteVisualLoop.DefaultNaiveViewerPrompt,
+                    },
                     defaults = new { shape = "auto", detail = "high", quality = "high", moderation = "low", n = 1 },
                     maxInputImages = (int?)null,
                     clientInstanceId,
@@ -1990,7 +2004,7 @@ namespace MultiImageClient
                 }
             });
 
-            MapPromptToolRoutes(app, settings, auth, jobs, visibility, community, promptArchive, promptExchangeRunner);
+            MapPromptToolRoutes(app, settings, auth, jobs, runner, activeJobs, visibility, community, promptArchive, promptExchangeRunner);
 
             // Cursor-based poll for ALL job events. Deliberately NOT a
             // persistent stream: browsers cap plain-HTTP/1.1 at ~6 connections

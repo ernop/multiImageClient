@@ -572,24 +572,17 @@ public sealed class UiStudioTests
             if (def.Key == ManagerCatalog.KeyClaudeOpus55)
             {
                 sawBlindReviewerCall = true;
-                // Strictly blind visual test: NO studioNote and NO sourcePrompt leaked!
+                // Strictly zero-leakage naive blind visual viewer: NO studioNote, NO sourcePrompt, NO title, NO "TEST" framing!
                 Assert.DoesNotContain(creation.StudioNote, msg.Text, StringComparison.Ordinal);
                 Assert.DoesNotContain(creation.SourcePrompt, msg.Text, StringComparison.Ordinal);
-                Assert.Contains("BLIND VISUAL TEST", msg.Text, StringComparison.Ordinal);
+                Assert.DoesNotContain(creation.Title, msg.Text, StringComparison.Ordinal);
+                Assert.DoesNotContain("BLIND VISUAL TEST", msg.Text, StringComparison.Ordinal);
                 Assert.Equal(2, msg.Images.Count);
                 var payload0 = await msg.Images[0].Load(CancellationToken.None);
                 Assert.Equal("image/png", payload0.Mime);
                 return new ManagerChatReply
                 {
-                    Text = JsonSerializer.Serialize(new
-                    {
-                        cold_read = "Page 1 shows workers sandbagging a sea wall; page 2 shows a sunny promenade.",
-                        what_was_awesome = "The sharp emotional shift from storm panic to calm daily life.",
-                        what_was_beautiful = "Strong coastal perspective and teal-to-amber lighting transition.",
-                        want_more_of = "Show a visible flood-line marker on the wall so the three-year jump lands.",
-                        confusing_parts = "Hard to tell how much time passed between pages 1 and 2.",
-                        concrete_improvements = "Add a brass high-water plaque dated three years earlier on page 2.",
-                    }),
+                    Text = "Page 1 shows workers sandbagging a sea wall in a storm; page 2 shows a sunny coastal promenade. I can't tell how much time passed — a dated brass high-water plaque on the wall would anchor the time jump.",
                     ProviderReasoning = "Checked whether the time skip reads without text.",
                     RawResponse = "{}",
                     RedactedRequest = "{}",
@@ -650,7 +643,8 @@ public sealed class UiStudioTests
             imagesInspected,
             llmCostUsd,
             "2026-12-17T19:00:00Z",
-            "Prompt revision only");
+            "Prompt revision only",
+            creation.SourcePrompt);
         var updated = store.AppendFeedbackSection("st-fb-1", section, llmCostUsd);
         Assert.NotNull(updated);
         Assert.True(updated!.EstimatedCostUsd > creation.EstimatedCostUsd);
@@ -662,6 +656,23 @@ public sealed class UiStudioTests
         Assert.Contains("brass high-water plaque", addedRaw, StringComparison.Ordinal);
         Assert.Contains("Revised 2-page comic script", addedRaw, StringComparison.Ordinal);
         Assert.Contains("Checked whether the time skip reads", addedRaw, StringComparison.Ordinal);
+        Assert.Contains("\"type\":\"diff\"", addedRaw, StringComparison.Ordinal);
+
+        // Editable custom critique/revision prompt overrides (R2.4)
+        var (customOk, customPlan, _, _) = StudioFeedbackRunner.ValidateRequest(
+            creation,
+            new StudioFeedbackRequest(
+                ReviewerModels: new[] { ManagerCatalog.KeyClaudeOpus55 },
+                AuthorModel: ManagerCatalog.KeyGemini4Neon,
+                InputMode: StudioFeedbackRunner.ModeImagesAndPrompt,
+                FocusInstruction: "",
+                CritiquePrompt: "Custom reviewer prompt wording for R2.4.",
+                RevisionPrompt: "Custom revision prompt wording for R2.4."),
+            settings,
+            null);
+        Assert.True(customOk);
+        Assert.Contains("Custom reviewer prompt wording for R2.4.", StudioFeedbackRunner.BuildBlindCritiquePrompt(creation, StudioFeedbackRunner.ModeImagesAndPrompt, "", 1, customPlan!.CritiquePrompt), StringComparison.Ordinal);
+        Assert.Contains("Custom revision prompt wording for R2.4.", StudioFeedbackRunner.BuildRevisionPrompt(creation, reviews, StudioFeedbackRunner.ModeImagesAndPrompt, "", 1, customPlan.RevisionPrompt), StringComparison.Ordinal);
 
         // Fail-closed JSON parser checks
         Assert.Throws<InvalidDataException>(() => StudioFeedbackRunner.ParseCritiqueJson("{\"cold_read\":\"ok\"}", "TestModel"));

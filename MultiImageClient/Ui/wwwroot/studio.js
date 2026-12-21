@@ -45,6 +45,11 @@
     viewerOpenSections: new Set(),
     imageGenerators: [],
     assistantModels: [],
+    feedbackDefaults: {
+      defaultCritiquePrompt: "",
+      defaultBlindImagesPrompt: "",
+      defaultRevisionPrompt: "",
+    },
     generatorLabels: new Map(),
     llmLabels: new Map(),
     configError: "",
@@ -159,6 +164,13 @@
         });
       }
       state.assistantModels = assistants;
+      if (cfg.studioFeedback && typeof cfg.studioFeedback === "object") {
+        state.feedbackDefaults = {
+          defaultCritiquePrompt: String(cfg.studioFeedback.defaultCritiquePrompt || ""),
+          defaultBlindImagesPrompt: String(cfg.studioFeedback.defaultBlindImagesPrompt || ""),
+          defaultRevisionPrompt: String(cfg.studioFeedback.defaultRevisionPrompt || ""),
+        };
+      }
       for (const m of cfg.llmModels || []) {
         if (!m || !m.label) continue;
         if (m.id) state.llmLabels.set(String(m.id), String(m.label));
@@ -516,6 +528,100 @@
     return noteBox;
   }
 
+  function resolveStudioAssetUrl(raw) {
+    const clean = String(raw || "").trim();
+    if (!clean) return "";
+    if (/^https?:\/\//i.test(clean)) return clean;
+    if (/^\/?api\/jobs\//i.test(clean)) return apiUrl(clean);
+    return "";
+  }
+
+  function splitTextForDiff(text) {
+    const normalized = String(text || "").replace(/\r\n/g, "\n").trim();
+    if (!normalized) return [];
+    const lines = normalized.split("\n");
+    if (lines.length > 1) return lines;
+    // Single-paragraph prompts diff much more readably split by sentence.
+    return normalized.split(/(?<=[.!?])\s+/).filter(Boolean);
+  }
+
+  function computeLineDiff(beforeText, afterText) {
+    const a = splitTextForDiff(beforeText);
+    const b = splitTextForDiff(afterText);
+    const m = a.length;
+    const n = b.length;
+    if (m === 0 && n === 0) return [];
+    // Guard against quadratic memory on huge multi-hundred-line inputs.
+    if (m * n > 250000) {
+      return [
+        ...a.map((text) => ({ kind: "del", text })),
+        ...b.map((text) => ({ kind: "add", text })),
+      ];
+    }
+    const dp = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const out = [];
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (a[i] === b[j]) {
+        out.push({ kind: "ctx", text: a[i] });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        out.push({ kind: "del", text: a[i] });
+        i++;
+      } else {
+        out.push({ kind: "add", text: b[j] });
+        j++;
+      }
+    }
+    while (i < m) out.push({ kind: "del", text: a[i++] });
+    while (j < n) out.push({ kind: "add", text: b[j++] });
+    return out;
+  }
+
+  function openDraftLightbox(src, title) {
+    const existing = document.querySelector(".studio-draft-lightbox");
+    if (existing) existing.remove();
+    const overlay = el("div", "studio-draft-lightbox");
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = title || "Draft image";
+    img.referrerPolicy = "no-referrer";
+    const bar = el("div", "studio-draft-lightbox-bar");
+    bar.append(el("span", null, title || "Draft image"));
+    const openLink = el("a", "studio-btn", "Open raw");
+    openLink.href = src;
+    openLink.target = "_blank";
+    openLink.rel = "noopener noreferrer";
+    const closeBtn = el("button", "studio-btn", "Close");
+    closeBtn.type = "button";
+    const close = () => {
+      document.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        close();
+      }
+    };
+    closeBtn.addEventListener("click", close);
+    overlay.addEventListener("click", (ev) => {
+      if (ev.target === overlay) close();
+    });
+    document.addEventListener("keydown", onKey, true);
+    bar.append(openLink, closeBtn);
+    overlay.append(img, bar);
+    document.body.append(overlay);
+  }
+
   function renderBlock(container, block) {
     if (!block || typeof block !== "object") return;
     const kind = String(block.type || "");
@@ -549,15 +655,67 @@
       container.append(box);
       return;
     }
+    if (kind === "diff") {
+      const lines = Array.isArray(block.lines) && block.lines.length > 0
+        ? block.lines
+        : computeLineDiff(block.before, block.after);
+      if (lines.length === 0) return;
+      const box = el("div", "studio-stage-step");
+      if (block.label) box.append(el("div", "studio-stage-step-head", block.label));
+      const pre = el("div", "studio-diff");
+      for (const ln of lines) {
+        if (!ln || typeof ln !== "object") continue;
+        const lkind = ln.kind === "add" ? "add" : (ln.kind === "del" ? "del" : "ctx");
+        const prefix = lkind === "add" ? "+ " : (lkind === "del" ? "- " : "  ");
+        const row = el("span", `studio-diff-line is-${lkind}`, prefix + String(ln.text ?? ""));
+        pre.append(row);
+      }
+      box.append(pre);
+      container.append(box);
+      return;
+    }
+    if (kind === "gallery" && Array.isArray(block.items) && block.items.length > 0) {
+      const box = el("div", "studio-stage-step");
+      if (block.label) box.append(el("div", "studio-stage-step-head", block.label));
+      const grid = el("div", "studio-draft-gallery");
+      for (const item of block.items) {
+        if (!item || typeof item !== "object") continue;
+        const fullSrc = resolveStudioAssetUrl(item.imageUrl || item.url);
+        if (!fullSrc) continue;
+        const thumbSrc = resolveStudioAssetUrl(item.thumbUrl) || studioThumbUrl(fullSrc) || fullSrc;
+        const label = String(item.label || "Draft").trim();
+        const caption = String(item.caption || "").trim();
+        const card = el("div", "studio-draft-card");
+        card.append(el("div", "studio-draft-card-head", label));
+        const btn = el("button", "studio-draft-img-btn");
+        btn.type = "button";
+        btn.title = "View full-size draft";
+        const img = el("img", "studio-draft-img");
+        img.src = thumbSrc;
+        img.alt = label;
+        img.loading = "lazy";
+        img.referrerPolicy = "no-referrer";
+        btn.addEventListener("click", () => openDraftLightbox(fullSrc, label));
+        btn.append(img);
+        card.append(btn);
+        if (caption) card.append(el("div", "studio-draft-caption", caption));
+        grid.append(card);
+      }
+      if (grid.childNodes.length > 0) {
+        box.append(grid);
+        container.append(box);
+      }
+      return;
+    }
     if (kind === "items" && Array.isArray(block.items) && block.items.length > 0) {
       if (block.label) container.append(el("strong", null, block.label));
       const ul = el("ul", "studio-context-list");
       for (const item of block.items) {
         const li = el("li");
         const label = typeof item === "string" ? item : String(item?.label || "");
-        const url = typeof item === "object" && item ? String(item.url || "").trim() : "";
-        const imgUrl = typeof item === "object" && item ? String(item.imageUrl || "").trim() : "";
-        if (url && /^https?:\/\//i.test(url)) {
+        const url = typeof item === "object" && item ? resolveStudioAssetUrl(item.url) : "";
+        const imgUrl = typeof item === "object" && item ? resolveStudioAssetUrl(item.imageUrl) : "";
+        if (url) {
           const a = el("a", null, label || url);
           a.href = url;
           a.target = "_blank";
@@ -566,12 +724,14 @@
         } else {
           li.append(el("div", "studio-context-item-text", label));
         }
-        if (imgUrl && /^https?:\/\//i.test(imgUrl)) {
+        if (imgUrl) {
           const img = el("img", "studio-detail-thumb");
-          img.src = imgUrl;
+          img.src = studioThumbUrl(imgUrl) || imgUrl;
           img.alt = label;
           img.loading = "lazy";
           img.referrerPolicy = "no-referrer";
+          img.style.cursor = "zoom-in";
+          img.addEventListener("click", () => openDraftLightbox(imgUrl, label));
           li.append(img);
         }
         ul.append(li);
@@ -873,11 +1033,20 @@
       ? activePage.generator
       : (availGens[0]?.key || "");
 
+    const initialMode = pages.length > 0 ? "images_and_prompt" : "prompt_only";
+    const defaultCritique = initialMode === "images_only"
+      ? (state.feedbackDefaults.defaultBlindImagesPrompt || "")
+      : (state.feedbackDefaults.defaultCritiquePrompt || "");
+    const defaultRevision = state.feedbackDefaults.defaultRevisionPrompt || "";
+
     const draft = {
       reviewerModels: defaultReviewers,
       authorModel: defaultAuthor,
-      inputMode: pages.length > 0 ? "images_and_prompt" : "prompt_only",
+      inputMode: initialMode,
       focusInstruction: "",
+      critiquePrompt: defaultCritique,
+      critiquePromptCustom: false,
+      revisionPrompt: defaultRevision,
       rerender: false,
       generator: defaultGen,
       shape: "auto",
@@ -996,6 +1165,12 @@
     modeSel.addEventListener("change", () => {
       draft.inputMode = modeSel.value;
       draft.error = "";
+      if (!draft.critiquePromptCustom) {
+        draft.critiquePrompt = draft.inputMode === "images_only"
+          ? (state.feedbackDefaults.defaultBlindImagesPrompt || "")
+          : (state.feedbackDefaults.defaultCritiquePrompt || "");
+        if (critPromptTa) critPromptTa.value = draft.critiquePrompt;
+      }
     });
     modeWrap.append(modeSel);
     controls.append(modeWrap);
@@ -1007,12 +1182,68 @@
     ta.rows = inViewer ? 3 : 3;
     ta.disabled = Boolean(draft.running);
     ta.value = draft.focusInstruction || "";
-    ta.placeholder = "Optional focus (always asks for cold read, awesome parts, beautiful parts, what they want more of, and clarity fixes)...";
+    ta.placeholder = "Optional extra focus for reviewers and revision author...";
     ta.addEventListener("input", () => {
       draft.focusInstruction = ta.value;
       draft.error = "";
     });
     root.append(ta);
+
+    // 3b. Editable reviewer & revision prompt templates (R2.4: visible, never hidden in C#)
+    const promptsDetails = document.createElement("details");
+    promptsDetails.className = "studio-feedback-prompts";
+    const promptsSummary = el("summary", null, "Reviewer & revision prompts (editable)");
+    const promptsBody = el("div", "studio-feedback-prompts-body");
+
+    const critLabel = el("label", "studio-regen-field");
+    critLabel.append(el("span", null, "Reviewer prompt (images-only mode sends only this + the image, no prompt or title)"));
+    const critPromptTa = el("textarea", "studio-textarea");
+    critPromptTa.dataset.feedbackCritiquePrompt = creation.id;
+    critPromptTa.rows = 3;
+    critPromptTa.disabled = Boolean(draft.running);
+    if (!draft.critiquePrompt && !draft.critiquePromptCustom) {
+      draft.critiquePrompt = draft.inputMode === "images_only"
+        ? (state.feedbackDefaults.defaultBlindImagesPrompt || "")
+        : (state.feedbackDefaults.defaultCritiquePrompt || "");
+    }
+    critPromptTa.value = draft.critiquePrompt || "";
+    critPromptTa.addEventListener("input", () => {
+      draft.critiquePrompt = critPromptTa.value;
+      draft.critiquePromptCustom = true;
+    });
+    critLabel.append(critPromptTa);
+
+    const revPromptLabel = el("label", "studio-regen-field");
+    revPromptLabel.append(el("span", null, "Revision author prompt"));
+    const revPromptTa = el("textarea", "studio-textarea");
+    revPromptTa.dataset.feedbackRevisionPrompt = creation.id;
+    revPromptTa.rows = 3;
+    revPromptTa.disabled = Boolean(draft.running);
+    if (!draft.revisionPrompt) {
+      draft.revisionPrompt = state.feedbackDefaults.defaultRevisionPrompt || "";
+    }
+    revPromptTa.value = draft.revisionPrompt || "";
+    revPromptTa.addEventListener("input", () => {
+      draft.revisionPrompt = revPromptTa.value;
+    });
+    revPromptLabel.append(revPromptTa);
+
+    const resetPromptsBtn = el("button", "studio-btn", "Reset prompts to defaults");
+    resetPromptsBtn.type = "button";
+    resetPromptsBtn.disabled = Boolean(draft.running);
+    resetPromptsBtn.addEventListener("click", () => {
+      draft.critiquePromptCustom = false;
+      draft.critiquePrompt = draft.inputMode === "images_only"
+        ? (state.feedbackDefaults.defaultBlindImagesPrompt || "")
+        : (state.feedbackDefaults.defaultCritiquePrompt || "");
+      draft.revisionPrompt = state.feedbackDefaults.defaultRevisionPrompt || "";
+      critPromptTa.value = draft.critiquePrompt;
+      revPromptTa.value = draft.revisionPrompt;
+    });
+
+    promptsBody.append(critLabel, revPromptLabel, resetPromptsBtn);
+    promptsDetails.append(promptsSummary, promptsBody);
+    root.append(promptsDetails);
 
     // 4. Optional re-render toggle + target render controls
     const rerenderLabel = el("label", "studio-check-row");
@@ -2046,6 +2277,8 @@
         authorModel,
         inputMode,
         focusInstruction: String(draft.focusInstruction || "").trim(),
+        critiquePrompt: String(draft.critiquePrompt || "").trim() || null,
+        revisionPrompt: String(draft.revisionPrompt || "").trim() || null,
         rerender: Boolean(draft.rerender),
         generator: draft.rerender ? String(draft.generator || "").trim() : null,
         shape: draft.rerender ? String(draft.shape || "").trim() : null,
@@ -2252,6 +2485,20 @@
         } else if (blk.type === "text" || blk.type === "code") {
           if (blk.label) lines.push(`${blk.label}:`);
           if (blk.text) lines.push(blk.text);
+        } else if (blk.type === "diff") {
+          if (blk.label) lines.push(`${blk.label}:`);
+          const diffLines = Array.isArray(blk.lines) && blk.lines.length > 0
+            ? blk.lines
+            : computeLineDiff(blk.before, blk.after);
+          for (const ln of diffLines) {
+            const pfx = ln.kind === "add" ? "+ " : (ln.kind === "del" ? "- " : "  ");
+            lines.push(pfx + String(ln.text ?? ""));
+          }
+        } else if (blk.type === "gallery") {
+          if (blk.label) lines.push(`${blk.label}:`);
+          for (const it of blk.items || []) {
+            lines.push(`- ${it.label || "Draft"}${it.caption ? `: ${it.caption}` : ""} (${it.imageUrl || it.url || ""})`);
+          }
         } else if (blk.type === "items") {
           for (const it of blk.items || []) {
             lines.push(`- ${typeof it === "string" ? it : (it.label || "")}`);

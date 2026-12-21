@@ -24,7 +24,9 @@ namespace MultiImageClient
         string? Generator = null,
         string? Shape = null,
         string? Detail = null,
-        string? SplitWriter = null);
+        string? SplitWriter = null,
+        string? CritiquePrompt = null,
+        string? RevisionPrompt = null);
 
     public sealed record StudioBlindCritique(
         string ColdRead,
@@ -167,7 +169,9 @@ namespace MultiImageClient
         string Generator,
         string Shape,
         string Detail,
-        ManagerDefinition? SplitWriter);
+        ManagerDefinition? SplitWriter,
+        string CritiquePrompt = "",
+        string RevisionPrompt = "");
 
     /// On-demand blind-reader critique, author revision, and optional re-render
     /// workflow for AI Art Studio creations. Fail-closed throughout (no silent
@@ -187,10 +191,25 @@ namespace MultiImageClient
             @"\A/?api/jobs/([^/]+)/images/([^/]+)/(\d+)\z",
             RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+        public const string DefaultCritiquePrompt =
+            "You are reading and viewing this piece fresh with no hidden author notes.\n"
+            + "Be specific, grounded in what is actually visible or written, and honest about where you had to guess.";
+
+        public const string DefaultBlindImagesPrompt =
+            "Look closely at this image (or sequence of images in viewing order). In plain, concrete terms, what do you see happening here, and what do you take away from it?";
+
+        public const string DefaultRevisionPrompt =
+            "Revise this creation by incorporating the reader feedback below.\n"
+            + "Preserve everything readers called awesome or visually appealing, fix every confusing beat or missing visual cue, and expand what they wanted more of where it strengthens the piece.\n"
+            + "Do NOT flatten the piece into generic moralizing or override the original premise.";
+
         private const string BlindReaderSystemPrompt =
             "You are an observant, candid reader and art viewer giving honest feedback on an artwork or comic. "
             + "Evaluate only what is actually shown or written — do not invent hidden lore to paper over unclear beats. "
             + "Return ONLY one valid JSON object with no text outside JSON.";
+
+        private const string NaiveViewerSystemPrompt =
+            "Respond plainly and concretely in natural prose based only on what is directly visible in the image(s).";
 
         private const string RevisionAuthorSystemPrompt =
             "You are revising an artwork or comic script based on blind-reader feedback and owner notes. "
@@ -280,6 +299,13 @@ namespace MultiImageClient
                 }
             }
 
+            var critiquePrompt = string.IsNullOrWhiteSpace(req.CritiquePrompt)
+                ? (inputMode == ModeImagesOnly ? DefaultBlindImagesPrompt : DefaultCritiquePrompt)
+                : req.CritiquePrompt.Trim();
+            var revisionPrompt = string.IsNullOrWhiteSpace(req.RevisionPrompt)
+                ? DefaultRevisionPrompt
+                : req.RevisionPrompt.Trim();
+
             return (true, new StudioValidatedFeedbackPlan(
                 Reviewers: reviewers,
                 Author: authorDef,
@@ -289,18 +315,39 @@ namespace MultiImageClient
                 Generator: generator,
                 Shape: shape,
                 Detail: detail,
-                SplitWriter: splitWriter), "", "");
+                SplitWriter: splitWriter,
+                CritiquePrompt: critiquePrompt,
+                RevisionPrompt: revisionPrompt), "", "");
         }
 
         public static string BuildBlindCritiquePrompt(
             StudioCreation creation,
             string inputMode,
             string focusInstruction,
-            int attachedImageCount)
+            int attachedImageCount,
+            string? critiquePromptOverride = null)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("You are reading and viewing this piece fresh with no hidden author notes.");
-            sb.AppendLine("Be specific, grounded in what is actually visible or written, and honest about where you had to guess.");
+            if (inputMode == ModeImagesOnly)
+            {
+                // Zero-leakage blind visual mode: send only the neutral viewer prompt
+                // (never title, style label, prompt, or test framing).
+                var basePrompt = string.IsNullOrWhiteSpace(critiquePromptOverride)
+                    ? DefaultBlindImagesPrompt
+                    : critiquePromptOverride.Trim();
+                sb.AppendLine(basePrompt);
+                if (!string.IsNullOrWhiteSpace(focusInstruction))
+                {
+                    sb.AppendLine();
+                    sb.AppendLine(focusInstruction.Trim());
+                }
+                return sb.ToString().TrimEnd();
+            }
+
+            var opening = string.IsNullOrWhiteSpace(critiquePromptOverride)
+                ? DefaultCritiquePrompt
+                : critiquePromptOverride.Trim();
+            sb.AppendLine(opening);
             sb.AppendLine();
             sb.Append("FORMAT: ").Append(creation.Kind);
             if (attachedImageCount > 0)
@@ -309,35 +356,26 @@ namespace MultiImageClient
             sb.Append("TITLE: ").AppendLine(creation.Title);
             sb.Append("STYLE LABEL: ").AppendLine(creation.StyleLabel);
 
-            if (inputMode == ModeImagesOnly)
+            sb.AppendLine();
+            sb.AppendLine("SOURCE PROMPT / SCRIPT:");
+            sb.AppendLine(creation.SourcePrompt);
+            if (creation.Pages.Count > 0)
             {
-                sb.AppendLine();
-                sb.AppendLine("BLIND VISUAL TEST: You are seeing ONLY the rendered image(s) — no script or author explanation.");
-                sb.AppendLine("Judge whether a first-time viewer actually understands what is happening from the artwork alone.");
-            }
-            else
-            {
-                sb.AppendLine();
-                sb.AppendLine("SOURCE PROMPT / SCRIPT:");
-                sb.AppendLine(creation.SourcePrompt);
-                if (creation.Pages.Count > 0)
+                var pagePrompts = creation.Pages
+                    .Where(p => !string.IsNullOrWhiteSpace(p.Prompt))
+                    .ToList();
+                if (pagePrompts.Count > 0)
                 {
-                    var pagePrompts = creation.Pages
-                        .Where(p => !string.IsNullOrWhiteSpace(p.Prompt))
-                        .ToList();
-                    if (pagePrompts.Count > 0)
+                    sb.AppendLine();
+                    sb.AppendLine("RENDERED PAGE PROMPTS:");
+                    foreach (var p in pagePrompts)
                     {
+                        var label = string.IsNullOrWhiteSpace(p.Title)
+                            ? $"Page {p.PageNum}"
+                            : $"Page {p.PageNum} — {p.Title}";
+                        sb.Append('[').Append(label).AppendLine("]");
+                        sb.AppendLine(p.Prompt);
                         sb.AppendLine();
-                        sb.AppendLine("RENDERED PAGE PROMPTS:");
-                        foreach (var p in pagePrompts)
-                        {
-                            var label = string.IsNullOrWhiteSpace(p.Title)
-                                ? $"Page {p.PageNum}"
-                                : $"Page {p.PageNum} — {p.Title}";
-                            sb.Append('[').Append(label).AppendLine("]");
-                            sb.AppendLine(p.Prompt);
-                            sb.AppendLine();
-                        }
                     }
                 }
             }
@@ -367,12 +405,18 @@ namespace MultiImageClient
             IReadOnlyList<StudioFeedbackReviewResult> reviews,
             string inputMode,
             string focusInstruction,
-            int attachedImageCount)
+            int attachedImageCount,
+            string? revisionPromptOverride = null)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("Revise this creation by incorporating the reader feedback below.");
-            sb.AppendLine("Preserve everything readers called awesome or visually appealing, fix every confusing beat or missing visual cue, and expand what they wanted more of where it strengthens the piece.");
-            sb.AppendLine("Do NOT flatten the piece into generic moralizing or override the original premise.");
+            var opening = string.IsNullOrWhiteSpace(revisionPromptOverride)
+                ? DefaultRevisionPrompt
+                : revisionPromptOverride.Trim();
+            sb.AppendLine(opening);
+            if (inputMode == ModeImagesOnly)
+            {
+                sb.AppendLine("Note: The naive viewers below saw ONLY the rendered image(s) with no title, prompt, or hint that it was a test. Do not blame or scold them — compare what they actually took away against your intended concept, identify any mismatch, and revise the prompt so a fresh viewer gets it cleanly.");
+            }
             sb.AppendLine();
             sb.Append("KIND: ").AppendLine(creation.Kind);
             sb.Append("TITLE: ").AppendLine(creation.Title);
@@ -487,6 +531,15 @@ namespace MultiImageClient
 
         public static string FormatCritiqueText(StudioBlindCritique critique)
         {
+            if (string.IsNullOrWhiteSpace(critique.WhatWasAwesome)
+                && string.IsNullOrWhiteSpace(critique.WhatWasBeautiful)
+                && string.IsNullOrWhiteSpace(critique.WantMoreOf)
+                && string.IsNullOrWhiteSpace(critique.ConfusingParts)
+                && string.IsNullOrWhiteSpace(critique.ConcreteImprovements))
+            {
+                return critique.ColdRead.Trim();
+            }
+
             return new StringBuilder()
                 .AppendLine("Cold read (did they get it?):")
                 .AppendLine(critique.ColdRead)
@@ -515,7 +568,8 @@ namespace MultiImageClient
             int imagesInspectedCount,
             double llmCostUsd,
             string createdAtUtc,
-            string rerenderNote = "")
+            string rerenderNote = "",
+            string originalSourcePrompt = "")
         {
             var kvItems = new List<string[]>
             {
@@ -540,12 +594,22 @@ namespace MultiImageClient
                 blocks.Add(new { type = "text", label = "Owner Feedback Request", text = plan.FocusInstruction });
             }
 
+            var defaultReviewerPrompt = plan.InputMode == ModeImagesOnly ? DefaultBlindImagesPrompt : DefaultCritiquePrompt;
+            if (!string.IsNullOrWhiteSpace(plan.CritiquePrompt) && !string.Equals(plan.CritiquePrompt, defaultReviewerPrompt, StringComparison.Ordinal))
+            {
+                blocks.Add(new { type = "text", label = "Custom Reviewer Prompt", text = plan.CritiquePrompt });
+            }
+            if (!string.IsNullOrWhiteSpace(plan.RevisionPrompt) && !string.Equals(plan.RevisionPrompt, DefaultRevisionPrompt, StringComparison.Ordinal))
+            {
+                blocks.Add(new { type = "text", label = "Custom Revision Prompt", text = plan.RevisionPrompt });
+            }
+
             foreach (var rv in reviews)
             {
                 blocks.Add(new
                 {
                     type = "text",
-                    label = $"Blind Reader: {rv.ReviewerLabel}",
+                    label = plan.InputMode == ModeImagesOnly ? $"Naive Viewer: {rv.ReviewerLabel}" : $"Blind Reader: {rv.ReviewerLabel}",
                     text = FormatCritiqueText(rv.Critique),
                 });
             }
@@ -556,6 +620,17 @@ namespace MultiImageClient
                 label = $"Author Revision Summary ({plan.Author.Label})",
                 text = revision.RevisionSummary,
             });
+            if (!string.IsNullOrWhiteSpace(originalSourcePrompt)
+                && !string.Equals(originalSourcePrompt.Trim(), revision.RevisedPrompt.Trim(), StringComparison.Ordinal))
+            {
+                blocks.Add(new
+                {
+                    type = "diff",
+                    label = "Prompt Diff (Before -> Revised)",
+                    before = originalSourcePrompt,
+                    after = revision.RevisedPrompt,
+                });
+            }
             blocks.Add(new
             {
                 type = "code",
@@ -628,22 +703,40 @@ namespace MultiImageClient
             jobState?.SetStage(
                 "reviewing",
                 $"Requesting feedback from {plan.Reviewers.Count} model{(plan.Reviewers.Count == 1 ? "" : "s")}...");
-            var critiquePrompt = BuildBlindCritiquePrompt(creation, plan.InputMode, plan.FocusInstruction, loadedImages.Count);
-            var buildClient = clientFactory ?? (def => ManagerCatalog.Build(def, settings, expectJson: true));
+            var isNaiveBlindImages = string.Equals(plan.InputMode, ModeImagesOnly, StringComparison.Ordinal);
+            var critiquePrompt = BuildBlindCritiquePrompt(
+                creation,
+                plan.InputMode,
+                plan.FocusInstruction,
+                loadedImages.Count,
+                plan.CritiquePrompt);
+            var buildJsonClient = clientFactory ?? (def => ManagerCatalog.Build(def, settings, expectJson: true));
+            var buildReviewerClient = clientFactory ?? (def => ManagerCatalog.Build(def, settings, expectJson: !isNaiveBlindImages));
 
             var reviewTasks = plan.Reviewers.Select(async def =>
             {
-                var client = buildClient(def);
+                var client = buildReviewerClient(def);
                 var chatImages = BuildConformedChatImages(def, loadedImages, $"reviewer {def.Label}");
                 var reply = await client.CompleteAsync(
-                    BlindReaderSystemPrompt,
+                    isNaiveBlindImages ? NaiveViewerSystemPrompt : BlindReaderSystemPrompt,
                     new[] { new ManagerChatMessage { Role = "user", Text = critiquePrompt, Images = chatImages } },
                     ct);
                 if (!string.IsNullOrWhiteSpace(reply.ProviderStop))
                 {
                     throw new InvalidOperationException($"Reviewer {def.Label} stopped early ({reply.ProviderStop}).");
                 }
-                var critique = ParseCritiqueJson(reply.Text, def.Label);
+                StudioBlindCritique critique;
+                if (isNaiveBlindImages)
+                {
+                    var plain = (reply.Text ?? "").Trim();
+                    if (plain.Length == 0)
+                        throw new InvalidDataException($"Reviewer {def.Label} returned an empty response.");
+                    critique = new StudioBlindCritique(plain, "", "", "", "", "");
+                }
+                else
+                {
+                    critique = ParseCritiqueJson(reply.Text, def.Label);
+                }
                 var costUsd = (double)(ManagerCatalog.EstimateCostUsd(def, reply.InputTokens, reply.OutputTokens, DateTimeOffset.UtcNow) ?? 0m);
                 jobState?.AddCost(costUsd);
                 var doneCount = jobState?.IncrementReviewsDone() ?? 0;
@@ -665,8 +758,14 @@ namespace MultiImageClient
             var reviews = await Task.WhenAll(reviewTasks);
 
             jobState?.SetStage("revising", $"{plan.Author.Label} incorporating feedback into revised prompt...");
-            var revisionPrompt = BuildRevisionPrompt(creation, reviews, plan.InputMode, plan.FocusInstruction, loadedImages.Count);
-            var authorClient = buildClient(plan.Author);
+            var revisionPrompt = BuildRevisionPrompt(
+                creation,
+                reviews,
+                plan.InputMode,
+                plan.FocusInstruction,
+                loadedImages.Count,
+                plan.RevisionPrompt);
+            var authorClient = buildJsonClient(plan.Author);
             var authorImages = BuildConformedChatImages(plan.Author, loadedImages, $"revision author {plan.Author.Label}");
             var authorReply = await authorClient.CompleteAsync(
                 RevisionAuthorSystemPrompt,

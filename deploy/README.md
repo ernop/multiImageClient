@@ -29,7 +29,11 @@ Access is gated by three independent layers.
 ## Commit and push (default agent sequence)
 
 A request to commit and push, including the Cursor diff-tab commit-and-push
-action, is a full local+production release unless the user excludes a step.
+action, is a full local+production release unless the user excludes a step or
+the commit only modifies Markdown documentation (`*.md`, owner decision
+2026-12-20). Doc-only pushes skip local `:5960` restarts and production binary
+deploys (`.github/workflows/ci.yml` skips the `release` job automatically when
+every changed file ends in `.md`).
 Since 2026-11-08 (owner instruction), agents also run this sequence after
 every task that ends with a verified change, without a separate request.
 

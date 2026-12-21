@@ -19,6 +19,8 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      deploy_needed: ${{ steps.changes.outputs.deploy_needed }}
     concurrency:
       group: ci-verify-${{ github.ref }}
       cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
@@ -29,6 +31,39 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check whether push changed non-doc files
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "deploy_needed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$EVENT_NAME" != "push" ]]; then
+            echo "deploy_needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" =~ ^0+$ ]] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            echo "deploy_needed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BEFORE_SHA" "$AFTER_SHA")"
+          if [[ -z "$changed" ]]; then
+            echo "deploy_needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          non_doc="$(printf '%s\n' "$changed" | grep -vE '\.md$' || true)"
+          if [[ -n "$non_doc" ]]; then
+            echo "deploy_needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Doc-only push detected; skipping production binary release."
+            echo "deploy_needed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
@@ -55,7 +90,7 @@ jobs:
         run: dotnet build MultiImageClient.sln -c Release --no-restore
 
   release:
-    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.verify.outputs.deploy_needed == 'true'))
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 150

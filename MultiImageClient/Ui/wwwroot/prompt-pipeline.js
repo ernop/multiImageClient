@@ -57,6 +57,13 @@ const stage1RewritePresetBar = el("stage1-rewrite-preset-bar");
 const stage1RewritePresetName = el("stage1-rewrite-preset-name");
 const stage1RewritePresetConfirmBtn = el("stage1-rewrite-preset-confirm");
 const stage1RewritePresetCancelBtn = el("stage1-rewrite-preset-cancel");
+const stage1RewriteVisualToggle = el("stage1-rewrite-visual-toggle");
+const stage1RewriteVisualOptions = el("stage1-rewrite-visual-options");
+const stage1RewriteVisualRounds = el("stage1-rewrite-visual-rounds");
+const stage1RewriteVisualGenerator = el("stage1-rewrite-visual-generator");
+const stage1RewriteVisualReviewers = el("stage1-rewrite-visual-reviewers");
+const stage1RewriteVisualPrompt = el("stage1-rewrite-visual-prompt");
+const stage1RewriteVisualPromptResetBtn = el("stage1-rewrite-visual-prompt-reset");
 const stage1SplitFields = el("stage1-split-fields");
 const stage1SplitInstructionLabel = el("stage1-split-instruction-label");
 const stage1SplitInstruction = el("stage1-split-instruction");
@@ -103,6 +110,274 @@ let stage1PendingDescribeSketch = null;
 let stage1CardSeq = 0;
 const stage1Cards = [];
 const splitGroupExchangeCache = new Map();
+const stage1VisualReviewerSelection = new Set();
+let stage1VisualReviewersInitialized = false;
+let stage1VisualPromptCustomized = false;
+
+function defaultRewriteVisualNaivePrompt() {
+  return String(window.rewriteVisualConfig?.defaultNaiveViewerPrompt || "").trim()
+    || "Look closely at this image. In plain, concrete terms, what do you see happening here, and what do you take away from it?";
+}
+
+function applyRewriteVisualConfig() {
+  const cfg = window.rewriteVisualConfig || {};
+  if (stage1RewriteVisualRounds && !stage1RewriteVisualRounds.dataset.userEdited) {
+    stage1RewriteVisualRounds.value = String(cfg.defaultRounds || 2);
+  }
+  if (stage1RewriteVisualPrompt && !stage1VisualPromptCustomized) {
+    stage1RewriteVisualPrompt.value = defaultRewriteVisualNaivePrompt();
+  }
+  if (stage1RewriteVisualGenerator) {
+    const prev = stage1RewriteVisualGenerator.value;
+    const availGens = (Array.isArray(generators) ? generators : [])
+      .filter((g) => g && g.available && g.kind === "image" && !isDescribeGenKey(g.key));
+    stage1RewriteVisualGenerator.replaceChildren();
+    for (const g of availGens) {
+      const opt = document.createElement("option");
+      opt.value = g.key;
+      opt.textContent = g.label || g.key;
+      stage1RewriteVisualGenerator.appendChild(opt);
+    }
+    const preferred = [prev, cfg.defaultDraftGenerator, "gpt26-sunburst", "gpt26-flare"]
+      .find((k) => k && availGens.some((g) => g.key === k));
+    if (preferred) {
+      stage1RewriteVisualGenerator.value = preferred;
+    } else if (availGens.length > 0) {
+      stage1RewriteVisualGenerator.value = availGens[0].key;
+    }
+  }
+  if (stage1RewriteVisualReviewers) {
+    const availModels = (Array.isArray(promptAssistantModels) ? promptAssistantModels : [])
+      .filter((m) => m && m.available);
+    if (!stage1VisualReviewersInitialized && availModels.length > 0) {
+      stage1VisualReviewerSelection.clear();
+      const primaryWriter = stage1WritersByMode.rewrite?.[0] || "";
+      const others = availModels.filter((m) => m.key !== primaryWriter && m.model !== primaryWriter);
+      const picks = (others.length > 0 ? others : availModels).slice(0, Math.min(2, availModels.length));
+      for (const p of picks) stage1VisualReviewerSelection.add(p.key);
+      stage1VisualReviewersInitialized = true;
+    }
+    stage1RewriteVisualReviewers.replaceChildren();
+    for (const m of availModels) {
+      const checked = stage1VisualReviewerSelection.has(m.key);
+      const chip = document.createElement("label");
+      chip.className = `stage1-visual-reviewer-chip${checked ? " is-checked" : ""}`;
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = m.key;
+      cb.checked = checked;
+      cb.addEventListener("change", () => {
+        if (cb.checked) stage1VisualReviewerSelection.add(m.key);
+        else stage1VisualReviewerSelection.delete(m.key);
+        chip.classList.toggle("is-checked", cb.checked);
+      });
+      chip.append(cb, document.createTextNode(m.label || m.key));
+      stage1RewriteVisualReviewers.appendChild(chip);
+    }
+  }
+}
+
+if (stage1RewriteVisualToggle) {
+  stage1RewriteVisualToggle.addEventListener("change", () => {
+    if (stage1RewriteVisualOptions) {
+      stage1RewriteVisualOptions.hidden = !stage1RewriteVisualToggle.checked;
+    }
+    if (stage1RewriteVisualToggle.checked) {
+      applyRewriteVisualConfig();
+    }
+    renderStage1ActionRow();
+  });
+}
+if (stage1RewriteVisualRounds) {
+  stage1RewriteVisualRounds.addEventListener("input", () => {
+    stage1RewriteVisualRounds.dataset.userEdited = "1";
+    renderStage1ActionRow();
+  });
+}
+if (stage1RewriteVisualPrompt) {
+  stage1RewriteVisualPrompt.addEventListener("input", () => {
+    stage1VisualPromptCustomized = true;
+  });
+}
+if (stage1RewriteVisualPromptResetBtn) {
+  stage1RewriteVisualPromptResetBtn.addEventListener("click", () => {
+    stage1VisualPromptCustomized = false;
+    if (stage1RewriteVisualPrompt) stage1RewriteVisualPrompt.value = defaultRewriteVisualNaivePrompt();
+  });
+}
+
+function stage1SplitForDiff(text) {
+  const norm = String(text || "").replace(/\r\n/g, "\n").trim();
+  if (!norm) return [];
+  const lines = norm.split("\n");
+  if (lines.length > 1) return lines;
+  return norm.split(/(?<=[.!?])\s+/).filter(Boolean);
+}
+
+function stage1ComputeDiff(beforeText, afterText) {
+  const a = stage1SplitForDiff(beforeText);
+  const b = stage1SplitForDiff(afterText);
+  const m = a.length;
+  const n = b.length;
+  if (m === 0 && n === 0) return [];
+  if (m * n > 250000) {
+    return [
+      ...a.map((text) => ({ kind: "del", text })),
+      ...b.map((text) => ({ kind: "add", text })),
+    ];
+  }
+  const dp = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const out = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      out.push({ kind: "ctx", text: a[i] });
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      out.push({ kind: "del", text: a[i] });
+      i++;
+    } else {
+      out.push({ kind: "add", text: b[j] });
+      j++;
+    }
+  }
+  while (i < m) out.push({ kind: "del", text: a[i++] });
+  while (j < n) out.push({ kind: "add", text: b[j++] });
+  return out;
+}
+
+function openStage1DraftZoom(fullUrl, title) {
+  const existing = document.querySelector(".stage1-draft-zoom-overlay");
+  if (existing) existing.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "stage1-draft-zoom-overlay";
+  overlay.style.cssText = "position:fixed;inset:0;z-index:12000;background:rgba(15,18,22,0.88);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;gap:10px;";
+  const img = document.createElement("img");
+  img.src = fullUrl;
+  img.alt = title || "Draft image";
+  img.style.cssText = "max-width:94vw;max-height:82vh;object-fit:contain;border-radius:6px;background:#111;";
+  const bar = document.createElement("div");
+  bar.style.cssText = "display:flex;align-items:center;gap:10px;color:#fff;font-size:13px;";
+  const lbl = document.createElement("span");
+  lbl.textContent = title || "Draft image";
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.textContent = "Close";
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const onKey = (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      close();
+    }
+  };
+  closeBtn.addEventListener("click", close);
+  overlay.addEventListener("click", (ev) => { if (ev.target === overlay) close(); });
+  document.addEventListener("keydown", onKey, true);
+  bar.append(lbl, closeBtn);
+  overlay.append(img, bar);
+  document.body.appendChild(overlay);
+}
+
+function buildStage1VisualTestSection(cardState) {
+  const rounds = Array.isArray(cardState.visualRounds) ? cardState.visualRounds : [];
+  if (rounds.length === 0) return null;
+  const wrap = document.createElement("div");
+  wrap.className = "stage1-visual-rounds";
+
+  const gallery = document.createElement("div");
+  gallery.className = "stage1-visual-gallery";
+  for (const r of rounds) {
+    if (!r.draftImageUrl) continue;
+    const dCard = document.createElement("div");
+    dCard.className = "stage1-visual-draft-card";
+    const dHead = document.createElement("div");
+    dHead.className = "stage1-visual-draft-head";
+    const dTitle = document.createElement("span");
+    dTitle.textContent = `Draft R${r.round}`;
+    const dStatus = document.createElement("span");
+    dStatus.className = r.converged ? "stage1-visual-badge-ok" : "stage1-visual-badge-iter";
+    dStatus.textContent = r.converged ? "Got it" : "Revised";
+    dHead.append(dTitle, dStatus);
+    const img = document.createElement("img");
+    img.className = "stage1-visual-draft-img";
+    img.src = apiUrl(r.draftThumbUrl || r.draftImageUrl);
+    img.alt = `Draft round ${r.round}`;
+    img.loading = "lazy";
+    img.addEventListener("click", () => openStage1DraftZoom(apiUrl(r.draftImageUrl), `Round ${r.round} draft (${r.draftGeneratorLabel || r.draftGenerator || ""})`));
+    dCard.append(dHead, img);
+    gallery.appendChild(dCard);
+  }
+  if (gallery.childNodes.length > 0) wrap.appendChild(gallery);
+
+  for (const r of rounds) {
+    const box = document.createElement("div");
+    box.className = "stage1-visual-round-box";
+    const head = document.createElement("div");
+    head.className = "stage1-visual-round-head";
+    const rTitle = document.createElement("span");
+    rTitle.textContent = `Round ${r.round} · ${r.draftGeneratorLabel || r.draftGenerator || "draft"}${r.draftSize ? ` (${r.draftSize})` : ""}`;
+    const rBadge = document.createElement("span");
+    rBadge.className = r.converged ? "stage1-visual-badge-ok" : "stage1-visual-badge-iter";
+    rBadge.textContent = r.converged ? "Goal met" : "Iterated";
+    head.append(rTitle, rBadge);
+    box.appendChild(head);
+
+    for (const nr of r.naiveReadings || []) {
+      const nv = document.createElement("div");
+      nv.className = "stage1-visual-text-block";
+      const strong = document.createElement("strong");
+      strong.textContent = `Naive viewer (${nr.reviewerLabel || nr.reviewerModel}): `;
+      nv.append(strong, document.createTextNode(nr.takeaway || ""));
+      box.appendChild(nv);
+    }
+
+    if (r.comparison) {
+      const cmp = document.createElement("div");
+      cmp.className = "stage1-visual-text-block";
+      const strong = document.createElement("strong");
+      strong.textContent = "Comparison: ";
+      cmp.append(strong, document.createTextNode(r.comparison));
+      box.appendChild(cmp);
+    }
+    if (r.gaps && r.gaps.toLowerCase() !== "none") {
+      const gapsEl = document.createElement("div");
+      gapsEl.className = "stage1-visual-text-block";
+      const strong = document.createElement("strong");
+      strong.textContent = "Gaps: ";
+      gapsEl.append(strong, document.createTextNode(r.gaps));
+      box.appendChild(gapsEl);
+    }
+
+    if (r.promptBefore && r.promptAfter && r.promptBefore.trim() !== r.promptAfter.trim()) {
+      const diffLines = stage1ComputeDiff(r.promptBefore, r.promptAfter);
+      if (diffLines.length > 0) {
+        const diffEl = document.createElement("div");
+        diffEl.className = "stage1-visual-diff";
+        for (const ln of diffLines) {
+          const span = document.createElement("span");
+          span.className = `stage1-visual-diff-line is-${ln.kind}`;
+          const pfx = ln.kind === "add" ? "+ " : (ln.kind === "del" ? "- " : "  ");
+          span.textContent = pfx + ln.text;
+          diffEl.appendChild(span);
+        }
+        box.appendChild(diffEl);
+      }
+    }
+    wrap.appendChild(box);
+  }
+  return wrap;
+}
 
 function sanitizeLayoutMeaning(raw) {
   const cleaned = String(raw || "").replace(/[\u0000-\u001f]/g, "").trim();
@@ -964,9 +1239,12 @@ function renderStage1ActionRow() {
     return;
   }
   stage1RunBtn.disabled = false;
+  const visualActive = mode === "rewrite" && !!stage1RewriteVisualToggle?.checked;
+  const visualRoundsNum = Math.max(1, Number.parseInt(stage1RewriteVisualRounds?.value || "2", 10) || 2);
+  const effectiveVerb = visualActive ? `Test (${visualRoundsNum}r) & rewrite` : verb;
   const baseLabel = entries.length === 1
-    ? `${verb} with ${entries[0].label}`
-    : `${verb} with ${entries.length} models`;
+    ? `${effectiveVerb} with ${entries[0].label}`
+    : `${effectiveVerb} with ${entries.length} models`;
   if (autoRender) {
     stage1RunBtn.textContent = selectedImageGens.length > 0
       ? `${baseLabel} & render (${selectedImageGens.length})`
@@ -976,7 +1254,9 @@ function renderStage1ActionRow() {
       : "Select at least one image model below to auto-render.";
   } else {
     stage1RunBtn.textContent = baseLabel;
-    stage1RunNote.textContent = "Review results below before rendering.";
+    stage1RunNote.textContent = visualActive
+      ? "Renders low-res drafts, asks naive image reviewers, iterates up to max rounds, then lets you render the final."
+      : "Review results below before rendering.";
   }
   const writerNames = entries.map((entry) => entry.label).join(" · ");
   stage1Summary.textContent = autoRender ? `${writerNames} · auto-render` : writerNames;
@@ -1023,6 +1303,7 @@ function setStage1Mode(nextMode, { focus = false } = {}) {
     syncStage1SplitInputsFromSettings();
   } else if (stage1Mode === "rewrite") {
     renderStage1PresetSelector("rewrite");
+    applyRewriteVisualConfig();
   } else if (stage1Mode === "describe") {
     syncStage1DescribeInputsFromSettings();
   }
@@ -1189,6 +1470,7 @@ function saveStage1TraySnapshot() {
         shapeCustomized: !!card.shapeCustomized,
         editedPartPrompts,
         rewriteText: card.kind === "rewrite" && card.status === "ready" ? card.rewriteText : null,
+        isVisualTest: card.kind === "rewrite" && !!card.isVisualTest,
         batchId: card.kind === "rewrite" ? (card.batchId || "") : "",
         batchIndex: card.kind === "rewrite" ? (card.batchIndex || 0) : 0,
         batchCount: card.kind === "rewrite" ? (card.batchCount || 0) : 0,
@@ -1431,7 +1713,11 @@ async function hydrateSavedStage1Tray() {
         }
       } else if (entry.kind === "rewrite") {
         const wasRunning = entry.status === "running";
-        const resp = await fetch(apiUrl(`api/prompt/exchange/${encodeURIComponent(entry.exchangeId)}`));
+        const isVisual = !!entry.isVisualTest;
+        const pollPath = isVisual
+          ? `api/prompt/rewrite-visual/${encodeURIComponent(entry.exchangeId)}`
+          : `api/prompt/exchange/${encodeURIComponent(entry.exchangeId)}`;
+        const resp = await fetch(apiUrl(pollPath));
         const parsed = await readApiResponse(resp);
         if (!parsed.ok) continue;
         const record = parsed.data;
@@ -1447,6 +1733,11 @@ async function hydrateSavedStage1Tray() {
         const cardState = {
           id: `s1-${++stage1CardSeq}`,
           kind: "rewrite",
+          isVisualTest: isVisual || record.purpose === "rewrite-visual",
+          visualRounds: Array.isArray(record.rounds) ? record.rounds : [],
+          visualStageDetail: record.stageDetail || "",
+          visualConverged: !!record.converged,
+          visualTotalCostUsd: typeof record.totalCostUsd === "number" ? record.totalCostUsd : 0,
           modelKey: record.modelKey || record.model || entry.modelKey || "",
           modelLabel: record.modelLabel || entry.modelLabel || record.model || "Rewrite",
           user: currentUsername(),
@@ -3885,6 +4176,10 @@ function paintStage1Card(cardState) {
     waiting.className = "stage1-card-waiting";
     waiting.textContent = stage1RunningWaitingMessage(cardState);
     body.appendChild(waiting);
+    if (cardState.isVisualTest) {
+      const liveVisual = buildStage1VisualTestSection(cardState);
+      if (liveVisual) body.appendChild(liveVisual);
+    }
     card.appendChild(body);
     return;
   }
@@ -3972,6 +4267,10 @@ function paintStage1Card(cardState) {
       body.appendChild(oneNote);
     }
   } else {
+    if (cardState.isVisualTest) {
+      const visualSection = buildStage1VisualTestSection(cardState);
+      if (visualSection) body.appendChild(visualSection);
+    }
     const originalText = typeof cardState.originalRewriteText === "string"
       ? cardState.originalRewriteText
       : cardState.rewriteText;
@@ -4087,6 +4386,9 @@ function stage1RunningWaitingMessage(cardState) {
   if (cardState.reconnecting) {
     return `Connection paused — ${cardState.modelLabel} is still running on the server. Waiting to reconnect…`;
   }
+  if (cardState.isVisualTest && cardState.visualStageDetail) {
+    return cardState.visualStageDetail;
+  }
   if (cardState.autoRender && cardState.selectedGens.size > 0) {
     const targetNames = [...cardState.selectedGens].map(genLabel).join(", ");
     return cardState.kind === "split"
@@ -4156,6 +4458,13 @@ function applyStage1SucceededRecord(cardState, record) {
     cardState.originalRewriteText = text;
     cardState.exchangeId = record.exchangeId || cardState.exchangeId;
     cardState.modelLabel = record.modelLabel || cardState.modelLabel;
+    if (cardState.isVisualTest || record.purpose === "rewrite-visual") {
+      cardState.isVisualTest = true;
+      cardState.visualRounds = Array.isArray(record.rounds) ? record.rounds : [];
+      cardState.visualStageDetail = record.stageDetail || "";
+      cardState.visualConverged = !!record.converged;
+      cardState.visualTotalCostUsd = typeof record.totalCostUsd === "number" ? record.totalCostUsd : 0;
+    }
   }
   cardState.reconnecting = false;
   cardState.status = "ready";
@@ -4164,10 +4473,24 @@ function applyStage1SucceededRecord(cardState, record) {
 async function pollStage1ExchangeUntilDone(cardState, controller) {
   const pollUrl = cardState.kind === "split"
     ? apiUrl(`api/prompt/split/${encodeURIComponent(cardState.exchangeId)}`)
-    : apiUrl(`api/prompt/exchange/${encodeURIComponent(cardState.exchangeId)}`);
+    : cardState.isVisualTest
+      ? apiUrl(`api/prompt/rewrite-visual/${encodeURIComponent(cardState.exchangeId)}`)
+      : apiUrl(`api/prompt/exchange/${encodeURIComponent(cardState.exchangeId)}`);
   const record = await window.MultiImagePromptExchangePoller.poll({
     url: pollUrl,
     signal: controller.signal,
+    onPending(pendingRec) {
+      if (!cardState.isVisualTest || !pendingRec) return;
+      const prevRoundCount = Array.isArray(cardState.visualRounds) ? cardState.visualRounds.length : 0;
+      const nextRounds = Array.isArray(pendingRec.rounds) ? pendingRec.rounds : [];
+      cardState.visualStageDetail = pendingRec.stageDetail || "";
+      cardState.visualRounds = nextRounds;
+      if (nextRounds.length !== prevRoundCount && cardState.el?.isConnected) {
+        paintStage1Card(cardState);
+      } else {
+        updateStage1RunningCardStatusDom(cardState);
+      }
+    },
     onReconnectState(reconnecting) {
       cardState.reconnecting = reconnecting;
       updateStage1RunningCardStatusDom(cardState);
@@ -4259,7 +4582,27 @@ async function runStage1Card(cardState) {
 
   try {
     let response;
-    if (cardState.kind === "split") {
+    if (cardState.kind === "rewrite" && cardState.isVisualTest) {
+      cardState.visualRounds = [];
+      cardState.visualStageDetail = "Starting visual draft test...";
+      const payload = {
+        model: cardState.modelKey,
+        instruction: cardState.instruction,
+        prompt: cardState.sourcePrompt,
+        user: cardState.user,
+        maxRounds: cardState.visualConfig?.maxRounds || 2,
+        draftGenerator: cardState.visualConfig?.draftGenerator || "gpt26-sunburst",
+        shape: cardState.requestedShape || "auto",
+        reviewerModels: cardState.visualConfig?.reviewerModels || [],
+        naiveViewerPrompt: cardState.visualConfig?.naiveViewerPrompt || "",
+      };
+      response = await fetch(apiUrl("api/prompt/rewrite-visual"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } else if (cardState.kind === "split") {
       const initialGens = [...cardState.selectedGens];
       const form = new URLSearchParams({
         model: cardState.modelKey,
@@ -4385,6 +4728,29 @@ async function startStage1Run(via = "click") {
     return;
   }
 
+  let isVisualTest = false;
+  let visualConfig = null;
+  if (mode === "rewrite" && stage1RewriteVisualToggle?.checked) {
+    isVisualTest = true;
+    const maxRounds = Number.parseInt(stage1RewriteVisualRounds?.value || "", 10);
+    if (!Number.isFinite(maxRounds) || maxRounds < 1) {
+      stage1Error.textContent = "Enter at least 1 visual test round.";
+      return;
+    }
+    const draftGenerator = String(stage1RewriteVisualGenerator?.value || "").trim();
+    if (!draftGenerator) {
+      stage1Error.textContent = "Choose an available draft image maker.";
+      return;
+    }
+    const reviewerModels = [...stage1VisualReviewerSelection].filter(Boolean);
+    if (reviewerModels.length === 0) {
+      stage1Error.textContent = "Select at least one naive image reviewer model.";
+      return;
+    }
+    const naiveViewerPrompt = String(stage1RewriteVisualPrompt?.value || "").trim() || defaultRewriteVisualNaivePrompt();
+    visualConfig = { maxRounds, draftGenerator, reviewerModels, naiveViewerPrompt };
+  }
+
   let resolved;
   try {
     resolved = typeof resolveComposerSubmission === "function"
@@ -4448,6 +4814,12 @@ async function startStage1Run(via = "click") {
     const cardState = {
       id: `s1-${++stage1CardSeq}`,
       kind: mode,
+      isVisualTest,
+      visualConfig,
+      visualRounds: [],
+      visualStageDetail: "",
+      visualConverged: false,
+      visualTotalCostUsd: 0,
       modelKey: writer.key || writer.model,
       modelLabel: writer.label,
       user,

@@ -47,7 +47,7 @@ Owner: Ernest (`2026-10-11`, `2026-10-12`, `2026-11-08`, `2026-12-08`). Full pro
   - On hostname **`PC`**: `multi-image-client.service` (systemd `--user` unit) owns `:5960`. Run `systemctl --user restart multi-image-client.service` — **never** `tools/restart-local-ui.sh` on `PC` (it spawns a second copy beside the unit).
   - On other Linux hosts without that systemd unit: run `tools/restart-local-ui.sh`.
   - Never use `tools/start-ui.sh` on Linux (Surface/WSL launcher).
-- **Default commit-and-push sequence** (Owner: Ernest, `2026-11-08`; *[Pending revalidation: R5.1 on whether doc-only commits skip binary restarts]*): commit task files → run `bash tools/release-gate.sh` → push branch → restart local UI → if `origin/master` updated, deploy both AVE and Vibecoders via `.github/workflows/ci.yml` (`release` job) or `bash deploy/agent-redeploy.sh` → verify local `/healthz` and production build hashes/services.
+- **Default commit-and-push sequence** (Owner: Ernest, `2026-11-08`, updated `2026-12-20`): commit task files → if the commit only changes Markdown docs (`*.md`), push without restarting local `:5960` or redeploying AVE/Vibecoders (`ci.yml` skips the `release` job automatically on doc-only pushes). Otherwise: run `bash tools/release-gate.sh` → push branch → restart local UI → if `origin/master` updated, deploy both AVE and Vibecoders via `.github/workflows/ci.yml` (`release` job) or `bash deploy/agent-redeploy.sh` → verify local `/healthz` and production build hashes/services.
 - **Global admin account:** `ernie` (`UiLoginLinks.OwnerLogin`).
 
 ## Shared-Site Resident Memory

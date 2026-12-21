@@ -29,11 +29,15 @@ namespace MultiImageClient
             Settings settings,
             UiAuth? auth,
             UiJobRegistry jobs,
+            UiJobRunner runner,
+            ConcurrentDictionary<string, Task> activeJobs,
             UiVisibilityStore visibility,
             UiCommunityStore community,
             UiPromptArchive promptArchive,
             UiPromptExchangeRunner promptExchangeRunner)
         {
+            var visualRewriteSessions = new ConcurrentDictionary<string, RewriteVisualSessionState>(StringComparer.Ordinal);
+            var visualJsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
             static IResult RejectPromptTool(
                 string route,
                 int statusCode,
@@ -794,6 +798,300 @@ namespace MultiImageClient
                     instruction = exchange.Instruction,
                     resultPrompt = exchange.ResultPrompt,
                     replacement = exchange.ResultPrompt,
+                    error = exchange.Error,
+                    cancelled = exchange.Status == "failed" && DirectedPromptRewrite.IsCancelledError(exchange.Error),
+                    errorHint,
+                    errorHintUrl,
+                    createdAtUnixMs = exchange.RequestedAtUnixMs,
+                    completedAtUnixMs = exchange.CompletedAtUnixMs,
+                });
+            });
+
+            // Starts an iterative low-res draft + naive blind visual viewer test loop
+            // inside Compose -> Rewrite. Stores the final prompt in ui_claude_prompt_exchanges
+            // so "Use in prompt" and "Render" keep full rewrite provenance.
+            app.MapPost("/api/prompt/rewrite-visual", async (HttpContext ctx) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                var authUser = ctx.Items["micUser"] as string ?? "";
+                RewriteVisualRequest? req;
+                try
+                {
+                    req = await JsonSerializer.DeserializeAsync<RewriteVisualRequest>(ctx.Request.Body, visualJsonOptions, ctx.RequestAborted);
+                }
+                catch (JsonException ex)
+                {
+                    return RejectPromptTool("/api/prompt/rewrite-visual", 400, "invalid_json", authUser, "", $"Invalid JSON body: {ex.Message}");
+                }
+                if (req == null)
+                {
+                    return RejectPromptTool("/api/prompt/rewrite-visual", 400, "empty_body", authUser, "", "Request body is required.");
+                }
+
+                if (!TryResolveCreatorName(req.User, authUser, community, out var actorDisplay, out var identityError))
+                {
+                    return RejectPromptTool("/api/prompt/rewrite-visual", 400, "invalid_user", authUser, req.Model ?? "", identityError);
+                }
+                var identityKey = PromptExchangeIdentityKey(authUser, actorDisplay);
+
+                var (ok, plan, errorCode, errorMsg) = RewriteVisualLoop.ValidateRequest(req, settings, runner);
+                if (!ok || plan == null)
+                {
+                    return RejectPromptTool("/api/prompt/rewrite-visual", 400, errorCode, actorDisplay, req.Model ?? "", errorMsg);
+                }
+
+                var diskProblem = DescribeDiskCapacityProblem(settings);
+                if (diskProblem != null)
+                {
+                    return RejectPromptTool("/api/prompt/rewrite-visual", 503, "disk_capacity", actorDisplay, plan.Designer.Model, diskProblem);
+                }
+
+                var slotLease = DirectedPromptRewrite.TryBeginSlot(out var busy);
+                if (slotLease == null)
+                {
+                    return RejectPromptTool("/api/prompt/rewrite-visual", 409, "busy", actorDisplay, plan.Designer.Model, busy);
+                }
+
+                UiClaudePromptExchangeRecord exchange;
+                try
+                {
+                    var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    var wirePrompt = RewriteVisualLoop.BuildInitialDesignPrompt(plan.SourcePrompt, plan.Instruction);
+                    var recordedInstruction = string.IsNullOrWhiteSpace(plan.Instruction)
+                        ? DirectedPromptRewrite.Instruction
+                        : plan.Instruction;
+                    exchange = community.StartClaudePromptExchange(
+                        identityKey,
+                        actorDisplay,
+                        plan.Designer.Model,
+                        recordedInstruction,
+                        plan.SourcePrompt,
+                        ClaudeService.PromptAdviceSystemPrompt,
+                        wirePrompt,
+                        nowMs,
+                        RewriteVisualLoop.Purpose);
+
+                    // Prune old finished sessions to keep RAM bounded.
+                    if (visualRewriteSessions.Count > 100)
+                    {
+                        var cutoff = DateTimeOffset.UtcNow.AddHours(-24).ToUnixTimeMilliseconds();
+                        foreach (var kv in visualRewriteSessions.ToArray())
+                        {
+                            if (kv.Value.Status != "pending" && kv.Value.CreatedAtUnixMs < cutoff)
+                                visualRewriteSessions.TryRemove(kv.Key, out _);
+                        }
+                    }
+
+                    var sessionState = new RewriteVisualSessionState(exchange.Id, identityKey, plan, nowMs);
+                    visualRewriteSessions[exchange.Id] = sessionState;
+                    Logger.Log(
+                        $"UI visual rewrite {exchange.Id} accepted for '{actorDisplay}' "
+                        + $"({plan.Designer.Model}, rounds={plan.MaxRounds}, draft={plan.DraftGenerator}, reviewers={plan.Reviewers.Count}).");
+
+                    var allowEmptyArchive = auth == null;
+                    promptExchangeRunner.Start(
+                        exchange.Id,
+                        identityKey,
+                        async ct =>
+                        {
+                            string finalPrompt = "";
+                            string failure = "";
+                            bool wasCancelled = false;
+                            try
+                            {
+                                var (resultPrompt, converged, _) = await RewriteVisualLoop.ExecuteAsync(
+                                    plan,
+                                    settings,
+                                    sessionState,
+                                    async (roundPrompt, roundNum, token) =>
+                                    {
+                                        if (!runner.TryAcquireJobAdmission(out var admission))
+                                        {
+                                            throw new InvalidOperationException($"The UI queue is full ({runner.MaxPendingJobs} pending jobs). Try again shortly.");
+                                        }
+                                        var genKeys = new List<string> { plan.DraftGenerator };
+                                        var draftJob = new UiJob
+                                        {
+                                            Prompt = roundPrompt,
+                                            CreatedBy = actorDisplay,
+                                            CreatorLogin = authUser,
+                                            GeneratorKeys = genKeys,
+                                        };
+                                        var spec = new UiJobSpec
+                                        {
+                                            GeneratorKeys = genKeys,
+                                            Quality = RewriteVisualLoop.DefaultDraftQuality,
+                                            Moderation = "low",
+                                            ImageCount = 1,
+                                            Shape = plan.Shape,
+                                            Detail = RewriteVisualLoop.DefaultDraftDetail,
+                                            GeneratorExtraTexts = new Dictionary<string, string>(StringComparer.Ordinal),
+                                            CondensedPrompts = new Dictionary<string, UiCondensedPrompt>(StringComparer.Ordinal),
+                                        };
+                                        try
+                                        {
+                                            jobs.Add(draftJob);
+                                            promptArchive?.TryRecordLiveJob(draftJob, allowEmptyArchive);
+                                            community.RecordGenerationStart(
+                                                draftJob.CreatorLogin,
+                                                draftJob.CreatedBy,
+                                                draftJob.Id,
+                                                new DateTimeOffset(UiJobStorage.EnsureUtc(draftJob.CreatedAt)).ToUnixTimeMilliseconds());
+                                            draftJob.Emit(new
+                                            {
+                                                type = "accepted",
+                                                gens = genKeys,
+                                                hasImage = false,
+                                                inputCount = 0,
+                                                shape = plan.Shape,
+                                                detail = spec.Detail,
+                                                quality = spec.Quality,
+                                                moderation = spec.Moderation,
+                                                n = 1,
+                                                generatorExtraTexts = spec.GeneratorExtraTexts,
+                                                prompt = roundPrompt,
+                                                at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                            });
+                                            var runTask = runner.RunJobAsync(draftJob, spec);
+                                            activeJobs[draftJob.Id] = runTask;
+                                            try
+                                            {
+                                                await runTask;
+                                            }
+                                            finally
+                                            {
+                                                activeJobs.TryRemove(draftJob.Id, out _);
+                                            }
+                                            var parsed = ExtractStudioGenResult(draftJob, plan.DraftGenerator);
+                                            if (!parsed.Ok || string.IsNullOrWhiteSpace(parsed.ImageUrl))
+                                            {
+                                                throw new InvalidOperationException(string.IsNullOrWhiteSpace(parsed.Error)
+                                                    ? $"Draft render failed in round {roundNum}."
+                                                    : parsed.Error);
+                                            }
+                                            var loaded = await runner.TryGetImageBytesIncludingHostedAsync(draftJob, plan.DraftGenerator, 0);
+                                            if (loaded == null || loaded.Value.Bytes.Length == 0)
+                                            {
+                                                throw new InvalidOperationException($"Could not load draft image bytes from job '{draftJob.Id}'.");
+                                            }
+                                            var rawBytes = loaded.Value.Bytes;
+                                            var mime = DescriberImageFormat.DetectMime(rawBytes);
+                                            var identified = Raster.Identify(rawBytes);
+                                            var w = parsed.Width ?? identified.Width;
+                                            var h = parsed.Height ?? identified.Height;
+                                            var info = new UiGoalLoopImageInfo(mime, w, h, rawBytes.LongLength);
+                                            var localUrl = $"/api/jobs/{Uri.EscapeDataString(draftJob.Id)}/images/{Uri.EscapeDataString(plan.DraftGenerator)}/0";
+                                            return new RewriteVisualDraftResult(
+                                                JobId: draftJob.Id,
+                                                ImageUrl: localUrl,
+                                                ThumbUrl: localUrl + "?thumb=1",
+                                                Size: parsed.Size,
+                                                Width: w > 0 ? w : null,
+                                                Height: h > 0 ? h : null,
+                                                CostUsd: parsed.CostUsd,
+                                                ImageInfo: info,
+                                                RawBytes: rawBytes);
+                                        }
+                                        finally
+                                        {
+                                            admission?.Dispose();
+                                        }
+                                    },
+                                    ct: ct);
+                                finalPrompt = resultPrompt;
+                                _ = converged;
+                            }
+                            catch (Exception ex)
+                            {
+                                wasCancelled = ct.IsCancellationRequested || ex is OperationCanceledException;
+                                failure = wasCancelled
+                                    ? $"The visual rewrite test was cancelled ({plan.Designer.Label})."
+                                    : ex.Message;
+                                sessionState.MarkFailed(failure, wasCancelled);
+                            }
+
+                            var serializedSession = JsonSerializer.Serialize(sessionState.ToStatusJson());
+                            community.CompleteClaudePromptExchange(
+                                exchange.Id,
+                                serializedSession,
+                                failure.Length == 0 ? finalPrompt : "",
+                                failure,
+                                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                            if (failure.Length > 0)
+                            {
+                                Logger.Log($"UI visual rewrite {exchange.Id} failed for '{actorDisplay}': {failure}");
+                            }
+                            else
+                            {
+                                Logger.Log($"UI visual rewrite {exchange.Id} completed for '{actorDisplay}' (${sessionState.TotalCostUsd:F4}).");
+                            }
+                        },
+                        slotLease);
+                    slotLease = null;
+                }
+                finally
+                {
+                    slotLease?.Dispose();
+                }
+
+                return Results.Json(new
+                {
+                    exchangeId = exchange.Id,
+                    status = "pending",
+                    purpose = RewriteVisualLoop.Purpose,
+                    modelKey = plan.Designer.Key,
+                    model = plan.Designer.Model,
+                    modelLabel = plan.Designer.Label,
+                    originalPrompt = plan.SourcePrompt,
+                    createdAtUnixMs = exchange.RequestedAtUnixMs,
+                }, statusCode: StatusCodes.Status202Accepted);
+            });
+
+            app.MapGet("/api/prompt/rewrite-visual/{exchangeId}", (string exchangeId, HttpContext ctx) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                var cleanId = (exchangeId ?? "").Trim();
+                if (cleanId.Length == 0 || cleanId.Length > 80)
+                {
+                    return Results.BadRequest(new { error = "Exchange id is invalid.", code = "invalid_id" });
+                }
+                var exchange = community.GetClaudePromptExchangeById(cleanId);
+                if (exchange == null || !string.Equals(exchange.Purpose, RewriteVisualLoop.Purpose, StringComparison.Ordinal))
+                {
+                    return Results.NotFound(new { error = $"Visual rewrite {cleanId} was not found.", code = "not_found" });
+                }
+                if (auth != null)
+                {
+                    var authUser = ctx.Items["micUser"] as string ?? "";
+                    var callerIdentity = authUser.Length > 0 ? PromptExchangeIdentityKey(authUser, authUser) : "";
+                    if (callerIdentity.Length == 0
+                        || !string.Equals(exchange.IdentityKey, callerIdentity, StringComparison.Ordinal))
+                    {
+                        return Results.NotFound(new { error = $"Visual rewrite {cleanId} was not found.", code = "not_found" });
+                    }
+                }
+                var (errorHint, errorHintUrl) = ComputeExchangeActionHint(exchange);
+                if (visualRewriteSessions.TryGetValue(cleanId, out var live))
+                {
+                    return Results.Json(live.ToStatusJson(errorHint, errorHintUrl));
+                }
+                if (exchange.Status != "pending" && !string.IsNullOrWhiteSpace(exchange.RawResponse))
+                {
+                    return Results.Content(exchange.RawResponse, "application/json; charset=utf-8");
+                }
+                return Results.Json(new
+                {
+                    exchangeId = exchange.Id,
+                    status = exchange.Status,
+                    purpose = exchange.Purpose,
+                    model = exchange.Model,
+                    modelKey = ManagerCatalog.FindByModel(exchange.Model)?.Key ?? "",
+                    modelLabel = PromptSplit.ModelLabel(exchange.Model),
+                    sourcePrompt = exchange.OriginalPrompt,
+                    instruction = exchange.Instruction,
+                    resultPrompt = exchange.ResultPrompt,
+                    replacement = exchange.ResultPrompt,
+                    rounds = Array.Empty<object>(),
                     error = exchange.Error,
                     cancelled = exchange.Status == "failed" && DirectedPromptRewrite.IsCancelledError(exchange.Error),
                     errorHint,

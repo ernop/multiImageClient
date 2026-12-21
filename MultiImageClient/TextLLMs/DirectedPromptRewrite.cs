@@ -254,7 +254,7 @@ namespace MultiImageClient
         {
             var exchange = readExchange(exchangeId)
                 ?? throw new InvalidDataException($"Rewrite {exchangeId} is not one of your saved prompt versions.");
-            if (exchange.Purpose.Length > 0
+            if ((exchange.Purpose.Length > 0 && !string.Equals(exchange.Purpose, RewriteVisualLoop.Purpose, StringComparison.Ordinal))
                 || string.Equals(exchange.Model, "restore", StringComparison.Ordinal))
             {
                 throw new InvalidDataException($"Saved prompt version {exchangeId} is not a prompt rewrite.");
