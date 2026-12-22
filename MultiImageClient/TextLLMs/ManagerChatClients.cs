@@ -170,6 +170,7 @@ namespace MultiImageClient
         public const string KeyGpt56Sol = "manager-gpt-5.6-sol";
         public const string KeyClaudeFable52 = "manager-claude-fable-5-2";
         public const string KeyClaudeFable51 = "manager-claude-fable-5-1";
+        public const string KeyClaudeOpus56 = "manager-claude-opus-5-6";
         public const string KeyClaudeOpus55 = "manager-claude-opus-5-5";
         public const string KeyClaudeSonnet55 = "manager-claude-sonnet-5-5";
         public const string KeyClaudeHaiku55 = "manager-claude-haiku-5-5";
@@ -308,6 +309,14 @@ namespace MultiImageClient
                 SettingsKeyName = nameof(Settings.AnthropicApiKey),
                 InputUsdPerMTok = 8m, OutputUsdPerMTok = 40m,
                 Detail = "Anthropic Messages API flagship (2026-11-09). Adaptive thinking is always on; thinking blocks are shown as provider reasoning.",
+                ImageLimits = AnthropicLimits,
+            },
+            new ManagerDefinition
+            {
+                Key = KeyClaudeOpus56, Label = "Opus 5.6", Provider = "anthropic", Model = "claude-opus-5-6",
+                SettingsKeyName = nameof(Settings.AnthropicApiKey),
+                InputUsdPerMTok = 4m, OutputUsdPerMTok = 20m,
+                Detail = "Anthropic Messages API flagship (2026-12). 1M context, 128K output. Adaptive thinking is always on; thinking blocks are requested with display=summarized and shown as provider reasoning.",
                 ImageLimits = AnthropicLimits,
             },
             new ManagerDefinition
@@ -893,10 +902,11 @@ namespace MultiImageClient
         }
     }
 
-    /// Anthropic Messages API. Claude 5 models take no `thinking` field
-    /// (adaptive thinking is always on; both enabled and disabled return 400
-    /// on Fable 5.x). Thinking blocks in the response are captured as
-    /// provider reasoning and are never sent back.
+    /// Anthropic Messages API. Claude 5 models run adaptive thinking by default
+    /// (both thinking.type=enabled and temperature return 400 on Opus 5.6 / Fable
+    /// 5.x). Requesting thinking {type: "adaptive", display: "summarized"} ensures
+    /// Opus 5.6 returns visible summarized thinking text instead of empty blocks.
+    /// Thinking blocks are captured as provider reasoning and never sent back.
     public sealed class AnthropicMessagesManagerClient : IManagerChatClient
     {
         private readonly string _apiKey;
@@ -925,13 +935,18 @@ namespace MultiImageClient
                 ct);
         }
 
-        private async Task WritePayloadAsync(
+        public async Task WritePayloadAsync(
             Utf8JsonWriter w, string systemPrompt, IReadOnlyList<ManagerChatMessage> history,
             Func<int, ManagerChatImage, Task<ManagerChatImagePayload>> load, bool redacted)
         {
             w.WriteStartObject();
             w.WriteString("model", Model);
             w.WriteNumber("max_tokens", _definition.MaxOutputTokens);
+            w.WritePropertyName("thinking");
+            w.WriteStartObject();
+            w.WriteString("type", "adaptive");
+            w.WriteString("display", "summarized");
+            w.WriteEndObject();
             w.WriteString("system", systemPrompt);
             w.WritePropertyName("messages");
             w.WriteStartArray();

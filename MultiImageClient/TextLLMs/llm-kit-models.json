@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-18",
+  "updated_at": "2026-12-22",
   "defaults": {
     "best_text_agent": "gpt-6.3-astra",
     "everyday_text_agent": "gpt-6.2-sol",
     "openai_flagship": "gpt-6.3-astra",
     "openai_everyday": "gpt-6.2-sol",
-    "anthropic_flagship": "claude-opus-5-5",
+    "anthropic_flagship": "claude-opus-5-6",
     "anthropic_everyday": "claude-sonnet-5-5",
     "google_flagship": "gemini-4-neon",
     "xai_flagship": "grok-4.7",
@@ -333,6 +333,27 @@
       "retention": "everything for 30 days; flagged for misuse, up to 2 years",
       "detail": "Anthropic Messages API. Adaptive thinking is always on; thinking blocks are shown as provider reasoning.",
       "roles": ["matthoom", "miic_manager"]
+    },
+    {
+      "id": "claude-opus-5-6",
+      "label": "Claude Opus 5.6",
+      "provider": "anthropic",
+      "tier": "flagship",
+      "status": "current",
+      "miic_key": "manager-claude-opus-5-6",
+      "api": {
+        "supports_reasoning": true,
+        "default_effort": "medium",
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+        "max_output_tokens": 128000
+      },
+      "pricing": {
+        "input_per_m": "4.00",
+        "output_per_m": "20.00"
+      },
+      "retention": "everything for 30 days; flagged for misuse, up to 2 years",
+      "detail": "Anthropic Messages API flagship (2026-12). 1M context, 128K output. Adaptive thinking is always on (temperature and budget_tokens return 400); steered via output_config.effort (low/medium/high/xhigh/max) and thinking.display=summarized when reasoning is requested.",
+      "roles": ["movie_searcher", "matthoom", "miic_manager", "overseer_studio"]
     },
     {
       "id": "claude-opus-5-5",
