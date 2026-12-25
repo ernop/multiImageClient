@@ -514,13 +514,19 @@ async function dispatchStageSwipe(page, direction) {
           if (!creation) {
             return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Image creation not found.' }) });
           }
-          const nextJobId = `regen-job-${String(regenRequests.length).padStart(2, '0')}`;
+          const mode = body.mode || 'base';
+          const isFullComic = mode === 'comic_all_pages' || mode === 'comic_resplit';
+          const nextJobId = `${isFullComic ? 'cregen' : 'regen'}-job-${String(regenRequests.length).padStart(2, '0')}`;
           creation._pendingRegen = {
             jobId: nextJobId,
-            mode: body.mode || 'base',
+            mode,
             sourceImagePageIndex: body.sourceImagePageIndex ?? null,
             generator: body.generator,
             prompt: body.prompt,
+            pagePrompts: Array.isArray(body.pagePrompts) ? body.pagePrompts : null,
+            splitWriter: body.splitWriter || '',
+            splitInstruction: body.splitInstruction || '',
+            styleNote: body.styleNote || '',
             shape: body.shape,
             detail: body.detail,
           };
@@ -530,7 +536,7 @@ async function dispatchStageSwipe(page, direction) {
             body: JSON.stringify({
               ok: true,
               status: 'running',
-              mode: body.mode || 'base',
+              mode,
               jobId: nextJobId,
               creationId: creation.id,
               generator: body.generator,
@@ -544,43 +550,132 @@ async function dispatchStageSwipe(page, direction) {
           if (!creation) {
             return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Image creation not found.' }) });
           }
+          let regeneratedCreation = null;
+          let regeneratedCreationId = '';
           if (creation._pendingRegen) {
             const pending = creation._pendingRegen;
             const gen = pending.generator;
-            const label = gen === 'gpt26-flare' ? 'gpt-image-2.6 flare (fast)' : gen;
-            const isDesc = pending.mode === 'descriptor';
-            const nextPageNum = creation.pages.length + 1;
-            creation.pages = [
-              ...creation.pages,
-              {
-                pageNum: nextPageNum,
-                title: isDesc ? `Descriptor · ${label}` : `Regen · ${label}`,
-                imageUrl: '/api/jobs/studio-test-comic/images/gpt26-flare/0',
-                prompt: pending.prompt,
+            const label = gen === 'gpt26-flare' ? 'gpt-image-2.6 flare (fast)' : (gen === 'google3' ? 'Nano Banana 3' : gen);
+            const isFullComic = pending.mode === 'comic_all_pages' || pending.mode === 'comic_resplit';
+            if (isFullComic) {
+              const newId = `regen-comic-${String(regenRequests.length).padStart(2, '0')}`;
+              const pageSpecs = Array.isArray(pending.pagePrompts) && pending.pagePrompts.length > 0
+                ? pending.pagePrompts
+                : [
+                    { title: 'Page 1', prompt: 'Re-split page 1' },
+                    { title: 'Page 2', prompt: 'Re-split page 2' },
+                  ];
+              const newPages = pageSpecs.map((p, idx) => ({
+                pageNum: idx + 1,
+                title: p.title || `Page ${idx + 1}`,
+                imageUrl: idx === 0
+                  ? '/api/jobs/studio-test-sky/images/google3/0'
+                  : '/api/jobs/studio-test-comic/images/gpt26-flare/1',
+                prompt: p.prompt || '',
                 width: 420,
                 height: 600,
                 generator: gen,
-              },
-            ];
-            creation.details.renderJobs.push({
-              jobId: pending.jobId,
-              pageNum: nextPageNum,
-              generator: gen,
-              role: isDesc ? 'descriptor' : 'regenerated',
-              sourceImagePageIndex: pending.sourceImagePageIndex,
-              detail: pending.detail,
-              size: '420x600',
-              costUsd: 0.04,
-              ok: true,
-            });
-            if (!creation.imageModels.includes(gen)) creation.imageModels.push(gen);
-            creation.localJobIds.push(pending.jobId);
+              }));
+              regeneratedCreation = {
+                id: newId,
+                createdAtUtc: '2026-12-25T03:40:00Z',
+                title: `${creation.title} (${label})`,
+                kind: 'comic',
+                styleLabel: creation.styleLabel,
+                authorModel: creation.authorModel,
+                imageModels: [gen],
+                splitWriterModel: pending.mode === 'comic_resplit' ? pending.splitWriter : creation.splitWriterModel,
+                studioNote: creation.studioNote,
+                sourcePrompt: pending.mode === 'comic_resplit' ? (pending.prompt || creation.sourcePrompt) : creation.sourcePrompt,
+                pages: newPages,
+                details: {
+                  teaser: creation.details?.teaser || '',
+                  sources: creation.details?.sources || [],
+                  regeneratedFromId: creation.id,
+                  regenerationMode: pending.mode,
+                  renderJobs: newPages.map((p, idx) => ({
+                    jobId: `${pending.jobId}-p${idx + 1}`,
+                    pageNum: idx + 1,
+                    generator: gen,
+                    role: 'primary',
+                    detail: pending.detail,
+                    size: '420x600',
+                    costUsd: 0.05,
+                    ok: true,
+                  })),
+                  sections: [
+                    {
+                      title: 'Regeneration',
+                      badge: `${newPages.length} pages · ${label}`,
+                      blocks: [
+                        { type: 'kv', items: [['Source comic', creation.id], ['Mode', pending.mode], ['Image model', label]] },
+                      ],
+                    },
+                  ],
+                },
+                estimatedCostUsd: 0.05 * newPages.length,
+                localJobIds: newPages.map((_, idx) => `${pending.jobId}-p${idx + 1}`),
+                seenAtUtc: null,
+                rating: '',
+                replies: [],
+                status: 'published',
+                errorMessage: '',
+              };
+              regeneratedCreationId = newId;
+              creations.unshift(regeneratedCreation);
+              if (!Array.isArray(creation.details.comicRegens)) creation.details.comicRegens = [];
+              creation.details.comicRegens.push({
+                regeneratedCreationId: newId,
+                mode: pending.mode,
+                generator: gen,
+                pageCount: newPages.length,
+                createdAtUtc: regeneratedCreation.createdAtUtc,
+              });
+            } else {
+              const isDesc = pending.mode === 'descriptor';
+              const nextPageNum = creation.pages.length + 1;
+              creation.pages = [
+                ...creation.pages,
+                {
+                  pageNum: nextPageNum,
+                  title: isDesc ? `Descriptor · ${label}` : `Regen · ${label}`,
+                  imageUrl: '/api/jobs/studio-test-comic/images/gpt26-flare/0',
+                  prompt: pending.prompt,
+                  width: 420,
+                  height: 600,
+                  generator: gen,
+                },
+              ];
+              creation.details.renderJobs.push({
+                jobId: pending.jobId,
+                pageNum: nextPageNum,
+                generator: gen,
+                role: isDesc ? 'descriptor' : 'regenerated',
+                sourceImagePageIndex: pending.sourceImagePageIndex,
+                detail: pending.detail,
+                size: '420x600',
+                costUsd: 0.04,
+                ok: true,
+              });
+              if (!creation.imageModels.includes(gen)) creation.imageModels.push(gen);
+              creation.localJobIds.push(pending.jobId);
+            }
             delete creation._pendingRegen;
           }
           return route.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({ ok: true, status: 'succeeded', jobId: regenPollMatch[2], creationId: creation.id, creation }),
+            body: JSON.stringify({
+              ok: true,
+              status: 'succeeded',
+              stage: 'done',
+              stageDetail: regeneratedCreation ? `Published new ${regeneratedCreation.pages.length}-page comic.` : '',
+              jobId: regenPollMatch[2],
+              creationId: creation.id,
+              regeneratedCreationId,
+              regeneratedCreation,
+              creation,
+            }),
           });
         }
         if (url.pathname === '/api/admin/studio/creations' && req.method() === 'GET') {
@@ -1002,7 +1097,62 @@ async function dispatchStageSwipe(page, direction) {
         const unchangedScrollY = await page.evaluate(() => window.scrollY);
         assert.ok(Math.abs(unchangedScrollY - scrollBeforeClose) <= 2, `${run.name}: closing without navigating should preserve scrollY (before=${scrollBeforeClose}, after=${unchangedScrollY}).`);
 
+        // Full-comic regeneration on st-comic-02: defaults to Entire comic (all pages), supports re-split sub-mode,
+        // publishes a new linked 2-page comic at the top of the feed, and updates ✓ done markers on the original comic.
+        await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Regenerate' }).click();
+        const comicRegenBox = page.locator('[data-regen-drawer="st-comic-02"]');
+        await comicRegenBox.waitFor({ state: 'visible' });
+        const comicModeCheck = await comicRegenBox.evaluate((root) => {
+          const bar = root.querySelector('[data-regen-mode-group="st-comic-02"]');
+          const modeBtns = [...root.querySelectorAll('[data-regen-mode-btn]')].map((b) => b.dataset.regenModeBtn);
+          const pageTas = [...root.querySelectorAll('textarea[data-regen-page-prompt]')].map((t) => t.value);
+          const flareOpt = root.querySelector('select[data-regen-model="st-comic-02"] option[value="gpt26-flare"]');
+          const genBtnText = root.querySelector('button.studio-btn-primary')?.textContent?.trim() || '';
+          return {
+            activeMode: bar?.dataset.activeMode || '',
+            modeBtns,
+            pageTas,
+            flareDone: flareOpt?.dataset.alreadyDone || '',
+            genBtnText,
+          };
+        });
+        assert.equal(comicModeCheck.activeMode, 'comic_all_pages', `${run.name}: comic Regenerate should default to comic_all_pages.`);
+        assert.deepEqual(comicModeCheck.modeBtns, ['comic', 'base', 'descriptor'], `${run.name}: comic Regenerate shows 3-button toggle bar.`);
+        assert.equal(comicModeCheck.pageTas.length, 2, `${run.name}: comic_all_pages renders editable prompts for all 2 core pages.`);
+        assert.ok(comicModeCheck.pageTas[0].includes('sodium lamps') && comicModeCheck.pageTas[1].includes('bay fog'));
+        assert.equal(comicModeCheck.flareDone, '1', `${run.name}: gpt26-flare should be marked ✓ done for full comic.`);
+        assert.equal(comicModeCheck.genBtnText, 'Generate 2-page comic');
+
+        // Switch to Re-split sub-mode and verify saved Comic Split Instruction + split writer + button label.
+        await comicRegenBox.locator('[data-regen-comic-sub="comic_resplit"]').click();
+        assert.equal(await comicRegenBox.locator('[data-regen-mode-group="st-comic-02"]').getAttribute('data-active-mode'), 'comic_resplit');
+        assert.equal(await comicRegenBox.locator('[data-regen-split-writer="st-comic-02"]').isVisible(), true);
+        assert.ok((await comicRegenBox.locator('[data-regen-split-instruction="st-comic-02"]').inputValue()).includes('silhouette contrast'));
+        assert.equal((await comicRegenBox.locator('button.studio-btn-primary').textContent()).trim(), 'Split & generate comic');
+
+        // Switch back to Keep existing 2 page prompts, edit Page 2, choose google3, and generate the full comic.
+        await comicRegenBox.locator('[data-regen-comic-sub="comic_all_pages"]').click();
+        await comicRegenBox.locator('textarea[data-regen-page-prompt="1"]').fill('Page 2 edited: gantry cranes glowing amber in thick harbor mist.');
+        await comicRegenBox.locator('select[data-regen-model="st-comic-02"]').selectOption('google3');
+        const regenCountBeforeComic = regenRequests.length;
+        await comicRegenBox.locator('button.studio-btn-primary', { hasText: 'Generate 2-page comic' }).click();
+        await page.waitForSelector('#creation-regen-comic-03', { timeout: 10000 });
+        assert.equal(regenRequests.length, regenCountBeforeComic + 1);
+        const comicReq = regenRequests[regenRequests.length - 1];
+        assert.equal(comicReq.mode, 'comic_all_pages');
+        assert.equal(comicReq.generator, 'google3');
+        assert.equal(comicReq.pagePrompts.length, 2);
+        assert.ok(comicReq.pagePrompts[1].prompt.includes('gantry cranes glowing amber'));
+        assert.ok((await page.locator('#creation-regen-comic-03 h2').textContent()).includes('Night Ferry to Alameda (Nano Banana 3)'));
+        assert.equal(await page.locator('#creation-regen-comic-03 .studio-comic-bar').isVisible(), true);
+        // Reopening Regenerate on original st-comic-02 now shows google3 as ✓ done in full-comic mode too.
+        await page.locator('#creation-st-comic-02 .studio-actions button', { hasText: 'Regenerate' }).click();
+        await page.locator('[data-regen-drawer="st-comic-02"]').waitFor({ state: 'visible' });
+        const google3DoneAfter = await page.locator('[data-regen-drawer="st-comic-02"] select[data-regen-model="st-comic-02"] option[value="google3"]').getAttribute('data-already-done');
+        assert.equal(google3DoneAfter, '1', `${run.name}: google3 should now be marked ✓ done on st-comic-02 after full-comic regen.`);
+
         // Feedback completion auto-opened Prompt & reasoning on st-sky-01; Open in composer loads sourcePrompt cleanly.
+        const skySourcePrompt = creations.find((c) => c.id === 'st-sky-01').sourcePrompt;
         assert.equal(await page.locator('#creation-st-sky-01 .studio-actions button', { hasText: 'Prompt & reasoning' }).getAttribute('aria-expanded'), 'true');
         await Promise.all([
           page.waitForURL((u) => !u.pathname.endsWith('studio.html')),
@@ -1011,7 +1161,7 @@ async function dispatchStageSwipe(page, direction) {
         await page.waitForFunction((expected) => {
           const box = document.getElementById('prompt');
           return Boolean(box && box.value === expected);
-        }, creations[0].sourcePrompt, { timeout: 10000 });
+        }, skySourcePrompt, { timeout: 10000 });
         assert.equal((await page.locator('#send-error').textContent()).trim(), '');
         assert.deepEqual(errors, []);
         console.log(`PASS ${run.name}: Studio v5 details, open W:H regen, viewer, and Open in composer.`);

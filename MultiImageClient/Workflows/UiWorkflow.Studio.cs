@@ -25,6 +25,7 @@ namespace MultiImageClient
         private sealed record StudioRatingRequest(string? Rating);
         private sealed record StudioTextBodyRequest(string? Body);
         private sealed record StudioAckRequest(IReadOnlyList<long>? IdeaIds, IReadOnlyList<long>? ReplyIds, string? CreationId);
+        private sealed record StudioRegeneratePagePrompt(string? Title, string? Prompt);
         private sealed record StudioRegenerateRequest(
             string? Prompt,
             string? Generator,
@@ -32,7 +33,116 @@ namespace MultiImageClient
             int? SourcePageNum,
             string? Detail,
             string? Mode = null,
-            int? SourceImagePageIndex = null);
+            int? SourceImagePageIndex = null,
+            IReadOnlyList<StudioRegeneratePagePrompt>? PagePrompts = null,
+            string? SplitWriter = null,
+            string? SplitInstruction = null,
+            string? StyleNote = null);
+
+        private sealed class StudioComicRegenJobState
+        {
+            private readonly object _gate = new();
+
+            public StudioComicRegenJobState(string jobId, string creationId, string mode, string generator, string generatorLabel, int pagesTotal)
+            {
+                JobId = jobId;
+                CreationId = creationId;
+                Mode = mode;
+                Generator = generator;
+                GeneratorLabel = generatorLabel;
+                PagesTotal = pagesTotal;
+                CreatedAtUtc = DateTimeOffset.UtcNow;
+                Status = "running";
+                Stage = mode == "comic_resplit" ? "splitting" : "rendering";
+                StageDetail = mode == "comic_resplit"
+                    ? "Splitting script into comic pages..."
+                    : $"Starting {pagesTotal}-page comic render with {generatorLabel}...";
+            }
+
+            public string JobId { get; }
+            public string CreationId { get; }
+            public string Mode { get; }
+            public string Generator { get; }
+            public string GeneratorLabel { get; }
+            public DateTimeOffset CreatedAtUtc { get; }
+            public string Status { get; private set; }
+            public string Stage { get; private set; }
+            public string StageDetail { get; private set; }
+            public int PagesDone { get; private set; }
+            public int PagesTotal { get; private set; }
+            public string ErrorCode { get; private set; } = "";
+            public string Error { get; private set; } = "";
+            public string RegeneratedCreationId { get; private set; } = "";
+
+            public void SetStage(string stage, string detail, int? pagesTotal = null)
+            {
+                lock (_gate)
+                {
+                    Stage = stage;
+                    StageDetail = detail;
+                    if (pagesTotal.HasValue) PagesTotal = pagesTotal.Value;
+                }
+            }
+
+            public int IncrementPagesDone(string generatorLabel)
+            {
+                lock (_gate)
+                {
+                    PagesDone += 1;
+                    StageDetail = $"Rendered page {PagesDone} / {PagesTotal} with {generatorLabel}...";
+                    return PagesDone;
+                }
+            }
+
+            public void MarkSucceeded(string detail, string regeneratedCreationId)
+            {
+                lock (_gate)
+                {
+                    Status = "succeeded";
+                    Stage = "done";
+                    StageDetail = detail;
+                    RegeneratedCreationId = regeneratedCreationId;
+                }
+            }
+
+            public void MarkFailed(string code, string error)
+            {
+                lock (_gate)
+                {
+                    Status = "failed";
+                    Stage = "failed";
+                    ErrorCode = code;
+                    Error = error;
+                    StageDetail = error;
+                }
+            }
+
+            public object ToStatusJson(StudioCreation? creation, StudioCreation? regeneratedCreation)
+            {
+                lock (_gate)
+                {
+                    return new
+                    {
+                        ok = Status != "failed",
+                        status = Status,
+                        mode = Mode,
+                        jobId = JobId,
+                        creationId = CreationId,
+                        generator = Generator,
+                        generatorLabel = GeneratorLabel,
+                        stage = Stage,
+                        stageDetail = StageDetail,
+                        pagesDone = PagesDone,
+                        pagesTotal = PagesTotal,
+                        code = ErrorCode,
+                        error = Error,
+                        regeneratedCreationId = RegeneratedCreationId,
+                        regeneratedCreation,
+                        creation,
+                    };
+                }
+            }
+        }
 
         public static bool IsStudioBearerTokenValid(string? authorizationHeader, string? configuredToken)
         {
@@ -136,6 +246,7 @@ namespace MultiImageClient
             bool allowEmptyArchiveCreator = false)
         {
             var feedbackJobs = new ConcurrentDictionary<string, StudioFeedbackJobState>(StringComparer.Ordinal);
+            var comicRegenJobs = new ConcurrentDictionary<string, StudioComicRegenJobState>(StringComparer.Ordinal);
 
             app.MapGet("/api/admin/studio/creations", (
                 HttpContext ctx,
@@ -414,9 +525,10 @@ namespace MultiImageClient
                     return RejectStudio(ctx, 404, "creation_not_found", "Image creation not found.");
 
                 var modeRaw = (req.Mode ?? "base").Trim().ToLowerInvariant();
-                if (modeRaw is not ("base" or "descriptor"))
-                    return RejectStudio(ctx, 400, "invalid_mode", "mode must be 'base' or 'descriptor'.");
+                if (modeRaw is not ("base" or "descriptor" or "comic_all_pages" or "comic_resplit"))
+                    return RejectStudio(ctx, 400, "invalid_mode", "mode must be 'base', 'descriptor', 'comic_all_pages', or 'comic_resplit'.");
                 var isDescriptor = string.Equals(modeRaw, "descriptor", StringComparison.Ordinal);
+                var isFullComic = modeRaw is "comic_all_pages" or "comic_resplit";
 
                 var generator = (req.Generator ?? "").Trim();
                 if (generator.Length == 0)
@@ -427,6 +539,306 @@ namespace MultiImageClient
                     return RejectStudio(ctx, 400, "unavailable_generator", $"{generator} is unavailable: {runner.DescribeAvailabilityProblem(generator)}");
                 if (isDescriptor && !UiJobRunner.IsImageCapable(generator))
                     return RejectStudio(ctx, 400, "generator_not_image_capable", $"{GeneratorPresentation.UiDisplayName(generator)} does not support image-to-image editing required for Descriptor takes.");
+
+                var shape = (req.Shape ?? "").Trim().ToLowerInvariant();
+                if (shape.Length == 0)
+                    return RejectStudio(ctx, 400, "missing_shape", "shape is required (positive integer W:H or auto).");
+                if (!UiShapeMapping.IsKnownShape(shape))
+                    return RejectStudio(ctx, 400, "unknown_shape", $"Unknown shape '{shape}'. Expected positive integer W:H or one of: {string.Join(", ", UiShapeMapping.Shapes)}.");
+
+                var detail = (req.Detail ?? "").Trim().ToLowerInvariant();
+                if (detail.Length == 0)
+                    return RejectStudio(ctx, 400, "missing_detail", $"detail is required ({string.Join(", ", UiShapeMapping.Details)}).");
+                if (!UiShapeMapping.IsKnownDetail(detail))
+                    return RejectStudio(ctx, 400, "invalid_detail", $"detail must be {string.Join(", ", UiShapeMapping.Details)}.");
+
+                if (isFullComic)
+                {
+                    var genDisplay = GeneratorPresentation.UiDisplayName(generator);
+                    var maxPageChars = UiJobRunner.MaxPromptCharsFor(generator, imageSent: false);
+                    var validatedPagePrompts = new List<(string Title, string Prompt)>();
+                    ManagerDefinition? splitDef = null;
+                    var sourceScript = "";
+                    var splitInstruction = "";
+                    var styleNote = (req.StyleNote ?? "").Trim();
+
+                    if (string.Equals(modeRaw, "comic_all_pages", StringComparison.Ordinal))
+                    {
+                        if (req.PagePrompts == null || req.PagePrompts.Count == 0)
+                            return RejectStudio(ctx, 400, "missing_page_prompts", "At least one page prompt is required to regenerate the entire comic.");
+                        for (var i = 0; i < req.PagePrompts.Count; i++)
+                        {
+                            var pp = req.PagePrompts[i];
+                            var cleanP = UiJobRunner.PromptFromFormField(pp?.Prompt ?? "");
+                            if (cleanP.Length == 0)
+                                return RejectStudio(ctx, 400, "missing_page_prompt", $"Page {i + 1} prompt cannot be empty.");
+                            if (maxPageChars.HasValue && cleanP.EnumerateRunes().Count() > maxPageChars.Value)
+                            {
+                                return RejectStudio(
+                                    ctx,
+                                    400,
+                                    "prompt_too_long",
+                                    $"Page {i + 1} prompt has {cleanP.EnumerateRunes().Count():N0} characters; {genDisplay} accepts at most {maxPageChars.Value:N0}.");
+                            }
+                            var cleanT = (pp?.Title ?? "").Trim();
+                            validatedPagePrompts.Add((cleanT.Length > 0 ? cleanT : $"Page {i + 1}", cleanP));
+                        }
+                    }
+                    else
+                    {
+                        sourceScript = UiJobRunner.PromptFromFormField(req.Prompt ?? "");
+                        if (sourceScript.Length == 0)
+                            return RejectStudio(ctx, 400, "missing_prompt", "Source comic script/prompt is required to re-split.");
+                        splitInstruction = (req.SplitInstruction ?? "").Trim();
+                        if (splitInstruction.Length == 0)
+                            return RejectStudio(ctx, 400, "missing_split_instruction", "Comic split instruction is required to re-split.");
+                        var splitRaw = (req.SplitWriter ?? "").Trim();
+                        splitDef = ManagerCatalog.FindByKeyOrModel(splitRaw);
+                        if (splitDef == null)
+                            return RejectStudio(ctx, 400, "invalid_split_writer", $"Unknown comic split writer '{splitRaw}'.");
+                        var splitProb = ManagerCatalog.DescribeAvailabilityProblem(splitDef, settings);
+                        if (splitProb != null)
+                            return RejectStudio(ctx, 400, "unavailable_split_writer", $"Comic split writer {splitDef.Label} is unavailable: {splitProb}");
+                    }
+
+                    if (comicRegenJobs.Count > 100)
+                    {
+                        var cutoff = DateTimeOffset.UtcNow.AddHours(-24);
+                        foreach (var kv in comicRegenJobs)
+                        {
+                            if (kv.Value.Status != "running" && kv.Value.CreatedAtUtc < cutoff)
+                                comicRegenJobs.TryRemove(kv.Key, out _);
+                        }
+                    }
+
+                    var comicJobId = $"cregen-{Guid.NewGuid():N}"[..19];
+                    var comicState = new StudioComicRegenJobState(
+                        comicJobId,
+                        creation.Id,
+                        modeRaw,
+                        generator,
+                        genDisplay,
+                        validatedPagePrompts.Count);
+                    comicRegenJobs[comicJobId] = comicState;
+
+                    var comicAuthUser = ctx.Items["micUser"] as string ?? "";
+                    var comicCreatedBy = string.IsNullOrWhiteSpace(comicAuthUser) ? "studio-regen" : comicAuthUser;
+                    var sourceCreation = creation;
+
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var pagesToRender = new List<(string Title, string Prompt)>(validatedPagePrompts);
+                            var resolvedShape = shape;
+                            var splitCostUsd = 0.0;
+                            var splitSummary = "";
+                            var usedSplitWriterKey = sourceCreation.SplitWriterModel;
+
+                            if (string.Equals(modeRaw, "comic_resplit", StringComparison.Ordinal))
+                            {
+                                comicState.SetStage("splitting", $"{splitDef!.Label} splitting comic script into pages...");
+                                var partBudget = maxPageChars ?? PromptSplit.DefaultUnconstrainedPartBudget;
+                                var splitMsg = PromptSplit.BuildUserMessage(
+                                    splitInstruction,
+                                    styleNote,
+                                    partBudget,
+                                    sourceScript,
+                                    shape,
+                                    imageAttached: false);
+                                var splitClient = ManagerCatalog.Build(splitDef, settings, expectJson: true);
+                                var splitOutcome = await PromptSplit.RequestAsync(splitClient, splitMsg, partBudget, splitDef.Label, CancellationToken.None);
+                                splitCostUsd = (double)(ManagerCatalog.EstimateCostUsd(splitDef, splitOutcome.InputTokens, splitOutcome.OutputTokens, DateTimeOffset.UtcNow) ?? 0m);
+                                if (!string.IsNullOrWhiteSpace(splitOutcome.Error) || splitOutcome.Plan == null || splitOutcome.Plan.Parts.Count == 0)
+                                {
+                                    throw new InvalidOperationException($"Comic split via {splitDef.Label} failed: {splitOutcome.Error ?? "no split pages returned"}.");
+                                }
+                                var splitPlan = splitOutcome.Plan;
+                                resolvedShape = shape != "auto" ? shape : (splitPlan.SuggestedShape ?? "").Trim();
+                                if (string.IsNullOrWhiteSpace(resolvedShape) || !UiShapeMapping.IsKnownShape(resolvedShape))
+                                {
+                                    throw new InvalidOperationException($"Comic split via {splitDef.Label} returned invalid suggested shape '{splitPlan.SuggestedShape}'.");
+                                }
+                                pagesToRender = splitPlan.Parts.Select(p => (p.Title, p.Prompt)).ToList();
+                                splitSummary = $"{splitPlan.ImageCount} pages · shape {resolvedShape} — {splitPlan.Reason}";
+                                usedSplitWriterKey = splitDef.Key;
+                            }
+
+                            var totalPages = pagesToRender.Count;
+                            comicState.SetStage("rendering", $"Rendering {totalPages}-page comic with {genDisplay}...", pagesTotal: totalPages);
+
+                            var pageSlots = new (string JobId, string ImageUrl, string Size, int? Width, int? Height, double CostUsd)[totalPages];
+                            using var gate = new SemaphoreSlim(Math.Max(1, runner.MaxPendingJobs));
+                            var pageTasks = new Task[totalPages];
+                            for (var pIdx = 0; pIdx < totalPages; pIdx++)
+                            {
+                                var capturedIdx = pIdx;
+                                var capturedPrompt = pagesToRender[capturedIdx].Prompt;
+                                pageTasks[capturedIdx] = Task.Run(async () =>
+                                {
+                                    await gate.WaitAsync();
+                                    try
+                                    {
+                                        var rendered = await RunStudioFeedbackRenderJobAsync(
+                                            capturedPrompt,
+                                            generator,
+                                            resolvedShape,
+                                            detail,
+                                            comicAuthUser,
+                                            comicCreatedBy,
+                                            jobs,
+                                            runner,
+                                            activeJobs,
+                                            community,
+                                            promptArchive,
+                                            allowEmptyArchiveCreator);
+                                        pageSlots[capturedIdx] = rendered;
+                                        comicState.IncrementPagesDone(genDisplay);
+                                    }
+                                    finally
+                                    {
+                                        gate.Release();
+                                    }
+                                });
+                            }
+                            await Task.WhenAll(pageTasks);
+
+                            var renderedPages = new List<StudioPageInput>(totalPages);
+                            var localJobIds = new List<string>(totalPages);
+                            var renderJobsMeta = new List<object>(totalPages);
+                            var renderCostTotal = 0.0;
+                            for (var pIdx = 0; pIdx < totalPages; pIdx++)
+                            {
+                                var slot = pageSlots[pIdx];
+                                renderCostTotal += slot.CostUsd;
+                                localJobIds.Add(slot.JobId);
+                                renderedPages.Add(new StudioPageInput(
+                                    PageNum: pIdx + 1,
+                                    Title: pagesToRender[pIdx].Title,
+                                    ImageUrl: slot.ImageUrl,
+                                    Prompt: pagesToRender[pIdx].Prompt,
+                                    Width: slot.Width,
+                                    Height: slot.Height,
+                                    Generator: generator));
+                                renderJobsMeta.Add(new
+                                {
+                                    jobId = slot.JobId,
+                                    generator,
+                                    role = "comic-page",
+                                    pageNum = pIdx + 1,
+                                    detail,
+                                    shape = resolvedShape,
+                                    size = slot.Size,
+                                    costUsd = Math.Round(slot.CostUsd, 4),
+                                    ok = true,
+                                });
+                            }
+
+                            var origTeaser = "";
+                            object origSources = Array.Empty<object>();
+                            if (sourceCreation.Details.HasValue && sourceCreation.Details.Value.ValueKind == JsonValueKind.Object)
+                            {
+                                var detEl = sourceCreation.Details.Value;
+                                if (detEl.TryGetProperty("teaser", out var tEl) && tEl.ValueKind == JsonValueKind.String)
+                                    origTeaser = tEl.GetString() ?? "";
+                                if (detEl.TryGetProperty("sources", out var sEl) && sEl.ValueKind == JsonValueKind.Array)
+                                    origSources = sEl.Clone();
+                            }
+
+                            var nowUtc = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+                            var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+                            var newCreationId = $"regen-{stamp}-{Guid.NewGuid().ToString("N")[..6]}";
+                            var newTitle = $"{sourceCreation.Title} · {genDisplay}";
+                            var totalCost = Math.Round(splitCostUsd + renderCostTotal, 4);
+
+                            var prepRows = new List<string[]>
+                            {
+                                new[] { "Triggered by", $"studio full-comic regenerate ({comicCreatedBy})" },
+                                new[] { "Regenerated from", $"{sourceCreation.Title} ({sourceCreation.Id})" },
+                                new[] { "Regeneration mode", modeRaw == "comic_resplit" ? "Re-split from source script" : "Re-render existing page prompts" },
+                                new[] { "Generator", $"{genDisplay} ({generator})" },
+                                new[] { "Render detail", detail },
+                                new[] { "Aspect ratio", resolvedShape },
+                            };
+                            if (splitDef != null)
+                            {
+                                prepRows.Add(new[] { "Comic split writer", $"{splitDef.Label} ({splitDef.Key})" });
+                                prepRows.Add(new[] { "Split plan", splitSummary });
+                            }
+
+                            var promptBlocks = new List<object>();
+                            if (!string.IsNullOrWhiteSpace(styleNote))
+                                promptBlocks.Add(new { type = "text", label = "Style Note", text = styleNote });
+                            if (!string.IsNullOrWhiteSpace(splitInstruction))
+                                promptBlocks.Add(new { type = "text", label = "Comic Split Instruction", text = splitInstruction });
+                            var finalSourcePrompt = string.IsNullOrWhiteSpace(sourceScript) ? sourceCreation.SourcePrompt : sourceScript;
+                            if (!string.IsNullOrWhiteSpace(finalSourcePrompt))
+                                promptBlocks.Add(new { type = "code", label = "Source Prompt", text = finalSourcePrompt });
+
+                            var newDetailsObj = new
+                            {
+                                teaser = origTeaser,
+                                sources = origSources,
+                                regeneratedFromId = sourceCreation.Id,
+                                renderJobs = renderJobsMeta,
+                                sections = new object[]
+                                {
+                                    new
+                                    {
+                                        title = "Preparation & Random Choices",
+                                        badge = $"Regenerated from {sourceCreation.Id}",
+                                        blocks = new object[]
+                                        {
+                                            new { type = "kv", items = prepRows },
+                                        },
+                                    },
+                                    new
+                                    {
+                                        title = "Prompt & Style",
+                                        badge = $"comic ({totalPages}p)",
+                                        blocks = promptBlocks,
+                                    },
+                                },
+                            };
+
+                            var upsert = new StudioCreationUpsert(
+                                Id: newCreationId,
+                                CreatedAtUtc: nowUtc,
+                                Title: newTitle,
+                                Kind: "comic",
+                                StyleLabel: sourceCreation.StyleLabel,
+                                AuthorModel: sourceCreation.AuthorModel,
+                                ImageModels: new[] { generator },
+                                SplitWriterModel: usedSplitWriterKey,
+                                StudioNote: sourceCreation.StudioNote,
+                                SourcePrompt: finalSourcePrompt,
+                                Pages: renderedPages,
+                                EstimatedCostUsd: totalCost,
+                                LocalJobIds: localJobIds,
+                                Details: JsonSerializer.SerializeToElement(newDetailsObj));
+                            studio.UpsertCreation(upsert);
+                            studio.RecordLinkedComicRegen(sourceCreation.Id, new
+                            {
+                                regeneratedCreationId = newCreationId,
+                                generator,
+                                mode = modeRaw,
+                                pageCount = totalPages,
+                                createdAtUtc = nowUtc,
+                                costUsd = totalCost,
+                            });
+                            Logger.Log($"UI studio full-comic regen ({modeRaw}): published '{newCreationId}' ({totalPages} pages on {generator}, ${totalCost:F4}) from '{sourceCreation.Id}'.");
+                            comicState.MarkSucceeded($"Published {totalPages}-page comic '{newTitle}'.", newCreationId);
+                        }
+                        catch (Exception ex)
+                        {
+                            Logger.Log($"UI studio full-comic regen '{comicJobId}' ({modeRaw}) from '{sourceCreation.Id}' failed: {ex}");
+                            comicState.MarkFailed("comic_regen_failed", ex.Message);
+                        }
+                    });
+
+                    Logger.Log($"UI studio full-comic regen ({modeRaw}): started '{comicJobId}' ({generator}, shape={shape}, pages={validatedPagePrompts.Count}) for '{creation.Id}'.");
+                    return Results.Json(comicState.ToStatusJson(creation, null), statusCode: 202);
+                }
 
                 var prompt = UiJobRunner.PromptFromFormField(req.Prompt ?? "");
                 if (prompt.Length == 0)
@@ -440,18 +852,6 @@ namespace MultiImageClient
                         "prompt_too_long",
                         $"Prompt has {prompt.EnumerateRunes().Count():N0} characters; {GeneratorPresentation.UiDisplayName(generator)} accepts at most {maxChars.Value:N0}.");
                 }
-
-                var shape = (req.Shape ?? "").Trim().ToLowerInvariant();
-                if (shape.Length == 0)
-                    return RejectStudio(ctx, 400, "missing_shape", "shape is required (positive integer W:H or auto).");
-                if (!UiShapeMapping.IsKnownShape(shape))
-                    return RejectStudio(ctx, 400, "unknown_shape", $"Unknown shape '{shape}'. Expected positive integer W:H or one of: {string.Join(", ", UiShapeMapping.Shapes)}.");
-
-                var detail = (req.Detail ?? "").Trim().ToLowerInvariant();
-                if (detail.Length == 0)
-                    return RejectStudio(ctx, 400, "missing_detail", $"detail is required ({string.Join(", ", UiShapeMapping.Details)}).");
-                if (!UiShapeMapping.IsKnownDetail(detail))
-                    return RejectStudio(ctx, 400, "invalid_detail", $"detail must be {string.Join(", ", UiShapeMapping.Details)}.");
 
                 if (req.SourcePageNum.HasValue && req.SourcePageNum.Value <= 0)
                     return RejectStudio(ctx, 400, "invalid_source_page_num", "sourcePageNum must be >= 1 when specified.");
@@ -637,6 +1037,15 @@ namespace MultiImageClient
                 var cleanJobId = (jobId ?? "").Trim();
                 if (cleanJobId.Length == 0 || cleanJobId.Length > 64)
                     return RejectStudio(ctx, 400, "invalid_job_id", "Invalid job id.");
+
+                if (comicRegenJobs.TryGetValue(cleanJobId, out var comicState)
+                    && string.Equals(comicState.CreationId, creation.Id, StringComparison.Ordinal))
+                {
+                    StudioCreation? regenCreation = null;
+                    if (!string.IsNullOrWhiteSpace(comicState.RegeneratedCreationId))
+                        regenCreation = studio.GetCreation(comicState.RegeneratedCreationId);
+                    return Results.Json(comicState.ToStatusJson(creation, regenCreation));
+                }
 
                 if (creation.LocalJobIds.Contains(cleanJobId, StringComparer.Ordinal))
                 {

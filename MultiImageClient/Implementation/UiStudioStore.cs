@@ -1185,6 +1185,74 @@ namespace MultiImageClient
             return GetCreation(cleanId);
         }
 
+        public StudioCreation? RecordLinkedComicRegen(
+            string sourceCreationId,
+            object regenRecord)
+        {
+            var cleanId = ValidateCreationId(sourceCreationId);
+            if (regenRecord == null)
+                throw new InvalidDataException("regenRecord is required.");
+
+            lock (_writeGate)
+            {
+                using var conn = OpenConnection();
+                VerifySchemaVersion(conn);
+                using var tx = conn.BeginTransaction();
+
+                string detailsJson;
+                using (var readCmd = conn.CreateCommand())
+                {
+                    readCmd.Transaction = tx;
+                    readCmd.CommandText =
+                        """
+                        SELECT details_json
+                        FROM studio_creations
+                        WHERE id = @id
+                        LIMIT 1;
+                        """;
+                    readCmd.Parameters.AddWithValue("@id", cleanId);
+                    using var r = readCmd.ExecuteReader();
+                    if (!r.Read())
+                        return null;
+                    detailsJson = r.GetString(0);
+                }
+
+                var detailsObj = ParseDetailsObject(detailsJson);
+                var list = new List<JsonElement>();
+                if (detailsObj.TryGetValue("comicRegens", out var existingObj))
+                {
+                    if (existingObj is not JsonElement existingEl || existingEl.ValueKind != JsonValueKind.Array)
+                        throw new InvalidDataException("Stored details.comicRegens must be a JSON array.");
+                    foreach (var item in existingEl.EnumerateArray())
+                        list.Add(item.Clone());
+                }
+                var recEl = JsonSerializer.SerializeToElement(regenRecord);
+                if (recEl.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("comicRegens entry must be a JSON object.");
+                list.Add(recEl);
+                detailsObj["comicRegens"] = list;
+                var updatedDetailsJson = JsonSerializer.Serialize(detailsObj);
+
+                using (var upd = conn.CreateCommand())
+                {
+                    upd.Transaction = tx;
+                    upd.CommandText =
+                        """
+                        UPDATE studio_creations
+                        SET details_json = @details
+                        WHERE id = @id;
+                        """;
+                    upd.Parameters.AddWithValue("@details", updatedDetailsJson);
+                    upd.Parameters.AddWithValue("@id", cleanId);
+                    upd.ExecuteNonQuery();
+                }
+
+                tx.Commit();
+            }
+
+            return GetCreation(cleanId);
+        }
+
         private static Dictionary<string, object?> ParseDetailsObject(string existingJson)
         {
             var detailsObj = new Dictionary<string, object?>(StringComparer.Ordinal);

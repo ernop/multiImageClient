@@ -1021,6 +1021,50 @@
     gap: 6px;
     margin-bottom: 6px;
   }
+  .studio-regen-mode-bar.is-three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .studio-regen-submode-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .studio-regen-resplit-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .studio-comic-page-prompts {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .studio-comic-page-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--card);
+  }
+  .studio-comic-page-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--ink);
+  }
+  .studio-comic-page-ta {
+    min-height: 112px;
+    resize: vertical;
+    line-height: 1.4;
+  }
   .studio-regen-mode-btn {
     display: flex;
     flex-direction: column;
@@ -1259,6 +1303,6 @@
 
 <script src="telemetry.js?v=20261126"></script>
 <script src="viewer.js?v=20261217-clean-stage"></script>
-<script src="studio.js?v=20261225-v11"></script>
+<script src="studio.js?v=20261225-v12"></script>
 </body>
 </html>

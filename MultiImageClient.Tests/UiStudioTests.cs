@@ -817,6 +817,107 @@ public sealed class UiStudioTests
             Assert.Contains("no_source_image", await r.Content.ReadAsStringAsync());
         }
 
+        // 5. Full-comic regeneration validation fails closed on missing page prompts, blank page prompt, missing split instruction, and unknown split writer
+        store.UpsertCreation(SampleCreation("st-comic-regen-1", "comic", 2));
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations/st-comic-regen-1/regenerate"))
+        {
+            req.Headers.Add("X-Mic-Manage", "1");
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(new { mode = "comic_all_pages", generator = "google3", shape = "auto", detail = "high", pagePrompts = Array.Empty<object>() }),
+                Encoding.UTF8,
+                "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Contains("missing_page_prompts", await r.Content.ReadAsStringAsync());
+        }
+
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations/st-comic-regen-1/regenerate"))
+        {
+            req.Headers.Add("X-Mic-Manage", "1");
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    mode = "comic_all_pages",
+                    generator = "google3",
+                    shape = "auto",
+                    detail = "high",
+                    pagePrompts = new object[]
+                    {
+                        new { title = "Page 1", prompt = "Opening seawall frame" },
+                        new { title = "Page 2", prompt = "   " },
+                    },
+                }),
+                Encoding.UTF8,
+                "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Contains("missing_page_prompt", await r.Content.ReadAsStringAsync());
+        }
+
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations/st-comic-regen-1/regenerate"))
+        {
+            req.Headers.Add("X-Mic-Manage", "1");
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    mode = "comic_resplit",
+                    generator = "google3",
+                    shape = "auto",
+                    detail = "high",
+                    prompt = "Two-page seawall story",
+                    splitInstruction = "   ",
+                    splitWriter = ManagerCatalog.KeyGemini4Neon,
+                }),
+                Encoding.UTF8,
+                "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Contains("missing_split_instruction", await r.Content.ReadAsStringAsync());
+        }
+
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations/st-comic-regen-1/regenerate"))
+        {
+            req.Headers.Add("X-Mic-Manage", "1");
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    mode = "comic_resplit",
+                    generator = "google3",
+                    shape = "auto",
+                    detail = "high",
+                    prompt = "Two-page seawall story",
+                    splitInstruction = "Keep two quiet pages.",
+                    splitWriter = "manager-does-not-exist",
+                }),
+                Encoding.UTF8,
+                "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Contains("invalid_split_writer", await r.Content.ReadAsStringAsync());
+        }
+
+        // 6. Store.RecordLinkedComicRegen records linked comic runs atomically without altering original pages or cost
+        var beforeLink = store.GetCreation("st-comic-regen-1")!;
+        var linked = store.RecordLinkedComicRegen(
+            "st-comic-regen-1",
+            new
+            {
+                regeneratedCreationId = "regen-20261225-033500-abcdef",
+                mode = "comic_all_pages",
+                generator = "google3",
+                pageCount = 2,
+                createdAtUtc = "2026-12-25T03:35:00Z",
+            });
+        Assert.NotNull(linked);
+        Assert.Equal(beforeLink.Pages.Count, linked!.Pages.Count);
+        Assert.Equal(beforeLink.EstimatedCostUsd, linked.EstimatedCostUsd);
+        Assert.True(linked.Details.HasValue);
+        var comicRegensEl = linked.Details!.Value.GetProperty("comicRegens");
+        Assert.Equal(1, comicRegensEl.GetArrayLength());
+        Assert.Equal("regen-20261225-033500-abcdef", comicRegensEl[0].GetProperty("regeneratedCreationId").GetString());
+        Assert.Equal("google3", comicRegensEl[0].GetProperty("generator").GetString());
+        Assert.Null(store.RecordLinkedComicRegen("no-such-comic", new { regeneratedCreationId = "x" }));
+
         await app.StopAsync();
     }
 }

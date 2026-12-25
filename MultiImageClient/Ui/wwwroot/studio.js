@@ -476,9 +476,79 @@
     return t.startsWith("descriptor") || t.includes(" descriptor");
   }
 
+  function isSinglePageRegenTake(creation, page, idx) {
+    const rj = findRenderJobForPage(creation, page, idx);
+    if (rj?.role === "regenerated" || rj?.role === "feedback-revised") return true;
+    const t = String(page?.title || "").trim().toLowerCase();
+    return t.startsWith("regen ·") || /^page\s+\d+\s+regen\b/i.test(t);
+  }
+
+  function getComicCorePages(creation) {
+    const pages = Array.isArray(creation?.pages) ? creation.pages : [];
+    const core = [];
+    for (let i = 0; i < pages.length; i++) {
+      const p = pages[i];
+      if (!isDescriptorPage(creation, p, i) && !isSinglePageRegenTake(creation, p, i)) {
+        core.push(p);
+      }
+    }
+    return core.length > 0 ? core : pages;
+  }
+
+  function findSavedPromptStyleField(creation, labelMatch) {
+    const details = getDetails(creation);
+    const needle = String(labelMatch || "").toLowerCase();
+    for (const sec of (Array.isArray(details.sections) ? details.sections : [])) {
+      if (!sec || !Array.isArray(sec.blocks)) continue;
+      for (const blk of sec.blocks) {
+        if (!blk || (blk.type !== "text" && blk.type !== "code")) continue;
+        const lbl = String(blk.label || "").toLowerCase();
+        if (lbl.includes(needle) && String(blk.text || "").trim()) {
+          return String(blk.text).trim();
+        }
+      }
+    }
+    return "";
+  }
+
+  function isFullComicMode(mode) {
+    return mode === "comic_all_pages" || mode === "comic_resplit";
+  }
+
   function getDoneGeneratorCounts(creation, mode) {
     const counts = new Map();
     const pages = Array.isArray(creation?.pages) ? creation.pages : [];
+    if (isFullComicMode(mode)) {
+      const corePages = getComicCorePages(creation);
+      const origGens = new Set();
+      for (const p of corePages) {
+        const g = String(p?.generator || "").trim();
+        if (g) origGens.add(g);
+      }
+      for (const g of origGens) {
+        counts.set(g, (counts.get(g) || 0) + 1);
+      }
+      const details = getDetails(creation);
+      const recordedIds = new Set();
+      for (const rec of (Array.isArray(details.comicRegens) ? details.comicRegens : [])) {
+        if (!rec || typeof rec !== "object") continue;
+        const g = String(rec.generator || "").trim();
+        const rid = String(rec.regeneratedCreationId || "").trim();
+        if (rid) recordedIds.add(rid);
+        if (g) counts.set(g, (counts.get(g) || 0) + 1);
+      }
+      for (const other of (state.creations || [])) {
+        if (!other || other.id === creation?.id || recordedIds.has(other.id)) continue;
+        const od = getDetails(other);
+        if (od?.regeneratedFromId === creation?.id) {
+          for (const g of (Array.isArray(other.imageModels) ? other.imageModels : [])) {
+            const clean = String(g || "").trim();
+            if (clean) counts.set(clean, (counts.get(clean) || 0) + 1);
+          }
+        }
+      }
+      return counts;
+    }
     const wantDesc = mode === "descriptor";
     for (let i = 0; i < pages.length; i++) {
       const p = pages[i];
@@ -502,18 +572,8 @@
         return String(pages[i].prompt).trim();
       }
     }
-    const details = getDetails(creation);
-    for (const sec of (Array.isArray(details.sections) ? details.sections : [])) {
-      if (!sec || !Array.isArray(sec.blocks)) continue;
-      for (const blk of sec.blocks) {
-        if (!blk || (blk.type !== "text" && blk.type !== "code")) continue;
-        const lbl = String(blk.label || "").toLowerCase();
-        if (lbl.includes("descriptor") && String(blk.text || "").trim()) {
-          return String(blk.text).trim();
-        }
-      }
-    }
-    return DEFAULT_DESCRIPTOR_STARTER_PROMPT;
+    const saved = findSavedPromptStyleField(creation, "descriptor");
+    return saved || DEFAULT_DESCRIPTOR_STARTER_PROMPT;
   }
 
   function findDefaultSourceImagePageIndex(creation, activePageIdx) {
@@ -544,9 +604,20 @@
     if (existing && existing.running) return existing;
     if (existing && !forceReset && existing.sourceItemId === itemId) return existing;
 
+    const isComic = creation.kind === "comic";
+    const corePages = isComic ? getComicCorePages(creation) : pages;
     const activePage = pages[idx] || null;
     const activeIsDesc = Boolean(activePage && isDescriptorPage(creation, activePage, idx));
-    const initialMode = activeIsDesc && pages.length > 0 ? "descriptor" : "base";
+
+    let initialMode = "base";
+    if (activeIsDesc && pages.length > 0) {
+      initialMode = "descriptor";
+    } else if (isComic && corePages.length > 0) {
+      initialMode = "comic_all_pages";
+    } else if (isComic) {
+      initialMode = "comic_resplit";
+    }
+
     const available = state.imageGenerators || [];
     const modeGens = initialMode === "descriptor" ? available.filter((g) => g.imageCapable) : available;
     const defaultGen = activePage?.generator && modeGens.some((g) => g.key === activePage.generator)
@@ -556,12 +627,28 @@
       ? String(activePage.prompt || "")
       : String(creation.sourcePrompt || "");
     const defaultDescPrompt = findSavedDescriptorPrompt(creation, idx);
-    const defaultPrompt = initialMode === "descriptor" ? defaultDescPrompt : defaultBasePrompt;
-    const sourcePageNum = creation.kind === "comic" && activePage ? (activePage.pageNum ?? (idx + 1)) : null;
+    const defaultPagePrompts = corePages.map((p, i) => ({
+      title: String(p?.title || `Page ${i + 1}`).trim() || `Page ${i + 1}`,
+      prompt: String(p?.prompt || ""),
+    }));
+    const defaultComicScript = String(creation.sourcePrompt || "");
+    const defaultSplitInstruction = findSavedPromptStyleField(creation, "split instruction")
+      || `${Math.max(2, corePages.length)} pages, consistent character designs and visual style across every page.`;
+    const defaultStyleNote = findSavedPromptStyleField(creation, "style note") || String(creation.styleLabel || "");
+    const availAssistants = (state.assistantModels || []).filter((m) => m.available);
+    const defaultSplitWriter = findAvailableAssistantKey(creation.splitWriterModel)
+      || findAvailableAssistantKey(creation.authorModel)
+      || (availAssistants[0]?.key || "");
+
+    const defaultPrompt = initialMode === "descriptor"
+      ? defaultDescPrompt
+      : (initialMode === "comic_resplit" ? defaultComicScript : defaultBasePrompt);
+    const sourcePageNum = isComic && activePage ? (activePage.pageNum ?? (idx + 1)) : null;
     const sourceImagePageIndex = findDefaultSourceImagePageIndex(creation, idx);
 
     const draft = {
       mode: initialMode,
+      comicSubMode: initialMode === "comic_resplit" ? "comic_resplit" : "comic_all_pages",
       generator: defaultGen,
       shape: "auto",
       detail: "high",
@@ -571,6 +658,15 @@
       defaultBasePrompt,
       descriptorPrompt: defaultDescPrompt,
       defaultDescriptorPrompt: defaultDescPrompt,
+      comicScriptPrompt: defaultComicScript,
+      defaultComicScriptPrompt: defaultComicScript,
+      splitInstruction: defaultSplitInstruction,
+      defaultSplitInstruction,
+      styleNote: defaultStyleNote,
+      defaultStyleNote,
+      splitWriter: defaultSplitWriter,
+      pagePrompts: defaultPagePrompts.map((p) => ({ ...p })),
+      defaultPagePrompts: defaultPagePrompts.map((p) => ({ ...p })),
       sourcePageNum,
       sourceImagePageIndex,
       sourceItemId: itemId,
@@ -578,6 +674,7 @@
       statusText: "",
       statusKind: "",
       error: "",
+      regeneratedCreationId: "",
     };
     state.regenDraftByCreation.set(creation.id, draft);
     return draft;
@@ -1171,29 +1268,65 @@
     const draft = ensureRegenDraft(creation, pageIdx, { forceReset: false });
     if (!draft) return root;
 
+    const isComic = creation.kind === "comic";
     const pages = Array.isArray(creation.pages) ? creation.pages : [];
     const hasPages = pages.length > 0;
+    const hasComicPages = Array.isArray(draft.pagePrompts) && draft.pagePrompts.length > 0;
     const available = state.imageGenerators || [];
+    const availAssistants = (state.assistantModels || []).filter((m) => m.available);
 
-    // 1. Prominent top segmented toggle: Base image (text-to-image) vs Descriptor image (image-to-image)
-    const modeBar = el("div", "studio-regen-mode-bar");
+    // 1. Prominent top segmented toggle
+    //    - Singles: Base image | Descriptor image
+    //    - Comics:  Entire comic (all N pages) | This page | Descriptor
+    const modeBar = el("div", isComic ? "studio-regen-mode-bar is-three" : "studio-regen-mode-bar");
     modeBar.setAttribute("role", "group");
     modeBar.setAttribute("aria-label", "Regenerate output type");
     modeBar.dataset.regenModeGroup = creation.id;
     modeBar.dataset.activeMode = draft.mode;
 
+    let btnComic = null;
+    if (isComic) {
+      btnComic = el("button", "studio-regen-mode-btn");
+      btnComic.type = "button";
+      btnComic.dataset.regenModeBtn = "comic";
+      const countLbl = hasComicPages ? `All ${draft.pagePrompts.length} pages · new comic` : "Split & render comic";
+      btnComic.append(el("span", "studio-regen-mode-title", "Entire comic"), el("span", "studio-regen-mode-sub", countLbl));
+      modeBar.append(btnComic);
+    }
+
     const btnBase = el("button", "studio-regen-mode-btn");
     btnBase.type = "button";
     btnBase.dataset.regenModeBtn = "base";
-    btnBase.append(el("span", "studio-regen-mode-title", "Base image"), el("span", "studio-regen-mode-sub", "New artwork · text-to-image"));
+    btnBase.append(
+      el("span", "studio-regen-mode-title", isComic ? "This page" : "Base image"),
+      el("span", "studio-regen-mode-sub", isComic ? `Page ${draft.sourcePageNum || 1} · text-to-image` : "New artwork · text-to-image")
+    );
 
     const btnDesc = el("button", "studio-regen-mode-btn");
     btnDesc.type = "button";
     btnDesc.dataset.regenModeBtn = "descriptor";
-    btnDesc.append(el("span", "studio-regen-mode-title", "Descriptor image"), el("span", "studio-regen-mode-sub", "Annotate existing · image-to-image"));
+    btnDesc.append(
+      el("span", "studio-regen-mode-title", isComic ? "Descriptor" : "Descriptor image"),
+      el("span", "studio-regen-mode-sub", isComic ? "Annotate page · image-to-image" : "Annotate existing · image-to-image")
+    );
 
     modeBar.append(btnBase, btnDesc);
     root.append(modeBar);
+
+    // Sub-mode selector inside Entire comic: Keep existing N page prompts vs Re-split from source script
+    const comicSubRow = el("div", "studio-regen-submode-row");
+    comicSubRow.dataset.regenComicSubRow = creation.id;
+    const btnSubExisting = el("button", "studio-btn");
+    btnSubExisting.type = "button";
+    btnSubExisting.dataset.regenComicSub = "comic_all_pages";
+    btnSubExisting.textContent = hasComicPages ? `Keep existing ${draft.pagePrompts.length} page prompts` : "Keep existing page prompts";
+    const btnSubResplit = el("button", "studio-btn");
+    btnSubResplit.type = "button";
+    btnSubResplit.dataset.regenComicSub = "comic_resplit";
+    btnSubResplit.textContent = "Re-split from source script";
+    comicSubRow.append(btnSubExisting, btnSubResplit);
+    comicSubRow.hidden = !(isComic && isFullComicMode(draft.mode));
+    root.append(comicSubRow);
 
     const modeNote = el("div", "studio-regen-mode-note");
     modeNote.dataset.regenModeNote = creation.id;
@@ -1215,36 +1348,31 @@
       if (i === draft.sourceImagePageIndex) opt.selected = true;
       srcImgSel.append(opt);
     }
-    const updateModeBanner = () => {
-      const isDesc = draft.mode === "descriptor" && hasPages;
-      modeBar.dataset.activeMode = isDesc ? "descriptor" : "base";
-      btnBase.classList.toggle("is-active", !isDesc);
-      btnBase.setAttribute("aria-pressed", String(!isDesc));
-      btnBase.disabled = Boolean(draft.running);
-      btnDesc.classList.toggle("is-active", isDesc);
-      btnDesc.setAttribute("aria-pressed", String(isDesc));
-      btnDesc.disabled = Boolean(draft.running) || !hasPages;
-      if (isDesc) {
-        const sIdx = typeof draft.sourceImagePageIndex === "number" && draft.sourceImagePageIndex >= 0 && draft.sourceImagePageIndex < pages.length
-          ? draft.sourceImagePageIndex
-          : 0;
-        const sLabel = formatTakeLabel(creation, pages[sIdx], sIdx);
-        modeNote.textContent = `Output: Descriptor image — editing #${sIdx + 1} (${sLabel}) with in-medium annotations.`;
-        modeNote.className = "studio-regen-mode-note is-descriptor";
-      } else {
-        modeNote.textContent = "Output: Standalone base image (text-to-image, no input image attached).";
-        modeNote.className = "studio-regen-mode-note";
-      }
-    };
-    srcImgSel.addEventListener("change", () => {
-      draft.sourceImagePageIndex = Number(srcImgSel.value);
-      draft.error = "";
-      updateModeBanner();
-    });
     srcImgWrap.append(srcImgSel);
     srcImgWrap.hidden = draft.mode !== "descriptor" || pages.length <= 1;
     controls.append(srcImgWrap);
-    updateModeBanner();
+
+    // 2b. Comic split writer dropdown (shown only in comic_resplit mode)
+    const splitWriterWrap = el("label", "studio-regen-field");
+    splitWriterWrap.append(el("span", null, "Comic split writer"));
+    const splitWriterSel = el("select", "studio-select");
+    splitWriterSel.dataset.regenSplitWriter = creation.id;
+    splitWriterSel.disabled = Boolean(draft.running) || availAssistants.length === 0;
+    if (availAssistants.length > 0) {
+      for (const m of availAssistants) {
+        const opt = el("option", null, m.label);
+        opt.value = m.key;
+        if (m.key === draft.splitWriter) opt.selected = true;
+        splitWriterSel.append(opt);
+      }
+    } else {
+      const opt = el("option", null, "No split writer models loaded");
+      opt.value = "";
+      splitWriterSel.append(opt);
+    }
+    splitWriterWrap.append(splitWriterSel);
+    splitWriterWrap.hidden = draft.mode !== "comic_resplit";
+    controls.append(splitWriterWrap);
 
     // 3. Target image model dropdown: SOTA models at top, separator bar, Other models below, ✓ done markers
     const modelWrap = el("label", "studio-regen-field");
@@ -1288,8 +1416,12 @@
     detailWrap.append(detailSel);
     controls.append(detailWrap);
 
-    if (creation.kind === "comic" && draft.sourcePageNum) {
-      controls.append(el("span", "studio-pill", `from page ${draft.sourcePageNum}`));
+    const fromPagePill = isComic && draft.sourcePageNum
+      ? el("span", "studio-pill", `from page ${draft.sourcePageNum}`)
+      : null;
+    if (fromPagePill) {
+      fromPagePill.hidden = draft.mode !== "base";
+      controls.append(fromPagePill);
     }
     root.append(controls);
 
@@ -1310,15 +1442,82 @@
       root.append(reloadRow);
     }
 
+    // Re-split extra fields (Split instruction + Style note) shown only in comic_resplit mode
+    const resplitFields = el("div", "studio-regen-resplit-fields");
+    resplitFields.dataset.regenResplitFields = creation.id;
+    const splitInstWrap = el("label", "studio-regen-field");
+    splitInstWrap.append(el("span", null, "Comic split instruction"));
+    const splitInstTa = el("textarea", "studio-textarea");
+    splitInstTa.rows = 2;
+    splitInstTa.dataset.regenSplitInstruction = creation.id;
+    splitInstTa.disabled = Boolean(draft.running);
+    splitInstTa.value = draft.splitInstruction || "";
+    splitInstTa.placeholder = "Page count, pacing, panel style, character consistency...";
+    splitInstWrap.append(splitInstTa);
+
+    const styleNoteWrap = el("label", "studio-regen-field");
+    styleNoteWrap.append(el("span", null, "Style note (optional)"));
+    const styleNoteInput = el("input", "studio-text-input");
+    styleNoteInput.type = "text";
+    styleNoteInput.dataset.regenStyleNote = creation.id;
+    styleNoteInput.disabled = Boolean(draft.running);
+    styleNoteInput.value = draft.styleNote || "";
+    styleNoteInput.placeholder = "Visual medium, palette, lighting...";
+    styleNoteWrap.append(styleNoteInput);
+    resplitFields.append(splitInstWrap, styleNoteWrap);
+    resplitFields.hidden = draft.mode !== "comic_resplit";
+    root.append(resplitFields);
+
+    // Multi-page per-page prompt editors (shown in comic_all_pages mode)
+    const comicPagesWrap = el("div", "studio-comic-page-prompts");
+    comicPagesWrap.dataset.regenComicPages = creation.id;
+    const pageCharHints = [];
+    const renderComicPageEditors = () => {
+      comicPagesWrap.textContent = "";
+      pageCharHints.length = 0;
+      const list = Array.isArray(draft.pagePrompts) ? draft.pagePrompts : [];
+      list.forEach((entry, pIdx) => {
+        const block = el("div", "studio-comic-page-block");
+        const head = el("div", "studio-comic-page-head");
+        const lbl = el("span", "studio-comic-page-title", `Page ${pIdx + 1} · ${entry.title || `Page ${pIdx + 1}`}`);
+        const hint = el("span", "studio-status-inline");
+        head.append(lbl, hint);
+        const pta = el("textarea", "studio-textarea studio-comic-page-ta");
+        pta.rows = 5;
+        pta.dataset.regenPagePrompt = String(pIdx);
+        pta.disabled = Boolean(draft.running);
+        pta.value = entry.prompt || "";
+        pta.placeholder = `Prompt for page ${pIdx + 1}...`;
+        pta.addEventListener("input", () => {
+          entry.prompt = pta.value;
+          draft.error = "";
+          updateCharHint();
+          renderFeedback();
+        });
+        block.append(head, pta);
+        comicPagesWrap.append(block);
+        pageCharHints.push({ entry, hint });
+      });
+    };
+    renderComicPageEditors();
+    comicPagesWrap.hidden = draft.mode !== "comic_all_pages";
+    root.append(comicPagesWrap);
+
+    // Single prompt textarea (used in base, descriptor, and comic_resplit modes)
     const ta = el("textarea", "studio-textarea studio-regen-prompt");
     ta.dataset.regenPrompt = creation.id;
     ta.rows = 11;
     ta.disabled = Boolean(draft.running);
     ta.value = draft.prompt || "";
+    ta.hidden = draft.mode === "comic_all_pages";
     const updatePromptPlaceholder = () => {
-      ta.placeholder = draft.mode === "descriptor"
-        ? "Descriptor edit instructions: specify 2–5 (or up to 5–7 with open visual room) in-medium notations/callouts to add onto the selected image..."
-        : "Artwork prompt (optional edits) for generating a new image take...";
+      if (draft.mode === "descriptor") {
+        ta.placeholder = "Descriptor edit instructions: specify 2–5 (or up to 5–7 with open visual room) in-medium notations/callouts to add onto the selected image...";
+      } else if (draft.mode === "comic_resplit") {
+        ta.placeholder = "Full comic script / story prompt to re-split into pages...";
+      } else {
+        ta.placeholder = "Artwork prompt (optional edits) for generating a new image take...";
+      }
     };
     updatePromptPlaceholder();
     root.append(ta);
@@ -1328,16 +1527,70 @@
       ? available.filter((g) => g.imageCapable)
       : available);
 
+    const updateModeBanner = () => {
+      const m = draft.mode;
+      const fullComic = isComic && isFullComicMode(m);
+      const isDesc = m === "descriptor" && hasPages;
+      modeBar.dataset.activeMode = m;
+      if (btnComic) {
+        btnComic.classList.toggle("is-active", fullComic);
+        btnComic.setAttribute("aria-pressed", String(fullComic));
+        btnComic.disabled = Boolean(draft.running);
+      }
+      btnBase.classList.toggle("is-active", m === "base");
+      btnBase.setAttribute("aria-pressed", String(m === "base"));
+      btnBase.disabled = Boolean(draft.running);
+      btnDesc.classList.toggle("is-active", isDesc);
+      btnDesc.setAttribute("aria-pressed", String(isDesc));
+      btnDesc.disabled = Boolean(draft.running) || !hasPages;
+
+      comicSubRow.hidden = !fullComic;
+      btnSubExisting.classList.toggle("active", m === "comic_all_pages");
+      btnSubExisting.disabled = Boolean(draft.running) || !hasComicPages;
+      btnSubResplit.classList.toggle("active", m === "comic_resplit");
+      btnSubResplit.disabled = Boolean(draft.running);
+
+      srcImgWrap.hidden = !isDesc || pages.length <= 1;
+      splitWriterWrap.hidden = m !== "comic_resplit";
+      if (fromPagePill) fromPagePill.hidden = m !== "base";
+      resplitFields.hidden = m !== "comic_resplit";
+      comicPagesWrap.hidden = m !== "comic_all_pages";
+      ta.hidden = m === "comic_all_pages";
+
+      if (m === "comic_all_pages") {
+        const n = draft.pagePrompts.length;
+        modeNote.textContent = `Output: New ${n}-page comic rendering all ${n} page prompts below (published as a linked comic; original stays intact).`;
+        modeNote.className = "studio-regen-mode-note is-descriptor";
+      } else if (m === "comic_resplit") {
+        const sw = availAssistants.find((a) => a.key === draft.splitWriter)?.label || draft.splitWriter || "split writer";
+        modeNote.textContent = `Output: Re-split script via ${sw} and render every page into a new linked comic.`;
+        modeNote.className = "studio-regen-mode-note is-descriptor";
+      } else if (isDesc) {
+        const sIdx = typeof draft.sourceImagePageIndex === "number" && draft.sourceImagePageIndex >= 0 && draft.sourceImagePageIndex < pages.length
+          ? draft.sourceImagePageIndex
+          : 0;
+        const sLabel = formatTakeLabel(creation, pages[sIdx], sIdx);
+        modeNote.textContent = `Output: Descriptor image — editing #${sIdx + 1} (${sLabel}) with in-medium annotations.`;
+        modeNote.className = "studio-regen-mode-note is-descriptor";
+      } else {
+        modeNote.textContent = isComic
+          ? `Output: Single-page take attached to this comic (from page ${draft.sourcePageNum || 1}).`
+          : "Output: Standalone base image (text-to-image, no input image attached).";
+        modeNote.className = "studio-regen-mode-note";
+      }
+    };
+
     const populateModelSelect = () => {
       modelSel.textContent = "";
       const eligible = getEligibleModels();
       const doneCounts = getDoneGeneratorCounts(creation, draft.mode);
+      const modeShort = isFullComicMode(draft.mode) ? "full comic" : draft.mode;
 
       if (doneCounts.size > 0) {
         const names = [...doneCounts.entries()].map(([k, n]) => (
           n > 1 ? `${formatGeneratorLabel(k)} ×${n}` : formatGeneratorLabel(k)
         ));
-        doneSummaryRow.textContent = `Already done (${draft.mode}): ${names.join(", ")}`;
+        doneSummaryRow.textContent = `Already done (${modeShort}): ${names.join(", ")}`;
         doneSummaryRow.hidden = false;
       } else {
         doneSummaryRow.textContent = "";
@@ -1398,11 +1651,33 @@
 
     const updateCharHint = () => {
       const selectedGen = available.find((g) => g.key === draft.generator) || null;
-      const len = [...String(draft.prompt || "")].length;
       const maxChars = draft.mode === "descriptor"
         ? (selectedGen?.maxImagePromptChars ?? selectedGen?.maxPromptChars ?? null)
         : (selectedGen?.maxPromptChars ?? null);
-      if (maxChars) {
+
+      if (draft.mode === "comic_all_pages") {
+        let over = 0;
+        for (const { entry, hint } of pageCharHints) {
+          const len = [...String(entry.prompt || "")].length;
+          if (maxChars) {
+            hint.textContent = `${len.toLocaleString()} / ${maxChars.toLocaleString()}`;
+            const bad = len > maxChars;
+            hint.className = bad ? "studio-status-inline err" : "studio-status-inline";
+            if (bad) over++;
+          } else {
+            hint.textContent = `${len.toLocaleString()} chars`;
+            hint.className = "studio-status-inline";
+          }
+        }
+        charHint.textContent = over > 0
+          ? `${over} page(s) over model limit`
+          : `${pageCharHints.length} page prompt(s)`;
+        charHint.className = over > 0 ? "studio-status-inline err" : "studio-status-inline";
+        return;
+      }
+
+      const len = [...String(draft.prompt || "")].length;
+      if (maxChars && draft.mode !== "comic_resplit") {
         charHint.textContent = `${len.toLocaleString()} / ${maxChars.toLocaleString()} chars`;
         charHint.className = len > maxChars ? "studio-status-inline err" : "studio-status-inline";
       } else {
@@ -1411,6 +1686,7 @@
       }
     };
 
+    updateModeBanner();
     populateModelSelect();
     updateCharHint();
 
@@ -1428,6 +1704,19 @@
       } else if (draft.statusText) {
         feedbackRow.append(el("span", `studio-status-inline${draft.statusKind ? ` ${draft.statusKind}` : ""}`, draft.statusText));
       }
+      if (draft.regeneratedCreationId && !draft.running) {
+        const openNewBtn = el("button", "studio-btn", "Open new comic");
+        openNewBtn.type = "button";
+        openNewBtn.addEventListener("click", () => {
+          const cid = draft.regeneratedCreationId;
+          if (studioViewer?.isOpen()) {
+            studioViewer.open(studioItemId(cid, 0));
+          } else {
+            scrollToCreation(cid);
+          }
+        });
+        feedbackRow.append(openNewBtn);
+      }
       feedbackRow.hidden = feedbackRow.childNodes.length === 0;
     };
     renderFeedback();
@@ -1437,26 +1726,51 @@
     genBtn.type = "button";
     const syncGenButtonLabel = () => {
       const eligible = getEligibleModels();
-      genBtn.textContent = draft.running
-        ? "Generating..."
-        : (draft.mode === "descriptor" ? "Generate Descriptor" : "Generate");
+      if (draft.running) {
+        genBtn.textContent = "Generating...";
+      } else if (draft.mode === "comic_all_pages") {
+        genBtn.textContent = `Generate ${draft.pagePrompts.length}-page comic`;
+      } else if (draft.mode === "comic_resplit") {
+        genBtn.textContent = "Split & generate comic";
+      } else if (draft.mode === "descriptor") {
+        genBtn.textContent = "Generate Descriptor";
+      } else {
+        genBtn.textContent = isComic ? "Generate page" : "Generate";
+      }
       genBtn.disabled = Boolean(draft.running) || eligible.length === 0;
     };
     syncGenButtonLabel();
     genBtn.addEventListener("click", () => startRegenerate(creation));
 
-    const switchRegenMode = (nextMode) => {
-      const target = nextMode === "descriptor" && hasPages ? "descriptor" : "base";
-      if (draft.mode === target) return;
+    const saveActivePromptBuffer = () => {
       if (draft.mode === "descriptor") draft.descriptorPrompt = ta.value;
-      else draft.basePrompt = ta.value;
+      else if (draft.mode === "comic_resplit") draft.comicScriptPrompt = ta.value;
+      else if (draft.mode === "base") draft.basePrompt = ta.value;
+    };
+
+    const switchRegenMode = (nextMode) => {
+      let target = nextMode;
+      if (target === "comic") {
+        target = (draft.comicSubMode === "comic_resplit" || !hasComicPages) ? "comic_resplit" : "comic_all_pages";
+      }
+      if (target === "descriptor" && !hasPages) target = "base";
+      if (draft.mode === target) return;
+      saveActivePromptBuffer();
 
       draft.mode = target;
-      draft.prompt = target === "descriptor" ? draft.descriptorPrompt : draft.basePrompt;
-      draft.defaultPrompt = target === "descriptor" ? draft.defaultDescriptorPrompt : draft.defaultBasePrompt;
+      if (isFullComicMode(target)) draft.comicSubMode = target;
+      if (target === "descriptor") {
+        draft.prompt = draft.descriptorPrompt;
+        draft.defaultPrompt = draft.defaultDescriptorPrompt;
+      } else if (target === "comic_resplit") {
+        draft.prompt = draft.comicScriptPrompt;
+        draft.defaultPrompt = draft.defaultComicScriptPrompt;
+      } else if (target === "base") {
+        draft.prompt = draft.basePrompt;
+        draft.defaultPrompt = draft.defaultBasePrompt;
+      }
       draft.error = "";
       ta.value = draft.prompt || "";
-      srcImgWrap.hidden = target !== "descriptor" || pages.length <= 1;
       if (target === "descriptor" && draft.sourceImagePageIndex == null && pages.length > 0) {
         draft.sourceImagePageIndex = 0;
         srcImgSel.value = "0";
@@ -1468,9 +1782,30 @@
       syncGenButtonLabel();
       renderFeedback();
     };
+    if (btnComic) btnComic.addEventListener("click", () => switchRegenMode("comic"));
     btnBase.addEventListener("click", () => switchRegenMode("base"));
     btnDesc.addEventListener("click", () => switchRegenMode("descriptor"));
+    btnSubExisting.addEventListener("click", () => switchRegenMode("comic_all_pages"));
+    btnSubResplit.addEventListener("click", () => switchRegenMode("comic_resplit"));
 
+    srcImgSel.addEventListener("change", () => {
+      draft.sourceImagePageIndex = Number(srcImgSel.value);
+      draft.error = "";
+      updateModeBanner();
+    });
+    splitWriterSel.addEventListener("change", () => {
+      draft.splitWriter = splitWriterSel.value;
+      draft.error = "";
+      updateModeBanner();
+    });
+    splitInstTa.addEventListener("input", () => {
+      draft.splitInstruction = splitInstTa.value;
+      draft.error = "";
+    });
+    styleNoteInput.addEventListener("input", () => {
+      draft.styleNote = styleNoteInput.value;
+      draft.error = "";
+    });
     modelSel.addEventListener("change", () => {
       draft.generator = modelSel.value;
       draft.error = "";
@@ -1479,22 +1814,33 @@
     });
     ta.addEventListener("input", () => {
       draft.prompt = ta.value;
-      if (draft.mode === "descriptor") draft.descriptorPrompt = ta.value;
-      else draft.basePrompt = ta.value;
+      saveActivePromptBuffer();
       draft.error = "";
       updateCharHint();
       renderFeedback();
     });
 
-    const resetBtn = el("button", "studio-btn", "Reset prompt");
+    const resetBtn = el("button", "studio-btn", isComic ? "Reset prompts" : "Reset prompt");
     resetBtn.type = "button";
     resetBtn.disabled = Boolean(draft.running);
     resetBtn.addEventListener("click", () => {
-      draft.prompt = draft.defaultPrompt || "";
-      if (draft.mode === "descriptor") draft.descriptorPrompt = draft.prompt;
-      else draft.basePrompt = draft.prompt;
       draft.error = "";
-      ta.value = draft.prompt;
+      if (draft.mode === "comic_all_pages") {
+        draft.pagePrompts = draft.defaultPagePrompts.map((p) => ({ ...p }));
+        renderComicPageEditors();
+      } else if (draft.mode === "comic_resplit") {
+        draft.prompt = draft.defaultComicScriptPrompt || "";
+        draft.comicScriptPrompt = draft.prompt;
+        draft.splitInstruction = draft.defaultSplitInstruction || "";
+        draft.styleNote = draft.defaultStyleNote || "";
+        ta.value = draft.prompt;
+        splitInstTa.value = draft.splitInstruction;
+        styleNoteInput.value = draft.styleNote;
+      } else {
+        draft.prompt = draft.defaultPrompt || "";
+        saveActivePromptBuffer();
+        ta.value = draft.prompt;
+      }
       updateCharHint();
       renderFeedback();
     });
@@ -2594,7 +2940,9 @@
   async function startRegenerate(creation) {
     const draft = state.regenDraftByCreation.get(creation.id);
     if (!draft || draft.running) return;
-    const mode = draft.mode === "descriptor" ? "descriptor" : "base";
+    const mode = ["base", "descriptor", "comic_all_pages", "comic_resplit"].includes(draft.mode)
+      ? draft.mode
+      : "base";
     const generator = String(draft.generator || "").trim();
     const prompt = String(draft.prompt || "").trim();
     const shape = String(draft.shape || "").trim();
@@ -2607,10 +2955,7 @@
       updateRegenDraft(creation.id, { error: "Enter 'auto' or a W:H aspect ratio (e.g. 16:9).", statusText: "", statusKind: "" });
       return;
     }
-    if (!prompt) {
-      updateRegenDraft(creation.id, { error: "Prompt cannot be empty.", statusText: "", statusKind: "" });
-      return;
-    }
+
     const genMeta = state.imageGenerators.find((g) => g.key === generator);
     if (mode === "descriptor" && genMeta && !genMeta.imageCapable) {
       updateRegenDraft(creation.id, {
@@ -2620,40 +2965,102 @@
       });
       return;
     }
-    const maxChars = mode === "descriptor"
-      ? (genMeta?.maxImagePromptChars ?? genMeta?.maxPromptChars ?? null)
-      : (genMeta?.maxPromptChars ?? null);
-    if (maxChars && [...prompt].length > maxChars) {
-      updateRegenDraft(creation.id, {
-        error: `Prompt is ${[...prompt].length.toLocaleString()} chars; ${genMeta.label} allows at most ${maxChars.toLocaleString()}.`,
-        statusText: "",
-        statusKind: "",
-      });
-      return;
+
+    const payload = {
+      mode,
+      generator,
+      shape,
+      detail,
+      sourcePageNum: draft.sourcePageNum || null,
+    };
+
+    if (mode === "comic_all_pages") {
+      const pageList = Array.isArray(draft.pagePrompts) ? draft.pagePrompts : [];
+      if (pageList.length === 0) {
+        updateRegenDraft(creation.id, { error: "No comic pages available to regenerate.", statusText: "", statusKind: "" });
+        return;
+      }
+      const maxChars = genMeta?.maxPromptChars ?? null;
+      for (let i = 0; i < pageList.length; i++) {
+        const pt = String(pageList[i]?.prompt || "").trim();
+        if (!pt) {
+          updateRegenDraft(creation.id, { error: `Page ${i + 1} prompt cannot be empty.`, statusText: "", statusKind: "" });
+          return;
+        }
+        if (maxChars && [...pt].length > maxChars) {
+          updateRegenDraft(creation.id, {
+            error: `Page ${i + 1} prompt is ${[...pt].length.toLocaleString()} chars; ${genMeta.label} allows at most ${maxChars.toLocaleString()}.`,
+            statusText: "",
+            statusKind: "",
+          });
+          return;
+        }
+      }
+      payload.pagePrompts = pageList.map((p, i) => ({
+        title: String(p?.title || `Page ${i + 1}`).trim() || `Page ${i + 1}`,
+        prompt: String(p?.prompt || "").trim(),
+      }));
+      payload.styleNote = String(draft.styleNote || "").trim();
+      payload.splitInstruction = String(draft.splitInstruction || "").trim();
+    } else if (mode === "comic_resplit") {
+      const splitWriter = String(draft.splitWriter || "").trim();
+      const splitInstruction = String(draft.splitInstruction || "").trim();
+      if (!prompt) {
+        updateRegenDraft(creation.id, { error: "Source comic script/prompt cannot be empty.", statusText: "", statusKind: "" });
+        return;
+      }
+      if (!splitInstruction) {
+        updateRegenDraft(creation.id, { error: "Comic split instruction cannot be empty.", statusText: "", statusKind: "" });
+        return;
+      }
+      if (!splitWriter) {
+        updateRegenDraft(creation.id, { error: "Choose a comic split writer model.", statusText: "", statusKind: "" });
+        return;
+      }
+      payload.prompt = prompt;
+      payload.splitWriter = splitWriter;
+      payload.splitInstruction = splitInstruction;
+      payload.styleNote = String(draft.styleNote || "").trim();
+    } else {
+      if (!prompt) {
+        updateRegenDraft(creation.id, { error: "Prompt cannot be empty.", statusText: "", statusKind: "" });
+        return;
+      }
+      const maxChars = mode === "descriptor"
+        ? (genMeta?.maxImagePromptChars ?? genMeta?.maxPromptChars ?? null)
+        : (genMeta?.maxPromptChars ?? null);
+      if (maxChars && [...prompt].length > maxChars) {
+        updateRegenDraft(creation.id, {
+          error: `Prompt is ${[...prompt].length.toLocaleString()} chars; ${genMeta.label} allows at most ${maxChars.toLocaleString()}.`,
+          statusText: "",
+          statusKind: "",
+        });
+        return;
+      }
+      payload.prompt = prompt;
+      if (mode === "descriptor" && typeof draft.sourceImagePageIndex === "number") {
+        payload.sourceImagePageIndex = draft.sourceImagePageIndex;
+      }
     }
+
+    const startMsg = mode === "comic_all_pages"
+      ? `Starting ${payload.pagePrompts.length}-page comic on ${formatGeneratorLabel(generator)}...`
+      : (mode === "comic_resplit"
+        ? "Splitting comic script into pages..."
+        : (mode === "descriptor"
+          ? `Starting Descriptor edit on ${formatGeneratorLabel(generator)}...`
+          : `Starting ${formatGeneratorLabel(generator)}...`));
 
     clearRegenPoller(creation.id);
     updateRegenDraft(creation.id, {
       running: true,
       error: "",
       statusKind: "",
-      statusText: mode === "descriptor"
-        ? `Starting Descriptor edit on ${formatGeneratorLabel(generator)}...`
-        : `Starting ${formatGeneratorLabel(generator)}...`,
+      regeneratedCreationId: "",
+      statusText: startMsg,
     });
 
     try {
-      const payload = {
-        mode,
-        generator,
-        prompt,
-        shape,
-        detail,
-        sourcePageNum: draft.sourcePageNum || null,
-      };
-      if (mode === "descriptor" && typeof draft.sourceImagePageIndex === "number") {
-        payload.sourceImagePageIndex = draft.sourceImagePageIndex;
-      }
       const res = await apiPost(`api/admin/studio/creations/${encodeURIComponent(creation.id)}/regenerate`, payload);
       if (!res) {
         updateRegenDraft(creation.id, { running: false, statusText: "", statusKind: "" });
@@ -2664,9 +3071,9 @@
         jobId: res.jobId,
         error: "",
         statusKind: "",
-        statusText: mode === "descriptor"
+        statusText: res.stageDetail || (mode === "descriptor"
           ? `Rendering Descriptor edit with ${res.generatorLabel || formatGeneratorLabel(generator)}...`
-          : `Generating with ${res.generatorLabel || formatGeneratorLabel(generator)}...`,
+          : `Generating with ${res.generatorLabel || formatGeneratorLabel(generator)}...`),
       });
       pollRegenerate(creation.id, res.jobId);
     } catch (err) {
@@ -2711,6 +3118,39 @@
           });
           return;
         }
+        if (data.status === "succeeded" && data.regeneratedCreation) {
+          const origIdx = state.creations.findIndex((d) => d.id === creationId);
+          if (origIdx >= 0 && data.creation) state.creations[origIdx] = data.creation;
+          const newComic = data.regeneratedCreation;
+          const existingNewIdx = state.creations.findIndex((d) => d.id === newComic.id);
+          if (existingNewIdx >= 0) {
+            state.creations[existingNewIdx] = newComic;
+          } else {
+            state.creations.unshift(newComic);
+            state.totalCount = Math.max(state.totalCount + 1, state.creations.length);
+            if (!newComic.seenAtUtc) state.unreadCount += 1;
+            updateFilterLabels();
+          }
+          state.pageIndexByCreation.set(newComic.id, 0);
+          state.viewModeByCreation.set(newComic.id, "page");
+          updateRegenDraft(creationId, {
+            running: false,
+            error: "",
+            statusKind: "ok",
+            regeneratedCreationId: newComic.id,
+            statusText: data.stageDetail || `Published ${newComic.pages?.length || 0}-page comic on ${formatGeneratorLabel(draft.generator)}.`,
+          }, { syncUi: false });
+          if (studioViewer?.isOpen()) {
+            state.viewerNeedsFeedSync = true;
+            state.viewerRegenItemId = null;
+            studioViewer.open(studioItemId(newComic.id, 0));
+          } else {
+            state.openRegenCreations.delete(creationId);
+            renderCreations();
+            scrollToCreation(newComic.id);
+          }
+          return;
+        }
         if (data.status === "succeeded" && data.creation) {
           const idx = state.creations.findIndex((d) => d.id === creationId);
           if (idx >= 0) state.creations[idx] = data.creation;
@@ -2745,6 +3185,9 @@
             statusKind: "err",
           });
           return;
+        }
+        if (data.stageDetail && data.stageDetail !== draft.statusText) {
+          updateRegenDraft(creationId, { statusText: data.stageDetail, statusKind: "" });
         }
         pollRegenerate(creationId, jobId);
       } catch (err) {
