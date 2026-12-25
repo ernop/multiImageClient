@@ -514,8 +514,11 @@ async function dispatchStageSwipe(page, direction) {
           if (!creation) {
             return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Image creation not found.' }) });
           }
+          const nextJobId = `regen-job-${String(regenRequests.length).padStart(2, '0')}`;
           creation._pendingRegen = {
-            jobId: 'regen-job-01',
+            jobId: nextJobId,
+            mode: body.mode || 'base',
+            sourceImagePageIndex: body.sourceImagePageIndex ?? null,
             generator: body.generator,
             prompt: body.prompt,
             shape: body.shape,
@@ -527,7 +530,8 @@ async function dispatchStageSwipe(page, direction) {
             body: JSON.stringify({
               ok: true,
               status: 'running',
-              jobId: 'regen-job-01',
+              mode: body.mode || 'base',
+              jobId: nextJobId,
               creationId: creation.id,
               generator: body.generator,
               generatorLabel: body.generator === 'gpt26-flare' ? 'gpt-image-2.6 flare (fast)' : body.generator,
@@ -541,33 +545,36 @@ async function dispatchStageSwipe(page, direction) {
             return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Image creation not found.' }) });
           }
           if (creation._pendingRegen) {
-            const gen = creation._pendingRegen.generator;
+            const pending = creation._pendingRegen;
+            const gen = pending.generator;
             const label = gen === 'gpt26-flare' ? 'gpt-image-2.6 flare (fast)' : gen;
+            const isDesc = pending.mode === 'descriptor';
             const nextPageNum = creation.pages.length + 1;
             creation.pages = [
               ...creation.pages,
               {
                 pageNum: nextPageNum,
-                title: `Regen · ${label}`,
+                title: isDesc ? `Descriptor · ${label}` : `Regen · ${label}`,
                 imageUrl: '/api/jobs/studio-test-comic/images/gpt26-flare/0',
-                prompt: creation._pendingRegen.prompt,
+                prompt: pending.prompt,
                 width: 420,
                 height: 600,
                 generator: gen,
               },
             ];
             creation.details.renderJobs.push({
-              jobId: 'regen-job-01',
+              jobId: pending.jobId,
               pageNum: nextPageNum,
               generator: gen,
-              role: 'regenerated',
-              detail: creation._pendingRegen.detail,
+              role: isDesc ? 'descriptor' : 'regenerated',
+              sourceImagePageIndex: pending.sourceImagePageIndex,
+              detail: pending.detail,
               size: '420x600',
               costUsd: 0.04,
               ok: true,
             });
             if (!creation.imageModels.includes(gen)) creation.imageModels.push(gen);
-            creation.localJobIds.push('regen-job-01');
+            creation.localJobIds.push(pending.jobId);
             delete creation._pendingRegen;
           }
           return route.fulfill({
@@ -805,9 +812,32 @@ async function dispatchStageSwipe(page, direction) {
         assert.ok(sampledText.includes('lunar easement'));
         assert.ok(sampledText.includes('Zoning agenda memo'));
 
-        // Inline Regenerate with custom open W:H aspect ratio & explicit detail.
+        // Inline Regenerate with SOTA-first dropdown + separator bar + ✓ done markers + taller prompt + custom W:H & Descriptor edit mode.
         await page.locator('.miv-actions button', { hasText: 'Regenerate' }).click();
         await page.waitForSelector('[data-viewer-regen="st-sky-01"]');
+        const regenUi = await page.evaluate(() => {
+          const form = document.querySelector('[data-viewer-regen="st-sky-01"]');
+          const sel = form.querySelector('[data-regen-model="st-sky-01"]');
+          const groups = [...sel.querySelectorAll('optgroup')].map((g) => g.label);
+          const hasSeparator = Boolean(sel.querySelector('option[data-sota-separator="1"][disabled]'));
+          const g3Opt = sel.querySelector('option[value="google3"]');
+          const ta = form.querySelector('[data-regen-prompt="st-sky-01"]');
+          const rect = ta.getBoundingClientRect();
+          return {
+            groups,
+            hasSeparator,
+            g3Text: g3Opt ? g3Opt.textContent : '',
+            taRows: ta.rows,
+            taHeight: rect.height,
+          };
+        });
+        if (regenUi.groups.length >= 2) {
+          assert.equal(regenUi.groups[0], 'SOTA Models', `${run.name}: SOTA Models optgroup must appear first.`);
+          assert.equal(regenUi.hasSeparator, true, `${run.name}: separator bar must divide SOTA and Other Models.`);
+        }
+        assert.ok(regenUi.g3Text.includes('✓ done'), `${run.name}: already-done generator must be marked ✓ done (got '${regenUi.g3Text}').`);
+        assert.ok(regenUi.taRows >= 10 && regenUi.taHeight >= 190, `${run.name}: prompt textarea must give generous height (rows=${regenUi.taRows}, h=${regenUi.taHeight}).`);
+
         await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-model="st-sky-01"]').selectOption('gpt26-flare');
         await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-shape="st-sky-01"]').fill('4:1');
         await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-detail="st-sky-01"]').selectOption('max');
@@ -817,11 +847,28 @@ async function dispatchStageSwipe(page, direction) {
           document.querySelector('.miv-place').textContent === '2 / 6' &&
           document.querySelector('.miv-title').textContent.includes('Regen · gpt-image-2.6 flare (fast)'),
         { timeout: 6000 });
+        assert.equal(regenRequests[0].mode, 'base');
         assert.equal(regenRequests[0].shape, '4:1');
         assert.equal(regenRequests[0].detail, 'max');
         const wideClear = await readStageClearance();
         assert.equal(wideClear.placeOverlapsStage, false, `${run.name}: wide regen .miv-place must not overlap .miv-stage.`);
         assert.equal(wideClear.hudOverlapsStage, false, `${run.name}: wide regen .miv-hud must not overlap .miv-stage.`);
+
+        // Reopen Regenerate on Take 2 and switch to Descriptor (image-to-image) mode!
+        await page.locator('.miv-actions button', { hasText: 'Regenerate' }).click();
+        await page.waitForSelector('[data-viewer-regen="st-sky-01"]');
+        await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-mode="st-sky-01"]').selectOption('descriptor');
+        const descBtnText = await page.locator('[data-viewer-regen="st-sky-01"] button.studio-btn-primary').textContent();
+        assert.equal(descBtnText, 'Generate Descriptor');
+        await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-model="st-sky-01"]').selectOption('google3');
+        await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-prompt="st-sky-01"]').fill('Add 4 crisp callouts labeling the Moon briefcase, gavel, easement map, and clerk.');
+        await page.locator('[data-viewer-regen="st-sky-01"] button.studio-btn-primary').click();
+        await page.waitForFunction(() =>
+          document.querySelector('.miv-place').textContent === '3 / 7' &&
+          document.querySelector('.miv-title').textContent.includes('Descriptor'),
+        { timeout: 6000 });
+        assert.equal(regenRequests[1].mode, 'descriptor');
+        assert.equal(regenRequests[1].sourceImagePageIndex, 1);
 
         // Inline Feedback & revise inside the full-page viewer (blind visual test -> auto-opens Reader Feedback & Revision section).
         await page.locator('.miv-actions button', { hasText: 'Feedback & revise' }).click();

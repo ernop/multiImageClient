@@ -409,7 +409,7 @@ namespace MultiImageClient
             var errorMessage = ValidateOptionalText(input.ErrorMessage);
             var styleLabel = ValidateRequiredText(input.StyleLabel, "styleLabel");
             var authorModel = ValidateRequiredText(input.AuthorModel, "authorModel");
-            var imageModels = ValidateStringList(input.ImageModels, "imageModels", requiredNonEmpty: true);
+            var imageModels = ValidateStringList(input.ImageModels, "imageModels", requiredNonEmpty: status == "published");
             var splitWriter = ValidateOptionalText(input.SplitWriterModel);
             var studioNote = ValidateOptionalText(input.StudioNote);
             var sourcePrompt = ValidateOptionalText(input.SourcePrompt);

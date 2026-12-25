@@ -28,7 +28,7 @@ Follow the SpaceX 5-step requirements system in `../AGENTS.md` (`## Requirements
 - `POST /api/admin/studio/creations/{id}/seen` — idempotently marks seen and returns updated `unreadCount`.
 - `POST /api/admin/studio/creations/{id}/rating` — sets `""`, `"love"`, or `"meh"`.
 - `POST /api/admin/studio/creations/{id}/reply` — appends a text reply on an image creation.
-- `POST /api/admin/studio/creations/{id}/regenerate` — starts a connection-independent `UiJobRunner` regeneration (HTTP `202` `{ jobId }`) for a chosen image model, shape, and optional edited prompt, and atomically appends the finished image take to the creation via `UiStudioStore.AppendRegeneratedPage`.
+- `POST /api/admin/studio/creations/{id}/regenerate` — starts a connection-independent `UiJobRunner` regeneration (HTTP `202` `{ jobId }`) in either `mode = "base"` (text-to-image) or `mode = "descriptor"` (image-to-image edit of `sourceImagePageIndex` using an `imageCapable` generator) for a chosen image model, shape, detail, and optional edited prompt, and atomically appends the finished take (`role = "regenerated"` or `"descriptor"`) via `UiStudioStore.AppendRegeneratedPage`.
 - `GET /api/admin/studio/creations/{id}/regenerate/{jobId}` — polls disk-backed job and creation status (`running` / `succeeded` / `failed`).
 - `GET /api/admin/studio/ideas` / `POST /api/admin/studio/ideas` — lists or queues a new owner idea/feedback entry (`status = 'queued' | 'consumed'`).
 - `GET /api/admin/studio/feedback?unconsumed=1&limit=25` / `POST /api/admin/studio/feedback/ack` — Overseer polling and atomic acknowledgment after publishing an image creation.
@@ -61,10 +61,11 @@ Follow the SpaceX 5-step requirements system in `../AGENTS.md` (`## Requirements
 3. **Structured round-by-round critique cards (`type: "round"`):**
    - Each critique round renders as one `.studio-round-card` leading with draft thumbnail(s), `Fresh Stateless Viewer · <Model>` takeaways, plain-English **What was wrong** (`problemDiagnosed`), **Changed it TO** (`intendedChange`), **Preserved** (`preserveElements`), and `Selected for final` badge.
    - Raw prompt/split/descriptor diffs sit inside collapsed `<details>` toggles and are emitted only when actually applied to the next draft (zero phantom discarded final-round diffs).
-4. **Descriptor ("with explanation") variant prominence:**
-   - Ernest values emblazoned native-medium text for conceptual/satirical artwork; essential-text singles are drafted and blind-tested with Descriptor text directly, and optional Descriptor Take 2 editions receive a post-final stateless blind check displayed in `Draft & Critique Debate`.
+4. **Descriptor ("with explanation") variant & upgraded inline `Regenerate` (`studio.js`, `UiWorkflow.Studio.cs`):**
+   - Ernest values emblazoned native-medium annotations (2–5 callouts normally, up to 5–7 when visual room allows). Essential-text singles are drafted and blind-tested with Descriptor text directly, and optional Descriptor Take 2 editions receive a post-final stateless blind check displayed in `Draft & Critique Debate`.
+   - Inside `Regenerate`, the prompt editor provides generous vertical room (`rows = 11`, `min-height: 220px`, resizable), the target model dropdown groups authoritative `only-sota` models from `/api/config` at the top separated by a bar from other models with per-mode `✓ done` markers, and an **Output type** selector supports both `New base image (text-to-image)` and `Edit into Descriptor (image-to-image)` from any existing base or Descriptor take.
 5. **Goal-directed, praise-free on-demand `Feedback & revise` (`StudioFeedbackRunner.cs`):**
-   - Removed mandatory `what_was_awesome`, `what_was_beautiful`, and `want_more_of` fields. Structured critique requires `cold_read`, `story_and_motivations` (verifying real story/point, character motivations, Page 1 clarity for comics, and rejecting the young-woman-shaking-up-a-stodgy-male-hierarchy cliché), `what_to_preserve`, `confusing_parts`, and `concrete_improvements`. Blind `images_only` calls run as fresh stateless viewers with upgraded comprehension prep.
+   - Removed mandatory `what_was_awesome`, `what_was_beautiful`, and `want_more_of` fields. Structured critique requires `cold_read`, `story_and_motivations` (verifying real story/point, character motivations, and Page 1 clarity for comics — with zero leakage of Overseer's isolated Stage-2 editorial filter), `what_to_preserve`, `confusing_parts`, and `concrete_improvements`. Blind `images_only` calls run as fresh stateless viewers with upgraded comprehension prep.
 
 ## Files
 

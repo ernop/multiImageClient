@@ -193,9 +193,8 @@ namespace MultiImageClient
         public const string DefaultCritiquePrompt =
             "You are a fresh first-time reader seeing this piece with zero hidden author notes.\n"
             + "Skip generic praise and texture/color inventories. Focus strictly on whether the piece communicates its point, "
-            + "whether character motivations and Page 1 setup (for comics) are immediately clear, whether it slipped into the cliché "
-            + "of a young woman shaking up a boring stodgy male hierarchy, what specific working elements must be preserved, "
-            + "and exactly what is wrong and what to change it TO.";
+            + "whether character motivations and Page 1 setup (for comics) are immediately clear, what specific working elements "
+            + "must be preserved, and exactly what is wrong and what to change it TO.";
 
         public const string DefaultBlindImagesPrompt =
             "You are looking at this image (or multi-page comic sequence in viewing order) for the first time with no title or explanation. Give a direct, honest, plain-English reading:\n"
@@ -207,9 +206,9 @@ namespace MultiImageClient
 
         public const string DefaultRevisionPrompt =
             "Revise this creation based on the fresh reader feedback below.\n"
-            + "Fix every missed point, inverted satire target, unclear character motivation, or confusing Page 1 setup. "
+            + "Fix every missed point, inverted tone/target, unclear character motivation, or confusing Page 1 setup. "
             + "Preserve only the specific working visual/story elements needed to communicate the goal, and state plainly in revision_summary what was wrong with the old version and what you changed it TO.\n"
-            + "Do NOT inject unsolicited modern moralizing or fall back on the cliché of a young woman shaking up a stodgy male hierarchy.";
+            + "Stay faithful to the premise's internal logic without inserting unsolicited modern moralizing.";
 
         private const string BlindReaderSystemPrompt =
             "You are a fresh, observant reader giving direct diagnostic feedback on an artwork or comic. "
@@ -224,7 +223,7 @@ namespace MultiImageClient
         private const string RevisionAuthorSystemPrompt =
             "You are revising an artwork or comic script based on fresh stateless viewer feedback and owner notes. "
             + "Diagnose what failed in the old version, state plainly what you are changing it TO, preserve working communicative elements, "
-            + "and stay faithful to the premise without preachy morals or stock AI clichés (never a young woman shaking up a stodgy male hierarchy). "
+            + "and stay faithful to the premise without preachy morals. "
             + "Return ONLY one valid JSON object with no text outside JSON.";
 
         public static (bool Ok, StudioValidatedFeedbackPlan? Plan, string ErrorCode, string Error) ValidateRequest(

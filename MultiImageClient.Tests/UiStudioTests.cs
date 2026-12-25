@@ -238,10 +238,16 @@ public sealed class UiStudioTests
             Status = "published",
             Pages = Array.Empty<StudioPageInput>(),
         }));
+        Assert.Throws<InvalidDataException>(() => store.UpsertCreation(SampleCreation("st-empty-models-published", "single", 1) with
+        {
+            Status = "published",
+            ImageModels = Array.Empty<string>(),
+        }));
 
         store.UpsertCreation(SampleCreation("st-rejected-1", "single", 1) with
         {
             Pages = Array.Empty<StudioPageInput>(),
+            ImageModels = Array.Empty<string>(),
             Status = "rejected",
             ErrorMessage = "gpt26-flare: Your request was rejected by the safety system.",
         });
@@ -250,6 +256,7 @@ public sealed class UiStudioTests
         Assert.Equal("rejected", rejected!.Status);
         Assert.Contains("safety system", rejected.ErrorMessage);
         Assert.Empty(rejected.Pages);
+        Assert.Empty(rejected.ImageModels);
 
         var csb = new SqliteConnectionStringBuilder { DataSource = tmp.DbPath, Pooling = false };
         using (var conn = new SqliteConnection(csb.ConnectionString))
@@ -678,7 +685,8 @@ public sealed class UiStudioTests
         Assert.DoesNotContain("\"what_was_awesome\"", builtCrit, StringComparison.Ordinal);
         Assert.DoesNotContain("\"what_was_beautiful\"", builtCrit, StringComparison.Ordinal);
         Assert.Contains("Page 1", StudioFeedbackRunner.DefaultBlindImagesPrompt, StringComparison.Ordinal);
-        Assert.Contains("male hierarchy", StudioFeedbackRunner.DefaultCritiquePrompt, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("male hierarchy", StudioFeedbackRunner.DefaultCritiquePrompt, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("male hierarchy", StudioFeedbackRunner.DefaultRevisionPrompt, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Custom revision prompt wording for R2.4.", StudioFeedbackRunner.BuildRevisionPrompt(creation, reviews, StudioFeedbackRunner.ModeImagesAndPrompt, "", 1, customPlan.RevisionPrompt), StringComparison.Ordinal);
 
         var parsedCrit = StudioFeedbackRunner.ParseCritiqueJson(
@@ -714,5 +722,101 @@ public sealed class UiStudioTests
             ""));
         Assert.Null(store.AppendFeedbackSection("no-such-creation", section, 0.0));
         Assert.Throws<InvalidDataException>(() => store.AppendFeedbackSection("st-fb-1", section, -1.0));
+    }
+
+    [Fact]
+    public async Task RegenerateDescriptorModeValidatesFailClosed()
+    {
+        using var tmp = new TempStudioDir();
+        var store = new UiStudioStore(tmp.DbPath);
+        store.UpsertCreation(SampleCreation("st-desc-1", "single", 1));
+        store.UpsertCreation(SampleCreation("st-desc-empty", "single", 1) with
+        {
+            Status = "rejected",
+            Pages = Array.Empty<StudioPageInput>(),
+            ImageModels = Array.Empty<string>(),
+            ErrorMessage = "filtered",
+        });
+
+        var settings = new Settings
+        {
+            ImageDownloadBaseFolder = tmp.Root,
+            GoogleGeminiApiKey = "AIzaTestKey123456",
+            IdeogramApiKey = "ideo-test-key",
+        };
+        var jobs = new UiJobRegistry(settings);
+        var runner = new UiJobRunner(settings, new MultiClientRunStats(), new RunOptions());
+        var activeJobs = new System.Collections.Concurrent.ConcurrentDictionary<string, Task>(StringComparer.Ordinal);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var app = builder.Build();
+        UiWorkflow.MapStudioRoutes(
+            app,
+            settings,
+            auth: null,
+            studio: store,
+            jobs: jobs,
+            runner: runner,
+            activeJobs: activeJobs,
+            community: null,
+            promptArchive: null,
+            allowEmptyArchiveCreator: true);
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        // 1. Unknown mode fails closed (HTTP 400 invalid_mode)
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations/st-desc-1/regenerate"))
+        {
+            req.Headers.Add("X-Mic-Manage", "1");
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(new { mode = "mystery", generator = "google3", prompt = "Add labels", shape = "auto", detail = "high" }),
+                Encoding.UTF8,
+                "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Contains("invalid_mode", await r.Content.ReadAsStringAsync());
+        }
+
+        // 2. Text-only generator rejected in descriptor mode (HTTP 400 generator_not_image_capable)
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations/st-desc-1/regenerate"))
+        {
+            req.Headers.Add("X-Mic-Manage", "1");
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(new { mode = "descriptor", generator = UiJobRunner.KeyIdeogramV2, prompt = "Add labels", shape = "auto", detail = "high" }),
+                Encoding.UTF8,
+                "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Contains("generator_not_image_capable", await r.Content.ReadAsStringAsync());
+        }
+
+        // 3. Out-of-bounds sourceImagePageIndex fails closed (HTTP 400 invalid_source_image_page_index)
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations/st-desc-1/regenerate"))
+        {
+            req.Headers.Add("X-Mic-Manage", "1");
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(new { mode = "descriptor", generator = "google3", prompt = "Add labels", shape = "auto", detail = "high", sourceImagePageIndex = 5 }),
+                Encoding.UTF8,
+                "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Contains("invalid_source_image_page_index", await r.Content.ReadAsStringAsync());
+        }
+
+        // 4. Creation with 0 pages fails closed in descriptor mode (HTTP 400 no_source_image)
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/studio/creations/st-desc-empty/regenerate"))
+        {
+            req.Headers.Add("X-Mic-Manage", "1");
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(new { mode = "descriptor", generator = "google3", prompt = "Add labels", shape = "auto", detail = "high" }),
+                Encoding.UTF8,
+                "application/json");
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Contains("no_source_image", await r.Content.ReadAsStringAsync());
+        }
+
+        await app.StopAsync();
     }
 }

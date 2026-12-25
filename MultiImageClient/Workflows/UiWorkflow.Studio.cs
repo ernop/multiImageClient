@@ -30,7 +30,9 @@ namespace MultiImageClient
             string? Generator,
             string? Shape,
             int? SourcePageNum,
-            string? Detail);
+            string? Detail,
+            string? Mode = null,
+            int? SourceImagePageIndex = null);
 
         public static bool IsStudioBearerTokenValid(string? authorizationHeader, string? configuredToken)
         {
@@ -411,6 +413,11 @@ namespace MultiImageClient
                 if (creation == null)
                     return RejectStudio(ctx, 404, "creation_not_found", "Image creation not found.");
 
+                var modeRaw = (req.Mode ?? "base").Trim().ToLowerInvariant();
+                if (modeRaw is not ("base" or "descriptor"))
+                    return RejectStudio(ctx, 400, "invalid_mode", "mode must be 'base' or 'descriptor'.");
+                var isDescriptor = string.Equals(modeRaw, "descriptor", StringComparison.Ordinal);
+
                 var generator = (req.Generator ?? "").Trim();
                 if (generator.Length == 0)
                     return RejectStudio(ctx, 400, "missing_generator", "Choose an image model first.");
@@ -418,11 +425,13 @@ namespace MultiImageClient
                     return RejectStudio(ctx, 400, "invalid_generator", $"'{generator}' is not a supported image generator.");
                 if (!runner.IsAvailable(generator))
                     return RejectStudio(ctx, 400, "unavailable_generator", $"{generator} is unavailable: {runner.DescribeAvailabilityProblem(generator)}");
+                if (isDescriptor && !UiJobRunner.IsImageCapable(generator))
+                    return RejectStudio(ctx, 400, "generator_not_image_capable", $"{GeneratorPresentation.UiDisplayName(generator)} does not support image-to-image editing required for Descriptor takes.");
 
                 var prompt = UiJobRunner.PromptFromFormField(req.Prompt ?? "");
                 if (prompt.Length == 0)
                     return RejectStudio(ctx, 400, "missing_prompt", "Prompt is required.");
-                var maxChars = UiJobRunner.MaxPromptCharsFor(generator, imageSent: false);
+                var maxChars = UiJobRunner.MaxPromptCharsFor(generator, imageSent: isDescriptor);
                 if (maxChars.HasValue && prompt.EnumerateRunes().Count() > maxChars.Value)
                 {
                     return RejectStudio(
@@ -447,6 +456,29 @@ namespace MultiImageClient
                 if (req.SourcePageNum.HasValue && req.SourcePageNum.Value <= 0)
                     return RejectStudio(ctx, 400, "invalid_source_page_num", "sourcePageNum must be >= 1 when specified.");
 
+                int? resolvedSourceImagePageIdx = null;
+                var inputImagePaths = Array.Empty<string>();
+                if (isDescriptor)
+                {
+                    if (creation.Pages.Count == 0)
+                        return RejectStudio(ctx, 400, "no_source_image", "Cannot generate a Descriptor take because this creation has no rendered image yet.");
+                    var srcIdx = req.SourceImagePageIndex ?? 0;
+                    if (srcIdx < 0 || srcIdx >= creation.Pages.Count)
+                        return RejectStudio(ctx, 400, "invalid_source_image_page_index", $"sourceImagePageIndex must be between 0 and {creation.Pages.Count - 1}.");
+                    resolvedSourceImagePageIdx = srcIdx;
+                    var sourcePage = creation.Pages[srcIdx];
+                    try
+                    {
+                        var (_, rawBytes) = await StudioFeedbackRunner.LoadStudioPageImageAsync(sourcePage, jobs, runner, ctx.RequestAborted);
+                        var (savedPath, _, _, _, _) = await SaveConformedInputImageAsync(rawBytes, "studio_desc", settings);
+                        inputImagePaths = new[] { savedPath };
+                    }
+                    catch (Exception ex)
+                    {
+                        return RejectStudio(ctx, 502, "source_image_load_failed", $"Could not load source image for Descriptor edit: {ex.Message}");
+                    }
+                }
+
                 if (!runner.TryAcquireJobAdmission(out var admission))
                 {
                     return RejectStudio(
@@ -465,6 +497,7 @@ namespace MultiImageClient
                     CreatedBy = createdBy,
                     CreatorLogin = authUser,
                     GeneratorKeys = genKeys,
+                    InputImagePaths = inputImagePaths,
                 };
                 var spec = new UiJobSpec
                 {
@@ -498,8 +531,8 @@ namespace MultiImageClient
                 {
                     type = "accepted",
                     gens = genKeys,
-                    hasImage = false,
-                    inputCount = 0,
+                    hasImage = inputImagePaths.Length > 0,
+                    inputCount = inputImagePaths.Length,
                     shape,
                     detail = spec.Detail,
                     quality = spec.Quality,
@@ -521,9 +554,13 @@ namespace MultiImageClient
                         var parsedResult = ExtractStudioGenResult(job, generator);
                         if (parsedResult.Ok && !string.IsNullOrWhiteSpace(parsedResult.ImageUrl))
                         {
-                            var takeTitle = sourcePageNum.HasValue
-                                ? $"Page {sourcePageNum.Value} regen · {genDisplayName}"
-                                : $"Regen · {genDisplayName}";
+                            var takeTitle = isDescriptor
+                                ? (sourcePageNum.HasValue
+                                    ? $"Page {sourcePageNum.Value} Descriptor · {genDisplayName}"
+                                    : $"Descriptor · {genDisplayName}")
+                                : (sourcePageNum.HasValue
+                                    ? $"Page {sourcePageNum.Value} regen · {genDisplayName}"
+                                    : $"Regen · {genDisplayName}");
                             var newPage = new StudioPageInput(
                                 PageNum: 1,
                                 Title: takeTitle,
@@ -536,8 +573,9 @@ namespace MultiImageClient
                             {
                                 jobId = job.Id,
                                 generator,
-                                role = "regenerated",
+                                role = isDescriptor ? "descriptor" : "regenerated",
                                 sourcePageNum,
+                                sourceImagePageIndex = resolvedSourceImagePageIdx,
                                 detail,
                                 shape,
                                 size = parsedResult.Size,
@@ -545,16 +583,16 @@ namespace MultiImageClient
                                 ok = true,
                             };
                             studio.AppendRegeneratedPage(targetCreationId, newPage, job.Id, parsedResult.CostUsd, renderJobMeta);
-                            Logger.Log($"UI studio regen: attached job '{job.Id}' ({generator}) to creation '{targetCreationId}'.");
+                            Logger.Log($"UI studio regen ({modeRaw}): attached job '{job.Id}' ({generator}) to creation '{targetCreationId}'.");
                         }
                         else
                         {
-                            Logger.Log($"UI studio regen: job '{job.Id}' ({generator}) for creation '{targetCreationId}' failed: {SanitizeSingleLineLogField(parsedResult.Error, 200)}");
+                            Logger.Log($"UI studio regen ({modeRaw}): job '{job.Id}' ({generator}) for creation '{targetCreationId}' failed: {SanitizeSingleLineLogField(parsedResult.Error, 200)}");
                         }
                     }
                     catch (Exception ex)
                     {
-                        Logger.Log($"UI studio regen: job '{job.Id}' for creation '{targetCreationId}' threw: {ex}");
+                        Logger.Log($"UI studio regen ({modeRaw}): job '{job.Id}' for creation '{targetCreationId}' threw: {ex}");
                     }
                     finally
                     {
@@ -563,11 +601,12 @@ namespace MultiImageClient
                     }
                 });
 
-                Logger.Log($"UI studio regen: started job '{job.Id}' ({generator}, shape={shape}) for creation '{targetCreationId}'.");
+                Logger.Log($"UI studio regen ({modeRaw}): started job '{job.Id}' ({generator}, shape={shape}, inputs={inputImagePaths.Length}) for creation '{targetCreationId}'.");
                 return Results.Json(new
                 {
                     ok = true,
                     status = "running",
+                    mode = modeRaw,
                     jobId = job.Id,
                     creationId = targetCreationId,
                     generator,

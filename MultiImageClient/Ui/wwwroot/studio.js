@@ -143,7 +143,10 @@
           gens.push({
             key: g.key,
             label,
+            isSota: Array.isArray(g.standardGroupIds) && g.standardGroupIds.includes("only-sota"),
+            imageCapable: Boolean(g.imageCapable),
             maxPromptChars: typeof g.maxPromptChars === "number" ? g.maxPromptChars : null,
+            maxImagePromptChars: typeof g.maxImagePromptChars === "number" ? g.maxImagePromptChars : null,
           });
         }
       }
@@ -461,6 +464,75 @@
     return { genKey, genDisplay, role, detail, jobId, rj, label };
   }
 
+  const DEFAULT_DESCRIPTOR_STARTER_PROMPT =
+    "Keep the artwork's exact composition, brushwork, lighting, and palette intact. "
+    + "Integrate 3–5 concise, well-spaced explanatory annotations or callouts directly in the artwork's native medium "
+    + "(or up to 5–7 if open visual room allows), pointing out distinct details without crowding focal subjects.";
+
+  function isDescriptorPage(creation, page, idx) {
+    const rj = findRenderJobForPage(creation, page, idx);
+    if (rj?.role === "descriptor") return true;
+    const t = String(page?.title || "").trim().toLowerCase();
+    return t.startsWith("descriptor") || t.includes(" descriptor");
+  }
+
+  function getDoneGeneratorCounts(creation, mode) {
+    const counts = new Map();
+    const pages = Array.isArray(creation?.pages) ? creation.pages : [];
+    const wantDesc = mode === "descriptor";
+    for (let i = 0; i < pages.length; i++) {
+      const p = pages[i];
+      const gen = String(p?.generator || "").trim();
+      if (!gen) continue;
+      const isDesc = isDescriptorPage(creation, p, i);
+      if (isDesc !== wantDesc) continue;
+      counts.set(gen, (counts.get(gen) || 0) + 1);
+    }
+    return counts;
+  }
+
+  function findSavedDescriptorPrompt(creation, activePageIdx) {
+    const pages = Array.isArray(creation?.pages) ? creation.pages : [];
+    const activePage = pages[activePageIdx] || null;
+    if (activePage && isDescriptorPage(creation, activePage, activePageIdx) && String(activePage.prompt || "").trim()) {
+      return String(activePage.prompt).trim();
+    }
+    for (let i = pages.length - 1; i >= 0; i--) {
+      if (isDescriptorPage(creation, pages[i], i) && String(pages[i]?.prompt || "").trim()) {
+        return String(pages[i].prompt).trim();
+      }
+    }
+    const details = getDetails(creation);
+    for (const sec of (Array.isArray(details.sections) ? details.sections : [])) {
+      if (!sec || !Array.isArray(sec.blocks)) continue;
+      for (const blk of sec.blocks) {
+        if (!blk || blk.type !== "text") continue;
+        const lbl = String(blk.label || "").toLowerCase();
+        if (lbl.includes("descriptor") && String(blk.text || "").trim()) {
+          return String(blk.text).trim();
+        }
+      }
+    }
+    return DEFAULT_DESCRIPTOR_STARTER_PROMPT;
+  }
+
+  function findDefaultSourceImagePageIndex(creation, activePageIdx) {
+    const pages = Array.isArray(creation?.pages) ? creation.pages : [];
+    if (pages.length === 0) return null;
+    const activePage = pages[activePageIdx] || null;
+    if (activePage && !isDescriptorPage(creation, activePage, activePageIdx)) {
+      return activePageIdx;
+    }
+    const activeRj = activePage ? findRenderJobForPage(creation, activePage, activePageIdx) : null;
+    if (typeof activeRj?.sourceImagePageIndex === "number"
+      && activeRj.sourceImagePageIndex >= 0
+      && activeRj.sourceImagePageIndex < pages.length) {
+      return activeRj.sourceImagePageIndex;
+    }
+    const firstBase = pages.findIndex((p, i) => !isDescriptorPage(creation, p, i));
+    return firstBase >= 0 ? firstBase : 0;
+  }
+
   function ensureRegenDraft(creation, pageIdx = null, { forceReset = false } = {}) {
     if (!creation) return null;
     const pages = Array.isArray(creation.pages) ? creation.pages : [];
@@ -473,23 +545,34 @@
     if (existing && !forceReset && existing.sourceItemId === itemId) return existing;
 
     const activePage = pages[idx] || null;
-    const activeRj = activePage ? findRenderJobForPage(creation, activePage, idx) : null;
+    const activeIsDesc = Boolean(activePage && isDescriptorPage(creation, activePage, idx));
+    const initialMode = activeIsDesc && pages.length > 0 ? "descriptor" : "base";
     const available = state.imageGenerators || [];
-    const defaultGen = activePage?.generator && available.some((g) => g.key === activePage.generator)
+    const modeGens = initialMode === "descriptor" ? available.filter((g) => g.imageCapable) : available;
+    const defaultGen = activePage?.generator && modeGens.some((g) => g.key === activePage.generator)
       ? activePage.generator
       : "";
-    const defaultPrompt = activePage && activeRj?.role !== "descriptor"
+    const defaultBasePrompt = activePage && !activeIsDesc
       ? String(activePage.prompt || "")
       : String(creation.sourcePrompt || "");
+    const defaultDescPrompt = findSavedDescriptorPrompt(creation, idx);
+    const defaultPrompt = initialMode === "descriptor" ? defaultDescPrompt : defaultBasePrompt;
     const sourcePageNum = creation.kind === "comic" && activePage ? (activePage.pageNum ?? (idx + 1)) : null;
+    const sourceImagePageIndex = findDefaultSourceImagePageIndex(creation, idx);
 
     const draft = {
+      mode: initialMode,
       generator: defaultGen,
       shape: "auto",
       detail: "high",
       prompt: defaultPrompt,
       defaultPrompt,
+      basePrompt: defaultBasePrompt,
+      defaultBasePrompt,
+      descriptorPrompt: defaultDescPrompt,
+      defaultDescriptorPrompt: defaultDescPrompt,
       sourcePageNum,
+      sourceImagePageIndex,
       sourceItemId: itemId,
       running: false,
       statusText: "",
@@ -1088,32 +1171,56 @@
     const draft = ensureRegenDraft(creation, pageIdx, { forceReset: false });
     if (!draft) return root;
 
-    const controls = el("div", "studio-regen-controls");
+    const pages = Array.isArray(creation.pages) ? creation.pages : [];
+    const hasPages = pages.length > 0;
     const available = state.imageGenerators || [];
+    const controls = el("div", "studio-regen-controls");
 
+    // 1. Mode selector: New base image (text-to-image) vs Edit into Descriptor (image-to-image)
+    const modeWrap = el("label", "studio-regen-field");
+    modeWrap.append(el("span", null, "Output type"));
+    const modeSel = el("select", "studio-select");
+    modeSel.dataset.regenMode = creation.id;
+    modeSel.disabled = Boolean(draft.running);
+    const optBase = el("option", null, "New base image (text-to-image)");
+    optBase.value = "base";
+    const optDesc = el("option", null, "Edit into Descriptor (image-to-image)");
+    optDesc.value = "descriptor";
+    optDesc.disabled = !hasPages;
+    if (draft.mode === "descriptor" && hasPages) optDesc.selected = true;
+    else optBase.selected = true;
+    modeSel.append(optBase, optDesc);
+    modeWrap.append(modeSel);
+    controls.append(modeWrap);
+
+    // 2. Source image selector when editing into a Descriptor and multiple pages/takes exist
+    const srcImgWrap = el("label", "studio-regen-field");
+    srcImgWrap.append(el("span", null, "Source image to annotate"));
+    const srcImgSel = el("select", "studio-select");
+    srcImgSel.dataset.regenSourceImage = creation.id;
+    srcImgSel.disabled = Boolean(draft.running);
+    for (let i = 0; i < pages.length; i++) {
+      const p = pages[i];
+      const lbl = `${i + 1}. ${formatTakeLabel(creation, p, i)}`;
+      const opt = el("option", null, lbl);
+      opt.value = String(i);
+      if (i === draft.sourceImagePageIndex) opt.selected = true;
+      srcImgSel.append(opt);
+    }
+    srcImgSel.addEventListener("change", () => {
+      draft.sourceImagePageIndex = Number(srcImgSel.value);
+      draft.error = "";
+    });
+    srcImgWrap.append(srcImgSel);
+    srcImgWrap.hidden = draft.mode !== "descriptor" || pages.length <= 1;
+    controls.append(srcImgWrap);
+
+    // 3. Target image model dropdown: SOTA models at top, separator bar, Other models below, ✓ done markers
     const modelWrap = el("label", "studio-regen-field");
     modelWrap.append(el("span", null, "Target image model"));
     const modelSel = el("select", "studio-select");
     modelSel.dataset.regenModel = creation.id;
     modelSel.disabled = Boolean(draft.running);
-    if (available.length > 0) {
-      if (!available.some((g) => g.key === draft.generator)) {
-        const placeholder = el("option", null, "Choose an image model…");
-        placeholder.value = "";
-        placeholder.selected = true;
-        modelSel.append(placeholder);
-      }
-      for (const g of available) {
-        const opt = el("option", null, `${g.label} (${g.key})`);
-        opt.value = g.key;
-        if (g.key === draft.generator) opt.selected = true;
-        modelSel.append(opt);
-      }
-    } else {
-      const opt = el("option", null, "No image models loaded");
-      opt.value = "";
-      modelSel.append(opt);
-    }
     modelWrap.append(modelSel);
     controls.append(modelWrap);
 
@@ -1155,6 +1262,9 @@
     }
     root.append(controls);
 
+    const doneSummaryRow = el("div", "studio-regen-done-row");
+    root.append(doneSummaryRow);
+
     if (available.length === 0) {
       const reloadRow = el("div", "studio-idea-actions");
       reloadRow.append(el("span", "studio-status-inline err", state.configError || "Could not load available image models."));
@@ -1169,26 +1279,108 @@
       root.append(reloadRow);
     }
 
-    const ta = el("textarea", "studio-textarea");
+    const ta = el("textarea", "studio-textarea studio-regen-prompt");
     ta.dataset.regenPrompt = creation.id;
-    ta.rows = 5;
+    ta.rows = 11;
     ta.disabled = Boolean(draft.running);
     ta.value = draft.prompt || "";
-    ta.placeholder = "Edit the prompt (optional) and click Generate to attach a new image take...";
+    const updatePromptPlaceholder = () => {
+      ta.placeholder = draft.mode === "descriptor"
+        ? "Descriptor edit instructions: specify 2–5 (or up to 5–7 with open visual room) in-medium notations/callouts to add onto the selected image..."
+        : "Artwork prompt (optional edits) for generating a new image take...";
+    };
+    updatePromptPlaceholder();
     root.append(ta);
 
     const charHint = el("span", "studio-status-inline");
+    const getEligibleModels = () => (draft.mode === "descriptor"
+      ? available.filter((g) => g.imageCapable)
+      : available);
+
+    const populateModelSelect = () => {
+      modelSel.textContent = "";
+      const eligible = getEligibleModels();
+      const doneCounts = getDoneGeneratorCounts(creation, draft.mode);
+
+      if (doneCounts.size > 0) {
+        const names = [...doneCounts.entries()].map(([k, n]) => (
+          n > 1 ? `${formatGeneratorLabel(k)} ×${n}` : formatGeneratorLabel(k)
+        ));
+        doneSummaryRow.textContent = `Already done (${draft.mode}): ${names.join(", ")}`;
+        doneSummaryRow.hidden = false;
+      } else {
+        doneSummaryRow.textContent = "";
+        doneSummaryRow.hidden = true;
+      }
+
+      if (eligible.length === 0) {
+        const opt = el("option", null, draft.mode === "descriptor"
+          ? "No image-edit models available"
+          : "No image models loaded");
+        opt.value = "";
+        modelSel.append(opt);
+        draft.generator = "";
+        return;
+      }
+
+      if (!eligible.some((g) => g.key === draft.generator)) {
+        const placeholder = el("option", null, "Choose an image model…");
+        placeholder.value = "";
+        placeholder.selected = true;
+        modelSel.append(placeholder);
+        draft.generator = "";
+      }
+
+      const makeOption = (g) => {
+        const cnt = doneCounts.get(g.key) || 0;
+        const doneTag = cnt > 1 ? ` — ✓ done ×${cnt}` : (cnt === 1 ? " — ✓ done" : "");
+        const opt = el("option", null, `${g.label} (${g.key})${doneTag}`);
+        opt.value = g.key;
+        if (cnt > 0) opt.dataset.alreadyDone = String(cnt);
+        if (g.isSota) opt.dataset.sota = "1";
+        if (g.key === draft.generator) opt.selected = true;
+        return opt;
+      };
+
+      const sotaGens = eligible.filter((g) => g.isSota);
+      const otherGens = eligible.filter((g) => !g.isSota);
+
+      if (sotaGens.length > 0 && otherGens.length > 0) {
+        const sotaGroup = document.createElement("optgroup");
+        sotaGroup.label = "SOTA Models";
+        for (const g of sotaGens) sotaGroup.append(makeOption(g));
+        modelSel.append(sotaGroup);
+
+        const barOpt = el("option", null, "────────────────────────");
+        barOpt.disabled = true;
+        barOpt.dataset.sotaSeparator = "1";
+        modelSel.append(barOpt);
+
+        const otherGroup = document.createElement("optgroup");
+        otherGroup.label = "Other Models";
+        for (const g of otherGens) otherGroup.append(makeOption(g));
+        modelSel.append(otherGroup);
+      } else {
+        for (const g of eligible) modelSel.append(makeOption(g));
+      }
+    };
+
     const updateCharHint = () => {
       const selectedGen = available.find((g) => g.key === draft.generator) || null;
       const len = [...String(draft.prompt || "")].length;
-      if (selectedGen?.maxPromptChars) {
-        charHint.textContent = `${len.toLocaleString()} / ${selectedGen.maxPromptChars.toLocaleString()} chars`;
-        charHint.className = len > selectedGen.maxPromptChars ? "studio-status-inline err" : "studio-status-inline";
+      const maxChars = draft.mode === "descriptor"
+        ? (selectedGen?.maxImagePromptChars ?? selectedGen?.maxPromptChars ?? null)
+        : (selectedGen?.maxPromptChars ?? null);
+      if (maxChars) {
+        charHint.textContent = `${len.toLocaleString()} / ${maxChars.toLocaleString()} chars`;
+        charHint.className = len > maxChars ? "studio-status-inline err" : "studio-status-inline";
       } else {
         charHint.textContent = `${len.toLocaleString()} chars`;
         charHint.className = "studio-status-inline";
       }
     };
+
+    populateModelSelect();
     updateCharHint();
 
     const feedbackRow = el("div", "studio-idea-actions");
@@ -1209,6 +1401,42 @@
     };
     renderFeedback();
 
+    const actionRow = el("div", "studio-idea-actions");
+    const genBtn = el("button", "studio-btn studio-btn-primary", "");
+    genBtn.type = "button";
+    const syncGenButtonLabel = () => {
+      const eligible = getEligibleModels();
+      genBtn.textContent = draft.running
+        ? "Generating..."
+        : (draft.mode === "descriptor" ? "Generate Descriptor" : "Generate");
+      genBtn.disabled = Boolean(draft.running) || eligible.length === 0;
+    };
+    syncGenButtonLabel();
+    genBtn.addEventListener("click", () => startRegenerate(creation));
+
+    modeSel.addEventListener("change", () => {
+      const prevMode = draft.mode;
+      const nextMode = modeSel.value === "descriptor" ? "descriptor" : "base";
+      if (prevMode === "descriptor") draft.descriptorPrompt = ta.value;
+      else draft.basePrompt = ta.value;
+
+      draft.mode = nextMode;
+      draft.prompt = nextMode === "descriptor" ? draft.descriptorPrompt : draft.basePrompt;
+      draft.defaultPrompt = nextMode === "descriptor" ? draft.defaultDescriptorPrompt : draft.defaultBasePrompt;
+      draft.error = "";
+      ta.value = draft.prompt || "";
+      srcImgWrap.hidden = nextMode !== "descriptor" || pages.length <= 1;
+      if (nextMode === "descriptor" && draft.sourceImagePageIndex == null && pages.length > 0) {
+        draft.sourceImagePageIndex = 0;
+        srcImgSel.value = "0";
+      }
+      updatePromptPlaceholder();
+      populateModelSelect();
+      updateCharHint();
+      syncGenButtonLabel();
+      renderFeedback();
+    });
+
     modelSel.addEventListener("change", () => {
       draft.generator = modelSel.value;
       draft.error = "";
@@ -1217,22 +1445,20 @@
     });
     ta.addEventListener("input", () => {
       draft.prompt = ta.value;
+      if (draft.mode === "descriptor") draft.descriptorPrompt = ta.value;
+      else draft.basePrompt = ta.value;
       draft.error = "";
       updateCharHint();
       renderFeedback();
     });
-
-    const actionRow = el("div", "studio-idea-actions");
-    const genBtn = el("button", "studio-btn studio-btn-primary", draft.running ? "Generating..." : "Generate");
-    genBtn.type = "button";
-    genBtn.disabled = Boolean(draft.running) || available.length === 0;
-    genBtn.addEventListener("click", () => startRegenerate(creation));
 
     const resetBtn = el("button", "studio-btn", "Reset prompt");
     resetBtn.type = "button";
     resetBtn.disabled = Boolean(draft.running);
     resetBtn.addEventListener("click", () => {
       draft.prompt = draft.defaultPrompt || "";
+      if (draft.mode === "descriptor") draft.descriptorPrompt = draft.prompt;
+      else draft.basePrompt = draft.prompt;
       draft.error = "";
       ta.value = draft.prompt;
       updateCharHint();
@@ -2334,6 +2560,7 @@
   async function startRegenerate(creation) {
     const draft = state.regenDraftByCreation.get(creation.id);
     if (!draft || draft.running) return;
+    const mode = draft.mode === "descriptor" ? "descriptor" : "base";
     const generator = String(draft.generator || "").trim();
     const prompt = String(draft.prompt || "").trim();
     const shape = String(draft.shape || "").trim();
@@ -2351,9 +2578,20 @@
       return;
     }
     const genMeta = state.imageGenerators.find((g) => g.key === generator);
-    if (genMeta?.maxPromptChars && [...prompt].length > genMeta.maxPromptChars) {
+    if (mode === "descriptor" && genMeta && !genMeta.imageCapable) {
       updateRegenDraft(creation.id, {
-        error: `Prompt is ${[...prompt].length.toLocaleString()} chars; ${genMeta.label} allows at most ${genMeta.maxPromptChars.toLocaleString()}.`,
+        error: `${genMeta.label} does not support image-to-image editing required for Descriptor takes.`,
+        statusText: "",
+        statusKind: "",
+      });
+      return;
+    }
+    const maxChars = mode === "descriptor"
+      ? (genMeta?.maxImagePromptChars ?? genMeta?.maxPromptChars ?? null)
+      : (genMeta?.maxPromptChars ?? null);
+    if (maxChars && [...prompt].length > maxChars) {
+      updateRegenDraft(creation.id, {
+        error: `Prompt is ${[...prompt].length.toLocaleString()} chars; ${genMeta.label} allows at most ${maxChars.toLocaleString()}.`,
         statusText: "",
         statusKind: "",
       });
@@ -2365,17 +2603,24 @@
       running: true,
       error: "",
       statusKind: "",
-      statusText: `Starting ${formatGeneratorLabel(generator)}...`,
+      statusText: mode === "descriptor"
+        ? `Starting Descriptor edit on ${formatGeneratorLabel(generator)}...`
+        : `Starting ${formatGeneratorLabel(generator)}...`,
     });
 
     try {
-      const res = await apiPost(`api/admin/studio/creations/${encodeURIComponent(creation.id)}/regenerate`, {
+      const payload = {
+        mode,
         generator,
         prompt,
         shape,
         detail,
         sourcePageNum: draft.sourcePageNum || null,
-      });
+      };
+      if (mode === "descriptor" && typeof draft.sourceImagePageIndex === "number") {
+        payload.sourceImagePageIndex = draft.sourceImagePageIndex;
+      }
+      const res = await apiPost(`api/admin/studio/creations/${encodeURIComponent(creation.id)}/regenerate`, payload);
       if (!res) {
         updateRegenDraft(creation.id, { running: false, statusText: "", statusKind: "" });
         return;
@@ -2385,7 +2630,9 @@
         jobId: res.jobId,
         error: "",
         statusKind: "",
-        statusText: `Generating with ${res.generatorLabel || formatGeneratorLabel(generator)}...`,
+        statusText: mode === "descriptor"
+          ? `Rendering Descriptor edit with ${res.generatorLabel || formatGeneratorLabel(generator)}...`
+          : `Generating with ${res.generatorLabel || formatGeneratorLabel(generator)}...`,
       });
       pollRegenerate(creation.id, res.jobId);
     } catch (err) {
