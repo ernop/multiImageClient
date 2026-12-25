@@ -719,6 +719,168 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+  .studio-summary-card {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface-alt);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--ink);
+  }
+  .studio-summary-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .studio-summary-roles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .studio-intent-toggle,
+  .studio-nested-group {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--paper);
+    padding: 5px 8px;
+  }
+  .studio-intent-toggle > summary,
+  .studio-nested-group > summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .studio-intent-body,
+  .studio-nested-body {
+    margin-top: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--ink);
+  }
+  .studio-pill.is-ok {
+    background: #e6f6ea;
+    border-color: #166534;
+    color: #0b4f1f;
+  }
+  .studio-pill.is-warn {
+    background: #ffedd5;
+    border-color: #9a3412;
+    color: #7c2d12;
+  }
+  [data-theme="dark"] .studio-pill.is-ok {
+    background: #143320;
+    border-color: #4ade80;
+    color: #bbf7d0;
+  }
+  [data-theme="dark"] .studio-pill.is-warn {
+    background: #3b2312;
+    border-color: #fb923c;
+    color: #fed7aa;
+  }
+  .studio-context-item-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    margin-bottom: 3px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .studio-context-item-contrib {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--accent);
+    margin-bottom: 3px;
+  }
+  .studio-context-toggle {
+    margin-top: 4px;
+    padding: 2px 8px;
+    min-height: 24px;
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--accent);
+    background: var(--paper);
+    border: 1px solid var(--accent);
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .studio-context-toggle:hover {
+    background: var(--surface-hover);
+  }
+  .studio-source-link-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    text-decoration: none;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .studio-source-link-pill:hover {
+    text-decoration: underline;
+  }
+  .studio-round-card {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--paper);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .studio-round-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 6px;
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--ink);
+  }
+  .studio-round-kv {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--ink);
+  }
+  .studio-round-kv-line {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .studio-round-viewer {
+    border-left: 3px solid var(--accent);
+    padding: 4px 8px;
+    background: var(--surface-alt);
+    border-radius: 0 4px 4px 0;
+  }
+  .studio-round-viewer-head {
+    font-size: 11.5px;
+    font-weight: 800;
+    color: var(--ink);
+    margin-bottom: 2px;
+  }
+  .studio-round-viewer-body {
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+  }
   .studio-feedback-prompts {
     border: 1px solid var(--line);
     border-radius: 6px;
@@ -1029,6 +1191,6 @@
 
 <script src="telemetry.js?v=20261126"></script>
 <script src="viewer.js?v=20261217-clean-stage"></script>
-<script src="studio.js?v=20261217-v8"></script>
+<script src="studio.js?v=20261225-v9"></script>
 </body>
 </html>

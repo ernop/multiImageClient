@@ -30,9 +30,8 @@ namespace MultiImageClient
 
     public sealed record StudioBlindCritique(
         string ColdRead,
-        string WhatWasAwesome,
-        string WhatWasBeautiful,
-        string WantMoreOf,
+        string StoryAndMotivations,
+        string WhatToPreserve,
         string ConfusingParts,
         string ConcreteImprovements);
 
@@ -192,29 +191,40 @@ namespace MultiImageClient
             RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         public const string DefaultCritiquePrompt =
-            "You are reading and viewing this piece fresh with no hidden author notes.\n"
-            + "Be specific, grounded in what is actually visible or written, and honest about where you had to guess.";
+            "You are a fresh first-time reader seeing this piece with zero hidden author notes.\n"
+            + "Skip generic praise and texture/color inventories. Focus strictly on whether the piece communicates its point, "
+            + "whether character motivations and Page 1 setup (for comics) are immediately clear, whether it slipped into the cliché "
+            + "of a young woman shaking up a boring stodgy male hierarchy, what specific working elements must be preserved, "
+            + "and exactly what is wrong and what to change it TO.";
 
         public const string DefaultBlindImagesPrompt =
-            "Look closely at this image (or sequence of images in viewing order). In plain, concrete terms, what do you see happening here, and what do you take away from it?";
+            "You are looking at this image (or multi-page comic sequence in viewing order) for the first time with no title or explanation. Give a direct, honest, plain-English reading:\n"
+            + "1. Main point / story: In 1–3 sentences, what is this about and what (if anything) is it trying to say or show? Say plainly if it feels unclear or purely atmospheric.\n"
+            + "2. Perspective & tone: Who, if anyone, appears to be speaking or framing the scene, and does it read as sincere, ironic, or satirical? If it mocks or criticizes something, name the target and who gets sympathy.\n"
+            + "3. Story, character motivations & Page 1 (for multi-page sequences): Does Page 1 clearly explain what is going on (who is who, setting, stakes)? Do characters' motivations make sense? Flag any beat that forced guessing.\n"
+            + "4. Key cues & conflicts: Name the 2–3 visual details or readable text lines that drove your reading, and flag anything ambiguous, contradictory, or tacked on.\n"
+            + "Skip generic praise and do not write a long inventory of surface textures or colors unless a specific detail caused confusion.";
 
         public const string DefaultRevisionPrompt =
-            "Revise this creation by incorporating the reader feedback below.\n"
-            + "Preserve everything readers called awesome or visually appealing, fix every confusing beat or missing visual cue, and expand what they wanted more of where it strengthens the piece.\n"
-            + "Do NOT flatten the piece into generic moralizing or override the original premise.";
+            "Revise this creation based on the fresh reader feedback below.\n"
+            + "Fix every missed point, inverted satire target, unclear character motivation, or confusing Page 1 setup. "
+            + "Preserve only the specific working visual/story elements needed to communicate the goal, and state plainly in revision_summary what was wrong with the old version and what you changed it TO.\n"
+            + "Do NOT inject unsolicited modern moralizing or fall back on the cliché of a young woman shaking up a stodgy male hierarchy.";
 
         private const string BlindReaderSystemPrompt =
-            "You are an observant, candid reader and art viewer giving honest feedback on an artwork or comic. "
-            + "Evaluate only what is actually shown or written — do not invent hidden lore to paper over unclear beats. "
+            "You are a fresh, observant reader giving direct diagnostic feedback on an artwork or comic. "
+            + "Evaluate only what is actually shown or written — do not invent hidden lore or add filler praise of textures/colors. "
             + "Return ONLY one valid JSON object with no text outside JSON.";
 
         private const string NaiveViewerSystemPrompt =
-            "Respond plainly and concretely in natural prose based only on what is directly visible in the image(s).";
+            "You are a fresh first-time viewer seeing this image or comic with zero prior context. "
+            + "Answer plainly, concisely, and concretely based only on what is directly visible or readable. "
+            + "Skip generic praise and surface-texture inventories; focus on main point, perspective/tone, character motivations, Page 1 clarity, key cues, and ambiguities.";
 
         private const string RevisionAuthorSystemPrompt =
-            "You are revising an artwork or comic script based on blind-reader feedback and owner notes. "
-            + "Keep what the readers loved and found visually appealing, clarify every beat or visual detail that made them guess, "
-            + "and preserve the original premise and logic without injecting preachy morals or clichés. "
+            "You are revising an artwork or comic script based on fresh stateless viewer feedback and owner notes. "
+            + "Diagnose what failed in the old version, state plainly what you are changing it TO, preserve working communicative elements, "
+            + "and stay faithful to the premise without preachy morals or stock AI clichés (never a young woman shaking up a stodgy male hierarchy). "
             + "Return ONLY one valid JSON object with no text outside JSON.";
 
         public static (bool Ok, StudioValidatedFeedbackPlan? Plan, string ErrorCode, string Error) ValidateRequest(
@@ -390,12 +400,11 @@ namespace MultiImageClient
             sb.AppendLine();
             sb.AppendLine("Respond with ONLY one JSON object (no markdown outside JSON) with exact keys:");
             sb.AppendLine("{");
-            sb.AppendLine("  \"cold_read\": \"<what literally happens beat by beat or what the artwork depicts, in your own words>\",");
-            sb.AppendLine("  \"what_was_awesome\": \"<specific moments, ideas, jokes, or story beats that genuinely worked>\",");
-            sb.AppendLine("  \"what_was_beautiful\": \"<visual details, framing, palette, or textures that felt striking or appealing>\",");
-            sb.AppendLine("  \"want_more_of\": \"<what intrigued you or left you wanting to see or know more>\",");
-            sb.AppendLine("  \"confusing_parts\": \"<exact places where the story, action, causality, or layout was unclear or forced guessing>\",");
-            sb.AppendLine("  \"concrete_improvements\": \"<actionable edits to sharpen clarity and visual punch while keeping what already works>\"");
+            sb.AppendLine("  \"cold_read\": \"<what literally happens beat by beat or what the artwork communicates, in your own words>\",");
+            sb.AppendLine("  \"story_and_motivations\": \"<whether the piece has a real point, whether character motivations make sense, and for comics whether Page 1 clearly explains what is going on; call out any young-woman-vs-stodgy-male-hierarchy cliché>\",");
+            sb.AppendLine("  \"what_to_preserve\": \"<specific visual or narrative elements doing real communicative work that revisions must not break>\",");
+            sb.AppendLine("  \"confusing_parts\": \"<exact places where causality, target of satire, Page 1 setup, or visual layout forced guessing>\",");
+            sb.AppendLine("  \"concrete_improvements\": \"<actionable edits stating what is wrong and what to change it TO while preserving the premise>\"");
             sb.AppendLine("}");
             return sb.ToString();
         }
@@ -488,9 +497,8 @@ namespace MultiImageClient
             var root = doc.RootElement;
             return new StudioBlindCritique(
                 ColdRead: RequireTextOrListField(root, "cold_read", $"Reviewer {reviewerLabel}"),
-                WhatWasAwesome: RequireTextOrListField(root, "what_was_awesome", $"Reviewer {reviewerLabel}"),
-                WhatWasBeautiful: RequireTextOrListField(root, "what_was_beautiful", $"Reviewer {reviewerLabel}"),
-                WantMoreOf: RequireTextOrListField(root, "want_more_of", $"Reviewer {reviewerLabel}"),
+                StoryAndMotivations: RequireTextOrListField(root, "story_and_motivations", $"Reviewer {reviewerLabel}"),
+                WhatToPreserve: RequireTextOrListField(root, "what_to_preserve", $"Reviewer {reviewerLabel}"),
                 ConfusingParts: RequireTextOrListField(root, "confusing_parts", $"Reviewer {reviewerLabel}"),
                 ConcreteImprovements: RequireTextOrListField(root, "concrete_improvements", $"Reviewer {reviewerLabel}"));
         }
@@ -531,9 +539,8 @@ namespace MultiImageClient
 
         public static string FormatCritiqueText(StudioBlindCritique critique)
         {
-            if (string.IsNullOrWhiteSpace(critique.WhatWasAwesome)
-                && string.IsNullOrWhiteSpace(critique.WhatWasBeautiful)
-                && string.IsNullOrWhiteSpace(critique.WantMoreOf)
+            if (string.IsNullOrWhiteSpace(critique.StoryAndMotivations)
+                && string.IsNullOrWhiteSpace(critique.WhatToPreserve)
                 && string.IsNullOrWhiteSpace(critique.ConfusingParts)
                 && string.IsNullOrWhiteSpace(critique.ConcreteImprovements))
             {
@@ -544,16 +551,13 @@ namespace MultiImageClient
                 .AppendLine("Cold read (did they get it?):")
                 .AppendLine(critique.ColdRead)
                 .AppendLine()
-                .AppendLine("What was awesome:")
-                .AppendLine(critique.WhatWasAwesome)
+                .AppendLine("Story, point & motivations:")
+                .AppendLine(critique.StoryAndMotivations)
                 .AppendLine()
-                .AppendLine("What was beautiful / appealing:")
-                .AppendLine(critique.WhatWasBeautiful)
+                .AppendLine("Preserve (working elements):")
+                .AppendLine(critique.WhatToPreserve)
                 .AppendLine()
-                .AppendLine("Wanted more of:")
-                .AppendLine(critique.WantMoreOf)
-                .AppendLine()
-                .AppendLine("Unclear / confusing:")
+                .AppendLine("Unclear / confusing / clichéd:")
                 .AppendLine(critique.ConfusingParts)
                 .AppendLine()
                 .AppendLine("Concrete improvements:")
@@ -609,7 +613,9 @@ namespace MultiImageClient
                 blocks.Add(new
                 {
                     type = "text",
-                    label = plan.InputMode == ModeImagesOnly ? $"Naive Viewer: {rv.ReviewerLabel}" : $"Blind Reader: {rv.ReviewerLabel}",
+                    label = plan.InputMode == ModeImagesOnly
+                        ? $"Fresh Stateless Viewer: {rv.ReviewerLabel}"
+                        : $"Fresh Stateless Reader: {rv.ReviewerLabel}",
                     text = FormatCritiqueText(rv.Critique),
                 });
             }
@@ -731,7 +737,7 @@ namespace MultiImageClient
                     var plain = (reply.Text ?? "").Trim();
                     if (plain.Length == 0)
                         throw new InvalidDataException($"Reviewer {def.Label} returned an empty response.");
-                    critique = new StudioBlindCritique(plain, "", "", "", "", "");
+                    critique = new StudioBlindCritique(plain, "", "", "", "");
                 }
                 else
                 {

@@ -281,12 +281,105 @@ function makeSampleCreations() {
       ],
       details: {
         teaser: '',
-        sources: [],
+        sources: [{ category: 'older prompt', id: 's:1', role: 'anchor', contribution: 'Core gold-vs-afternoon conceit', label: 'treasury note', year: 2026, url: 'https://example.com/src/1', imageUrl: '' }],
+        summary: {
+          creativeIntent: {
+            mode: 'satire',
+            goal: 'Show officials prioritizing abstract decor over gold reserves.',
+            surfaceClaim: 'Gold obstructs the afternoon.',
+            actualTarget: 'Aesthetic bureaucracy.',
+            unwantedMisreadings: ['A heist movie'],
+            textDependency: 'essential',
+          },
+          roles: {
+            author: 'GPT-6.3 Astra',
+            draftGenerator: 'gpt26-sunburst',
+            reviewers: ['Opus 5.6', 'Gemini 4 Neon'],
+            finalGenerators: ['gpt26-sunburst'],
+            splitWriter: '',
+            descriptorGenerator: 'google3',
+          },
+          usedCount: 1,
+          sampledCount: 2,
+          blindVerdict: {
+            status: 'understood',
+            roundsRun: 1,
+            selectedRound: 1,
+            summary: 'Round 1 of 1 selected (understood by fresh viewers)',
+            finalCheckTarget: 'Descriptor Take 2 (google3)',
+            finalCheckModel: 'Gemini 4 Neon',
+          },
+        },
         renderJobs: [
           { jobId: 'job-multi', pageNum: 1, generator: 'gpt26-sunburst', role: 'primary', detail: 'standard', ok: true, costUsd: 0.25 },
           { jobId: 'job-multi-desc', pageNum: 2, generator: 'google3', role: 'descriptor', detail: 'high', ok: true, costUsd: 0.058 },
         ],
         sections: [
+          {
+            title: 'Sampled Idea Cloud & Inputs',
+            badge: '1 used / 2 sampled',
+            blocks: [
+              {
+                type: 'items',
+                label: 'Used Inspirations (1 of 2)',
+                items: [
+                  {
+                    label: '[older prompt · 2mo ago] Remove the gold. It is obstructing the afternoon.',
+                    meta: 'older prompt · 2mo ago',
+                    text: 'Remove the gold. It is obstructing the afternoon. ' + 'Detailed treasury context sentence. '.repeat(12),
+                    role: 'anchor',
+                    contribution: 'Core gold-vs-afternoon conceit',
+                    url: 'https://example.com/src/1',
+                    imageUrl: '',
+                    used: true,
+                  },
+                ],
+              },
+              {
+                type: 'items',
+                label: 'Other Sampled Items — Not Used (1)',
+                collapsibleGroup: true,
+                items: [
+                  {
+                    label: '[email · 1mo ago] Unused newsletter promo text.',
+                    meta: 'email · 1mo ago',
+                    text: 'Unused newsletter promo text.',
+                    url: '',
+                    imageUrl: '',
+                    used: false,
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            title: 'Draft & Critique Debate',
+            badge: '1 round · understood',
+            blocks: [
+              {
+                type: 'round',
+                round: 1,
+                visualRound: 1,
+                stage: 'visual',
+                specTag: 'gpt26-sunburst · standard/low · with Descriptor',
+                testedDescriptor: true,
+                understoodWell: true,
+                selectedForFinal: true,
+                isFinalRound: false,
+                revisionApplied: false,
+                revisionType: 'keep_best',
+                authorLabel: 'GPT-6.3 Astra',
+                images: [{ label: 'Draft Round 1', url: '/api/jobs/studio-test-sky/images/google3/0', imageUrl: '/api/jobs/studio-test-sky/images/google3/0' }],
+                viewers: [{ model: 'Opus 5.6', stateless: true, text: 'Fresh reading: officials clearing gold bars to admire afternoon light.' }],
+                problemDiagnosed: '',
+                intendedChange: 'Keep Round 1 winner for final render.',
+                preserveElements: ['Sunlight beam across vault floor'],
+                comparison: 'Viewer caught the joke immediately.',
+                revisionSummary: 'Keeping Round 1.',
+                promptDiff: null,
+              },
+            ],
+          },
           {
             title: 'Prompt & Style',
             badge: 'single + descriptor',
@@ -766,6 +859,38 @@ async function dispatchStageSwipe(page, direction) {
           await page.keyboard.press('ArrowRight');
         }
         await page.waitForFunction(() => document.querySelector('.miv-title').textContent.includes('The Afternoon Enters the Treasury'));
+        // Verify new compact summary card, collapsed creative goal toggle, clipped long Idea Cloud item + Open source pill, collapsed unused group, and structured Round card!
+        const summaryCheck = await page.evaluate(() => {
+          const card = document.querySelector('.miv-status .studio-summary-card');
+          const intentDet = card?.querySelector('details.studio-intent-toggle');
+          return {
+            hasCard: Boolean(card),
+            cardText: card?.textContent || '',
+            intentOpenInitially: Boolean(intentDet?.open),
+          };
+        });
+        assert.equal(summaryCheck.hasCard, true, `${run.name}: st-multi-04 renders .studio-summary-card.`);
+        assert.equal(summaryCheck.intentOpenInitially, false, `${run.name}: creative goal starts collapsed for blind-first viewing.`);
+        assert.ok(summaryCheck.cardText.includes('GPT-6.3 Astra') && summaryCheck.cardText.includes('Opus 5.6'));
+        await page.locator('.miv-status details[data-viewer-section="sec-0"] > summary').click();
+        const cloudCheck = await page.evaluate(() => {
+          const sec = document.querySelector('.miv-status details[data-viewer-section="sec-0"]');
+          const toggleBtn = sec?.querySelector('button.studio-context-toggle');
+          const sourceLink = sec?.querySelector('a.studio-source-link-pill');
+          const unusedGrp = sec?.querySelector('details.studio-nested-group');
+          return {
+            hasToggle: Boolean(toggleBtn),
+            toggleText: toggleBtn?.textContent || '',
+            sourceLinkText: sourceLink?.textContent || '',
+            unusedOpen: Boolean(unusedGrp?.open),
+          };
+        });
+        assert.equal(cloudCheck.hasToggle, true, `${run.name}: long Idea Cloud item clips with Show full text toggle.`);
+        assert.equal(cloudCheck.sourceLinkText, 'Open source', `${run.name}: external link uses compact pill instead of wrapping full body.`);
+        assert.equal(cloudCheck.unusedOpen, false, `${run.name}: unused sampled items start collapsed.`);
+        await page.locator('.miv-status details[data-viewer-section="sec-1"] > summary').click();
+        const roundCardText = await page.locator('.miv-status details[data-viewer-section="sec-1"] .studio-round-card').textContent();
+        assert.ok(roundCardText.includes('Fresh Stateless Viewer · Opus 5.6') && roundCardText.includes('Selected for final'));
         const scrollWhileOpen = await page.evaluate(() => window.scrollY);
         assert.ok(scrollWhileOpen > startScrollY + 200, `${run.name}: background feed should scroll while moving inside viewer (start=${startScrollY}, open=${scrollWhileOpen}).`);
         // Click outside on the backdrop to close.

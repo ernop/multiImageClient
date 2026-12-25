@@ -658,7 +658,7 @@ public sealed class UiStudioTests
         Assert.Contains("Checked whether the time skip reads", addedRaw, StringComparison.Ordinal);
         Assert.Contains("\"type\":\"diff\"", addedRaw, StringComparison.Ordinal);
 
-        // Editable custom critique/revision prompt overrides (R2.4)
+        // Editable custom critique/revision prompt overrides & praise-free schema checks
         var (customOk, customPlan, _, _) = StudioFeedbackRunner.ValidateRequest(
             creation,
             new StudioFeedbackRequest(
@@ -671,8 +671,28 @@ public sealed class UiStudioTests
             settings,
             null);
         Assert.True(customOk);
-        Assert.Contains("Custom reviewer prompt wording for R2.4.", StudioFeedbackRunner.BuildBlindCritiquePrompt(creation, StudioFeedbackRunner.ModeImagesAndPrompt, "", 1, customPlan!.CritiquePrompt), StringComparison.Ordinal);
+        var builtCrit = StudioFeedbackRunner.BuildBlindCritiquePrompt(creation, StudioFeedbackRunner.ModeImagesAndPrompt, "", 1, customPlan!.CritiquePrompt);
+        Assert.Contains("Custom reviewer prompt wording for R2.4.", builtCrit, StringComparison.Ordinal);
+        Assert.Contains("\"story_and_motivations\"", builtCrit, StringComparison.Ordinal);
+        Assert.Contains("\"what_to_preserve\"", builtCrit, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"what_was_awesome\"", builtCrit, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"what_was_beautiful\"", builtCrit, StringComparison.Ordinal);
+        Assert.Contains("Page 1", StudioFeedbackRunner.DefaultBlindImagesPrompt, StringComparison.Ordinal);
+        Assert.Contains("male hierarchy", StudioFeedbackRunner.DefaultCritiquePrompt, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Custom revision prompt wording for R2.4.", StudioFeedbackRunner.BuildRevisionPrompt(creation, reviews, StudioFeedbackRunner.ModeImagesAndPrompt, "", 1, customPlan.RevisionPrompt), StringComparison.Ordinal);
+
+        var parsedCrit = StudioFeedbackRunner.ParseCritiqueJson(
+            JsonSerializer.Serialize(new
+            {
+                cold_read = "Workers sandbag a sea wall, then a sunny promenade appears.",
+                story_and_motivations = "Clear stakes on Page 1; time jump unclear.",
+                what_to_preserve = "Teal-to-amber lighting shift.",
+                confusing_parts = "Three-year gap lacks a visual anchor.",
+                concrete_improvements = "Add a dated brass plaque on page 2.",
+            }),
+            "TestModel");
+        Assert.Equal("Teal-to-amber lighting shift.", parsedCrit.WhatToPreserve);
+        Assert.Contains("Preserve (working elements):", StudioFeedbackRunner.FormatCritiqueText(parsedCrit), StringComparison.Ordinal);
 
         // Fail-closed JSON parser checks
         Assert.Throws<InvalidDataException>(() => StudioFeedbackRunner.ParseCritiqueJson("{\"cold_read\":\"ok\"}", "TestModel"));

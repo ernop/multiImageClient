@@ -622,6 +622,132 @@
     document.body.append(overlay);
   }
 
+  function parseContextItem(item) {
+    if (typeof item === "string") {
+      const m = /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(item);
+      return {
+        meta: m ? m[1].trim() : "",
+        text: m ? m[2].trim() : item.trim(),
+        role: "",
+        contribution: "",
+        url: "",
+        imageUrl: "",
+        rawLabel: item,
+      };
+    }
+    const rawLabel = String(item?.label || "");
+    const hasStructured = typeof item?.text === "string" && (item.text.length > 0 || item.meta);
+    let meta = String(item?.meta || "").trim();
+    let text = String(item?.text || "").trim();
+    if (!hasStructured) {
+      const m = /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(rawLabel);
+      meta = m ? m[1].trim() : "";
+      text = m ? m[2].trim() : rawLabel.trim();
+    }
+    return {
+      meta,
+      text,
+      role: String(item?.role || "").trim(),
+      contribution: String(item?.contribution || "").trim(),
+      url: resolveStudioAssetUrl(item?.url),
+      imageUrl: resolveStudioAssetUrl(item?.imageUrl),
+      rawLabel,
+    };
+  }
+
+  function makeDiffElement(beforeText, afterText, linesOverride) {
+    const lines = Array.isArray(linesOverride) && linesOverride.length > 0
+      ? linesOverride
+      : computeLineDiff(beforeText, afterText);
+    if (lines.length === 0) return null;
+    const pre = el("div", "studio-diff");
+    for (const ln of lines) {
+      if (!ln || typeof ln !== "object") continue;
+      const lkind = ln.kind === "add" ? "add" : (ln.kind === "del" ? "del" : "ctx");
+      const prefix = lkind === "add" ? "+ " : (lkind === "del" ? "- " : "  ");
+      pre.append(el("span", `studio-diff-line is-${lkind}`, prefix + String(ln.text ?? "")));
+    }
+    return pre;
+  }
+
+  function renderCreationSummaryCard(creation) {
+    const details = getDetails(creation);
+    const summary = details.summary;
+    if (!summary || typeof summary !== "object") return null;
+
+    const card = el("div", "studio-summary-card");
+    const head = el("div", "studio-summary-head");
+    const intent = summary.creativeIntent && typeof summary.creativeIntent === "object" ? summary.creativeIntent : null;
+    const verdict = summary.blindVerdict && typeof summary.blindVerdict === "object" ? summary.blindVerdict : null;
+    if (intent?.mode) {
+      head.append(el("span", "studio-pill", intent.mode.replace(/_/g, " ")));
+    }
+    if (intent?.textDependency) {
+      head.append(el("span", "studio-pill", `text: ${intent.textDependency}`));
+    }
+    if (verdict?.status && verdict.status !== "not_tested") {
+      const vClass = verdict.status === "understood" ? "studio-pill is-ok" : "studio-pill is-warn";
+      head.append(el("span", vClass, verdict.summary || verdict.status));
+    }
+    if (typeof summary.usedCount === "number" && typeof summary.sampledCount === "number" && summary.sampledCount > 0) {
+      head.append(el("span", "studio-pill", `${summary.usedCount} / ${summary.sampledCount} inputs used`));
+    }
+    if (head.childNodes.length > 0) card.append(head);
+
+    const roles = summary.roles && typeof summary.roles === "object" ? summary.roles : null;
+    if (roles) {
+      const roleRow = el("div", "studio-summary-roles");
+      const addRole = (label, val) => {
+        if (!val) return;
+        const span = el("span");
+        span.append(el("strong", null, `${label}: `), document.createTextNode(val));
+        roleRow.append(span);
+      };
+      addRole("Concept", String(roles.author || ""));
+      if (roles.draftGenerator) addRole("Drafts", formatGeneratorLabel(roles.draftGenerator));
+      if (Array.isArray(roles.reviewers) && roles.reviewers.length) {
+        addRole("Blind viewers", roles.reviewers.join(", "));
+      }
+      if (Array.isArray(roles.finalGenerators) && roles.finalGenerators.length) {
+        addRole("Final", roles.finalGenerators.map(formatGeneratorLabel).join(", "));
+      }
+      if (roles.splitWriter) addRole("Split", String(roles.splitWriter));
+      if (roles.descriptorGenerator) addRole("Descriptor", formatGeneratorLabel(roles.descriptorGenerator));
+      if (roleRow.childNodes.length > 0) card.append(roleRow);
+    }
+
+    if (intent?.goal) {
+      const toggle = el("details", "studio-intent-toggle");
+      toggle.append(el("summary", null, "Declared creative goal (click to reveal)"));
+      const body = el("div", "studio-intent-body");
+      const addLine = (k, v) => {
+        if (!v) return;
+        const row = el("div", "studio-round-kv-line");
+        row.append(el("strong", null, `${k}: `), document.createTextNode(v));
+        body.append(row);
+      };
+      addLine("Goal", intent.goal);
+      addLine("Surface claim", intent.surfaceClaim);
+      addLine("Actual target", intent.actualTarget);
+      if (Array.isArray(intent.unwantedMisreadings) && intent.unwantedMisreadings.length) {
+        addLine("Avoid misreading as", intent.unwantedMisreadings.join("; "));
+      }
+      toggle.append(body);
+      card.append(toggle);
+    }
+
+    if (verdict?.finalCheckTarget && verdict?.finalCheckModel) {
+      const fLine = el("div", "studio-round-kv-line");
+      fLine.append(
+        el("strong", null, "Final blind check: "),
+        document.createTextNode(`${verdict.finalCheckModel} inspected ${verdict.finalCheckTarget} (see Draft & Critique Debate)`)
+      );
+      card.append(fLine);
+    }
+
+    return card.childNodes.length > 0 ? card : null;
+  }
+
   function renderBlock(container, block) {
     if (!block || typeof block !== "object") return;
     const kind = String(block.type || "");
@@ -649,6 +775,15 @@
     if (kind === "code") {
       const text = String(block.text || "").trim();
       if (!text) return;
+      if (block.collapsible) {
+        const det = el("details", "studio-nested-group");
+        det.append(el("summary", null, block.label || "Prompt"));
+        const body = el("div", "studio-nested-body");
+        body.append(el("pre", "studio-prompt-pre", text));
+        det.append(body);
+        container.append(det);
+        return;
+      }
       const box = el("div", "studio-stage-step");
       if (block.label) box.append(el("div", "studio-stage-step-head", block.label));
       box.append(el("pre", "studio-prompt-pre", text));
@@ -656,22 +791,114 @@
       return;
     }
     if (kind === "diff") {
-      const lines = Array.isArray(block.lines) && block.lines.length > 0
-        ? block.lines
-        : computeLineDiff(block.before, block.after);
-      if (lines.length === 0) return;
+      const pre = makeDiffElement(block.before, block.after, block.lines);
+      if (!pre) return;
       const box = el("div", "studio-stage-step");
       if (block.label) box.append(el("div", "studio-stage-step-head", block.label));
-      const pre = el("div", "studio-diff");
-      for (const ln of lines) {
-        if (!ln || typeof ln !== "object") continue;
-        const lkind = ln.kind === "add" ? "add" : (ln.kind === "del" ? "del" : "ctx");
-        const prefix = lkind === "add" ? "+ " : (lkind === "del" ? "- " : "  ");
-        const row = el("span", `studio-diff-line is-${lkind}`, prefix + String(ln.text ?? ""));
-        pre.append(row);
-      }
       box.append(pre);
       container.append(box);
+      return;
+    }
+    if (kind === "round") {
+      const card = el("div", "studio-round-card");
+      const head = el("div", "studio-round-head");
+      const rNum = block.visualRound || block.round || 1;
+      head.append(el("span", null, `Round ${rNum}`));
+      if (block.specTag) head.append(el("span", "studio-pill", block.specTag));
+      if (block.understoodWell) {
+        head.append(el("span", "studio-pill is-ok", "Understood"));
+      } else {
+        head.append(el("span", "studio-pill is-warn", "Needs revision"));
+      }
+      if (block.selectedForFinal) {
+        head.append(el("span", "studio-pill is-ok", "Selected for final"));
+      } else if (block.isFinalRound && !block.understoodWell) {
+        head.append(el("span", "studio-pill", "Final evaluation · no further rewrite"));
+      }
+      if (block.revisionType && block.revisionApplied) {
+        head.append(el("span", "studio-pill", block.revisionType.replace(/_/g, " ")));
+      }
+      card.append(head);
+
+      const imgs = Array.isArray(block.images) ? block.images : [];
+      if (imgs.length > 0) {
+        const grid = el("div", "studio-draft-gallery");
+        for (const it of imgs) {
+          const fullSrc = resolveStudioAssetUrl(it?.imageUrl || it?.url);
+          if (!fullSrc) continue;
+          const thumbSrc = resolveStudioAssetUrl(it?.thumbUrl) || studioThumbUrl(fullSrc) || fullSrc;
+          const lbl = String(it?.label || `Draft Round ${rNum}`).trim();
+          const icard = el("div", "studio-draft-card");
+          icard.append(el("div", "studio-draft-card-head", lbl));
+          const btn = el("button", "studio-draft-img-btn");
+          btn.type = "button";
+          btn.title = "View full-size draft";
+          const img = el("img", "studio-draft-img");
+          img.src = thumbSrc;
+          img.alt = lbl;
+          img.loading = "lazy";
+          img.referrerPolicy = "no-referrer";
+          btn.addEventListener("click", () => openDraftLightbox(fullSrc, lbl));
+          btn.append(img);
+          icard.append(btn);
+          grid.append(icard);
+        }
+        if (grid.childNodes.length > 0) card.append(grid);
+      }
+
+      const viewers = Array.isArray(block.viewers) ? block.viewers : [];
+      for (const v of viewers) {
+        if (!v || !v.text) continue;
+        const vbox = el("div", "studio-round-viewer");
+        const prefix = v.stateless === false ? "Viewer" : "Fresh Stateless Viewer";
+        vbox.append(
+          el("div", "studio-round-viewer-head", `${prefix} · ${v.model || "Model"}`),
+          el("div", "studio-round-viewer-body", String(v.text))
+        );
+        card.append(vbox);
+      }
+
+      const kv = el("div", "studio-round-kv");
+      const addKv = (k, val) => {
+        const s = String(val || "").trim();
+        if (!s) return;
+        const row = el("div", "studio-round-kv-line");
+        row.append(el("strong", null, `${k}: `), document.createTextNode(s));
+        kv.append(row);
+      };
+      addKv("What was wrong", block.problemDiagnosed);
+      addKv(block.revisionApplied ? "Changed it TO" : "Decision", block.intendedChange || block.revisionSummary);
+      if (Array.isArray(block.preserveElements) && block.preserveElements.length) {
+        addKv("Preserved", block.preserveElements.join(" · "));
+      }
+      if (block.comparison && block.comparison !== block.problemDiagnosed) {
+        const cmpDet = el("details", "studio-nested-group");
+        cmpDet.append(el("summary", null, `Author comparison (${block.authorLabel || "Author"})`));
+        const cmpBody = el("div", "studio-nested-body");
+        cmpBody.append(el("div", "studio-round-kv-line", String(block.comparison)));
+        cmpDet.append(cmpBody);
+        kv.append(cmpDet);
+      }
+      if (kv.childNodes.length > 0) card.append(kv);
+
+      const diffs = [
+        ["Show prompt diff", block.promptDiff],
+        ["Show split instruction diff", block.splitDiff],
+        ["Show descriptor edit diff", block.descriptorDiff],
+      ];
+      for (const [dTitle, dObj] of diffs) {
+        if (!dObj || (!dObj.before && !dObj.after)) continue;
+        const pre = makeDiffElement(dObj.before, dObj.after);
+        if (!pre) continue;
+        const dDet = el("details", "studio-nested-group");
+        dDet.append(el("summary", null, dTitle));
+        const dBody = el("div", "studio-nested-body");
+        dBody.append(pre);
+        dDet.append(dBody);
+        card.append(dDet);
+      }
+
+      container.append(card);
       return;
     }
     if (kind === "gallery" && Array.isArray(block.items) && block.items.length > 0) {
@@ -708,39 +935,80 @@
       return;
     }
     if (kind === "items" && Array.isArray(block.items) && block.items.length > 0) {
-      if (block.label) container.append(el("strong", null, block.label));
+      const PREVIEW_CHARS = 240;
+      const PREVIEW_LINES = 3;
       const ul = el("ul", "studio-context-list");
-      for (const item of block.items) {
+      for (const rawItem of block.items) {
         const li = el("li");
-        const label = typeof item === "string" ? item : String(item?.label || "");
-        const url = typeof item === "object" && item ? resolveStudioAssetUrl(item.url) : "";
-        const imgUrl = typeof item === "object" && item ? resolveStudioAssetUrl(item.imageUrl) : "";
-        if (url) {
-          const a = el("a", null, label || url);
-          a.href = url;
+        const parsed = parseContextItem(rawItem);
+        const head = el("div", "studio-context-item-head");
+        if (parsed.role) head.append(el("span", "studio-pill is-ok", parsed.role.replace(/_/g, " ")));
+        if (parsed.meta) head.append(el("span", null, parsed.meta));
+        if (parsed.text.length > PREVIEW_CHARS) {
+          head.append(el("span", "studio-pill", `${parsed.text.length.toLocaleString()} chars`));
+        }
+        if (parsed.url) {
+          const a = el("a", "studio-source-link-pill", "Open source");
+          a.href = parsed.url;
           a.target = "_blank";
           a.rel = "noopener noreferrer";
-          li.append(a);
-        } else {
-          li.append(el("div", "studio-context-item-text", label));
+          head.append(a);
         }
-        if (imgUrl) {
+        if (head.childNodes.length > 0) li.append(head);
+        if (parsed.contribution) {
+          li.append(el("div", "studio-context-item-contrib", `Used for: ${parsed.contribution}`));
+        }
+        if (parsed.text) {
+          const lines = parsed.text.split("\n");
+          const needsClip = parsed.text.length > PREVIEW_CHARS || lines.length > PREVIEW_LINES;
+          if (!needsClip) {
+            li.append(el("div", "studio-context-item-text", parsed.text));
+          } else {
+            const previewText = (lines.length > PREVIEW_LINES ? lines.slice(0, PREVIEW_LINES).join("\n") : parsed.text)
+              .slice(0, PREVIEW_CHARS)
+              .trimEnd() + "…";
+            const textEl = el("div", "studio-context-item-text", previewText);
+            const btn = el("button", "studio-context-toggle", `Show full text (${parsed.text.length.toLocaleString()} chars)`);
+            btn.type = "button";
+            let expanded = false;
+            btn.addEventListener("click", () => {
+              expanded = !expanded;
+              textEl.textContent = expanded ? parsed.text : previewText;
+              btn.textContent = expanded ? "Collapse" : `Show full text (${parsed.text.length.toLocaleString()} chars)`;
+            });
+            li.append(textEl, btn);
+          }
+        }
+        if (parsed.imageUrl) {
           const img = el("img", "studio-detail-thumb");
-          img.src = studioThumbUrl(imgUrl) || imgUrl;
-          img.alt = label;
+          img.src = studioThumbUrl(parsed.imageUrl) || parsed.imageUrl;
+          img.alt = parsed.meta || parsed.rawLabel;
           img.loading = "lazy";
           img.referrerPolicy = "no-referrer";
           img.style.cursor = "zoom-in";
-          img.addEventListener("click", () => openDraftLightbox(imgUrl, label));
+          img.addEventListener("click", () => openDraftLightbox(parsed.imageUrl, parsed.meta || parsed.rawLabel));
           li.append(img);
         }
         ul.append(li);
       }
-      container.append(ul);
+      if (block.collapsibleGroup) {
+        const grp = el("details", "studio-nested-group");
+        grp.append(el("summary", null, block.label || `Other items (${block.items.length})`));
+        const gBody = el("div", "studio-nested-body");
+        gBody.append(ul);
+        grp.append(gBody);
+        container.append(grp);
+      } else {
+        if (block.label) container.append(el("strong", null, block.label));
+        container.append(ul);
+      }
     }
   }
 
   function appendDetailsSections(container, creation, { idPrefix, openSet = state.openTraceIds, includeCopyChain = false } = {}) {
+    const summaryCard = renderCreationSummaryCard(creation);
+    if (summaryCard) container.append(summaryCard);
+
     const details = getDetails(creation);
     const sections = Array.isArray(details.sections) ? details.sections : [];
     sections.forEach((secData, idx) => {
@@ -2493,6 +2761,16 @@
           for (const ln of diffLines) {
             const pfx = ln.kind === "add" ? "+ " : (ln.kind === "del" ? "- " : "  ");
             lines.push(pfx + String(ln.text ?? ""));
+          }
+        } else if (blk.type === "round") {
+          lines.push(`Round ${blk.visualRound || blk.round || 1}${blk.specTag ? ` (${blk.specTag})` : ""}: ${blk.understoodWell ? "Understood" : "Needs revision"}${blk.selectedForFinal ? " [Selected for final]" : ""}`);
+          for (const v of blk.viewers || []) {
+            lines.push(`Fresh Stateless Viewer (${v.model || "Model"}):\n${v.text || ""}`);
+          }
+          if (blk.problemDiagnosed) lines.push(`What was wrong: ${blk.problemDiagnosed}`);
+          if (blk.intendedChange) lines.push(`Changed it TO: ${blk.intendedChange}`);
+          if (Array.isArray(blk.preserveElements) && blk.preserveElements.length) {
+            lines.push(`Preserved: ${blk.preserveElements.join(" · ")}`);
           }
         } else if (blk.type === "gallery") {
           if (blk.label) lines.push(`${blk.label}:`);

@@ -48,25 +48,23 @@ Follow the SpaceX 5-step requirements system in `../AGENTS.md` (`## Requirements
 - On phones, Studio's `<header>` uses a single 46 px horizontally scrolling row matching the composer header.
 - To keep the initial page short and artwork-first, the top **New idea or direction** panel (`#studio-idea-panel`) starts collapsed (showing a summary badge with the queued count), every creation's **Prompt & reasoning** drawer (including rejected/failed creations, whose compact rejection reason box stays bounded to `8em`) starts closed, and every nested `<details class="studio-trace-section">` inside **Prompt & reasoning** starts collapsed until expanded (while a comic card's **Page prompt** button opens only `Final image prompts` and the active page).
 
-## Sidebar Provenance, Critique Presentation & Feedback Design (Owner: Ernest, 2026-12-24)
+## Sidebar Provenance, Critique Presentation & Feedback Design (Owner: Ernest, 2026-12-24 / 2026-12-25)
 
-*Status: settled product-design requirements from Ernest's 2026-12-24 review; implementation pending across `studio.js`, `studio.html`, `StudioFeedbackRunner.cs`, and Overseer's [`STUDIO_DESIGN.md`](../../mybrowser/utilities/overseer/STUDIO_DESIGN.md).*
+*Implemented in `studio.js`, `studio.html`, `StudioFeedbackRunner.cs`, and Overseer's [`STUDIO_DESIGN.md`](../../mybrowser/utilities/overseer/STUDIO_DESIGN.md).*
 
-1. **Trim ultra-dense Idea Cloud dumps without losing original inputs:**
-   - Measured baseline (2026-12-24): `Sampled Idea Cloud & Inputs` dumped full raw text verbatim (`white-space: pre-wrap`, median 7.2K chars, max 5.64M chars; median 3 of 10 items actually used) and wrapped multi-thousand-character transcripts inside a single `<a>` hyperlink when a URL existed.
-   - Separate **Used inspirations** (with each source's role and where it contributed) from a collapsed **Other sampled items (not used)** drawer.
-   - Render each item as a compact 2-line preview with character count and explicit `Expand` toggle, and move external links to a small `Open source` pill rather than linking the entire body text.
-2. **Surface the actual creative story, basic prompts, and model roles:**
-   - Add a compact top summary showing: declared creative goal/intent (with an optional blind-view hide toggle so Ernest can interpret the art unprimed first), used inspirations with roles, explicit model roles (concept/composition author, draft generator, blind reviewers, final generator, Descriptor editor), and whether blind viewers understood the piece.
-   - Include a collapsed **Pipeline instructions used** reference block so the basic ideation and reviewer prompts are inspectable inside Studio without leaving for Overseer's `/studio-config`.
-3. **Explain WHY every revision happened (not just raw text diffs):**
-   - Present each critique round in `Draft & Critique Debate` as a structured card: draft image thumbnail, **fresh stateless naive viewer takeaways**, **what was wrong with the prior image**, **what the edit was trying to change it TO** (`revision_hypothesis`), and whether that revision was rendered/used.
-   - Keep raw prompt diffs collapsed behind a click. Never display an unrendered/discarded revision diff as if it produced the final image — stamp any unused rewrite explicitly as unrendered/not used (or eliminate final-round unrendered diffs in Overseer).
-   - Label every naive viewer entry explicitly as a fresh stateless viewer call so repeated model names across rounds never look like a continued reviewer conversation.
+1. **Compact Idea Cloud display without losing original inputs:**
+   - `Sampled Idea Cloud & Inputs` splits **Used Inspirations** (with `role` pill and `Used for:` contribution) from a collapsed **Other Sampled Items — Not Used** `<details>` group.
+   - Long items (>240 chars or >3 lines) render a clean preview with a character-count badge and inline `Show full text` / `Collapse` toggle (works on both new creations and historical creations). External links render as a compact `Open source` pill instead of turning multi-thousand-character transcripts into one giant hyperlink.
+2. **Compact top creative summary & visible pipeline instructions:**
+   - When `details.summary` is present, both the viewer sidebar and card drawer render `.studio-summary-card` above the accordions showing: mode & text-dependency pills, blind-check verdict pill, explicit per-stage model roles (`Concept`, `Drafts`, `Blind viewers`, `Final`, `Split`, `Descriptor`), used/sampled counts, and a collapsed-by-default `Declared creative goal` toggle (keeping initial art inspection blind-first).
+   - Creations include a collapsed **Pipeline Instructions Used** accordion so the basic ideation and reviewer prompts are inspectable inside Studio without leaving for Overseer's `/studio-config`.
+3. **Structured round-by-round critique cards (`type: "round"`):**
+   - Each critique round renders as one `.studio-round-card` leading with draft thumbnail(s), `Fresh Stateless Viewer · <Model>` takeaways, plain-English **What was wrong** (`problemDiagnosed`), **Changed it TO** (`intendedChange`), **Preserved** (`preserveElements`), and `Selected for final` badge.
+   - Raw prompt/split/descriptor diffs sit inside collapsed `<details>` toggles and are emitted only when actually applied to the next draft (zero phantom discarded final-round diffs).
 4. **Descriptor ("with explanation") variant prominence:**
-   - Ernest strongly values the Descriptor Take 2 variant (native-medium emblazoned text makes conceptual/satirical artwork more useful and interesting). Keep it prominent and surface its blind-check verdict alongside Take 1 when evaluated.
-5. **Remove pointless texture/color praise from on-demand `Feedback & revise` (`StudioFeedbackRunner.cs`):**
-   - Replace mandatory `what_was_awesome` and `what_was_beautiful` fields with goal-directed comprehension checks (perceived topic/thesis, speaker/irony, satirical target/sympathy, driving cues, ambiguities) plus an actionable `preserve` list of visual elements that revisions must keep intact. Keep blind `images_only` calls strictly stateless and generically prepped for maximum diagnostic usefulness.
+   - Ernest values emblazoned native-medium text for conceptual/satirical artwork; essential-text singles are drafted and blind-tested with Descriptor text directly, and optional Descriptor Take 2 editions receive a post-final stateless blind check displayed in `Draft & Critique Debate`.
+5. **Goal-directed, praise-free on-demand `Feedback & revise` (`StudioFeedbackRunner.cs`):**
+   - Removed mandatory `what_was_awesome`, `what_was_beautiful`, and `want_more_of` fields. Structured critique requires `cold_read`, `story_and_motivations` (verifying real story/point, character motivations, Page 1 clarity for comics, and rejecting the young-woman-shaking-up-a-stodgy-male-hierarchy cliché), `what_to_preserve`, `confusing_parts`, and `concrete_improvements`. Blind `images_only` calls run as fresh stateless viewers with upgraded comprehension prep.
 
 ## Files
 
