@@ -1015,6 +1015,62 @@
     padding: 4px 8px;
     font-size: 13px;
   }
+  .studio-regen-mode-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .studio-regen-mode-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    padding: 7px 10px;
+    border: 2px solid var(--line);
+    border-radius: 7px;
+    background: var(--card);
+    color: var(--ink);
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+  }
+  .studio-regen-mode-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+  }
+  .studio-regen-mode-btn.is-active {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #fff;
+  }
+  .studio-regen-mode-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .studio-regen-mode-title {
+    font-size: 13px;
+    font-weight: 800;
+    line-height: 1.2;
+  }
+  .studio-regen-mode-sub {
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+  .studio-regen-mode-note {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink);
+    padding: 5px 8px;
+    border-radius: 5px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    margin-bottom: 8px;
+  }
+  .studio-regen-mode-note.is-descriptor {
+    border-color: var(--accent);
+    background: var(--surface-selected);
+  }
   .studio-regen-form .studio-regen-prompt {
     min-height: 220px;
     resize: vertical;
@@ -1203,6 +1259,6 @@
 
 <script src="telemetry.js?v=20261126"></script>
 <script src="viewer.js?v=20261217-clean-stage"></script>
-<script src="studio.js?v=20261225-v10"></script>
+<script src="studio.js?v=20261225-v11"></script>
 </body>
 </html>

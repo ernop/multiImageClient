@@ -506,7 +506,7 @@
     for (const sec of (Array.isArray(details.sections) ? details.sections : [])) {
       if (!sec || !Array.isArray(sec.blocks)) continue;
       for (const blk of sec.blocks) {
-        if (!blk || blk.type !== "text") continue;
+        if (!blk || (blk.type !== "text" && blk.type !== "code")) continue;
         const lbl = String(blk.label || "").toLowerCase();
         if (lbl.includes("descriptor") && String(blk.text || "").trim()) {
           return String(blk.text).trim();
@@ -1174,24 +1174,32 @@
     const pages = Array.isArray(creation.pages) ? creation.pages : [];
     const hasPages = pages.length > 0;
     const available = state.imageGenerators || [];
-    const controls = el("div", "studio-regen-controls");
 
-    // 1. Mode selector: New base image (text-to-image) vs Edit into Descriptor (image-to-image)
-    const modeWrap = el("label", "studio-regen-field");
-    modeWrap.append(el("span", null, "Output type"));
-    const modeSel = el("select", "studio-select");
-    modeSel.dataset.regenMode = creation.id;
-    modeSel.disabled = Boolean(draft.running);
-    const optBase = el("option", null, "New base image (text-to-image)");
-    optBase.value = "base";
-    const optDesc = el("option", null, "Edit into Descriptor (image-to-image)");
-    optDesc.value = "descriptor";
-    optDesc.disabled = !hasPages;
-    if (draft.mode === "descriptor" && hasPages) optDesc.selected = true;
-    else optBase.selected = true;
-    modeSel.append(optBase, optDesc);
-    modeWrap.append(modeSel);
-    controls.append(modeWrap);
+    // 1. Prominent top segmented toggle: Base image (text-to-image) vs Descriptor image (image-to-image)
+    const modeBar = el("div", "studio-regen-mode-bar");
+    modeBar.setAttribute("role", "group");
+    modeBar.setAttribute("aria-label", "Regenerate output type");
+    modeBar.dataset.regenModeGroup = creation.id;
+    modeBar.dataset.activeMode = draft.mode;
+
+    const btnBase = el("button", "studio-regen-mode-btn");
+    btnBase.type = "button";
+    btnBase.dataset.regenModeBtn = "base";
+    btnBase.append(el("span", "studio-regen-mode-title", "Base image"), el("span", "studio-regen-mode-sub", "New artwork · text-to-image"));
+
+    const btnDesc = el("button", "studio-regen-mode-btn");
+    btnDesc.type = "button";
+    btnDesc.dataset.regenModeBtn = "descriptor";
+    btnDesc.append(el("span", "studio-regen-mode-title", "Descriptor image"), el("span", "studio-regen-mode-sub", "Annotate existing · image-to-image"));
+
+    modeBar.append(btnBase, btnDesc);
+    root.append(modeBar);
+
+    const modeNote = el("div", "studio-regen-mode-note");
+    modeNote.dataset.regenModeNote = creation.id;
+    root.append(modeNote);
+
+    const controls = el("div", "studio-regen-controls");
 
     // 2. Source image selector when editing into a Descriptor and multiple pages/takes exist
     const srcImgWrap = el("label", "studio-regen-field");
@@ -1207,13 +1215,36 @@
       if (i === draft.sourceImagePageIndex) opt.selected = true;
       srcImgSel.append(opt);
     }
+    const updateModeBanner = () => {
+      const isDesc = draft.mode === "descriptor" && hasPages;
+      modeBar.dataset.activeMode = isDesc ? "descriptor" : "base";
+      btnBase.classList.toggle("is-active", !isDesc);
+      btnBase.setAttribute("aria-pressed", String(!isDesc));
+      btnBase.disabled = Boolean(draft.running);
+      btnDesc.classList.toggle("is-active", isDesc);
+      btnDesc.setAttribute("aria-pressed", String(isDesc));
+      btnDesc.disabled = Boolean(draft.running) || !hasPages;
+      if (isDesc) {
+        const sIdx = typeof draft.sourceImagePageIndex === "number" && draft.sourceImagePageIndex >= 0 && draft.sourceImagePageIndex < pages.length
+          ? draft.sourceImagePageIndex
+          : 0;
+        const sLabel = formatTakeLabel(creation, pages[sIdx], sIdx);
+        modeNote.textContent = `Output: Descriptor image — editing #${sIdx + 1} (${sLabel}) with in-medium annotations.`;
+        modeNote.className = "studio-regen-mode-note is-descriptor";
+      } else {
+        modeNote.textContent = "Output: Standalone base image (text-to-image, no input image attached).";
+        modeNote.className = "studio-regen-mode-note";
+      }
+    };
     srcImgSel.addEventListener("change", () => {
       draft.sourceImagePageIndex = Number(srcImgSel.value);
       draft.error = "";
+      updateModeBanner();
     });
     srcImgWrap.append(srcImgSel);
     srcImgWrap.hidden = draft.mode !== "descriptor" || pages.length <= 1;
     controls.append(srcImgWrap);
+    updateModeBanner();
 
     // 3. Target image model dropdown: SOTA models at top, separator bar, Other models below, ✓ done markers
     const modelWrap = el("label", "studio-regen-field");
@@ -1414,28 +1445,31 @@
     syncGenButtonLabel();
     genBtn.addEventListener("click", () => startRegenerate(creation));
 
-    modeSel.addEventListener("change", () => {
-      const prevMode = draft.mode;
-      const nextMode = modeSel.value === "descriptor" ? "descriptor" : "base";
-      if (prevMode === "descriptor") draft.descriptorPrompt = ta.value;
+    const switchRegenMode = (nextMode) => {
+      const target = nextMode === "descriptor" && hasPages ? "descriptor" : "base";
+      if (draft.mode === target) return;
+      if (draft.mode === "descriptor") draft.descriptorPrompt = ta.value;
       else draft.basePrompt = ta.value;
 
-      draft.mode = nextMode;
-      draft.prompt = nextMode === "descriptor" ? draft.descriptorPrompt : draft.basePrompt;
-      draft.defaultPrompt = nextMode === "descriptor" ? draft.defaultDescriptorPrompt : draft.defaultBasePrompt;
+      draft.mode = target;
+      draft.prompt = target === "descriptor" ? draft.descriptorPrompt : draft.basePrompt;
+      draft.defaultPrompt = target === "descriptor" ? draft.defaultDescriptorPrompt : draft.defaultBasePrompt;
       draft.error = "";
       ta.value = draft.prompt || "";
-      srcImgWrap.hidden = nextMode !== "descriptor" || pages.length <= 1;
-      if (nextMode === "descriptor" && draft.sourceImagePageIndex == null && pages.length > 0) {
+      srcImgWrap.hidden = target !== "descriptor" || pages.length <= 1;
+      if (target === "descriptor" && draft.sourceImagePageIndex == null && pages.length > 0) {
         draft.sourceImagePageIndex = 0;
         srcImgSel.value = "0";
       }
+      updateModeBanner();
       updatePromptPlaceholder();
       populateModelSelect();
       updateCharHint();
       syncGenButtonLabel();
       renderFeedback();
-    });
+    };
+    btnBase.addEventListener("click", () => switchRegenMode("base"));
+    btnDesc.addEventListener("click", () => switchRegenMode("descriptor"));
 
     modelSel.addEventListener("change", () => {
       draft.generator = modelSel.value;

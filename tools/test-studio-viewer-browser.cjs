@@ -854,10 +854,16 @@ async function dispatchStageSwipe(page, direction) {
         assert.equal(wideClear.placeOverlapsStage, false, `${run.name}: wide regen .miv-place must not overlap .miv-stage.`);
         assert.equal(wideClear.hudOverlapsStage, false, `${run.name}: wide regen .miv-hud must not overlap .miv-stage.`);
 
-        // Reopen Regenerate on Take 2 and switch to Descriptor (image-to-image) mode!
+        // Reopen Regenerate on Take 2 and switch via the prominent Descriptor image toggle button!
         await page.locator('.miv-actions button', { hasText: 'Regenerate' }).click();
         await page.waitForSelector('[data-viewer-regen="st-sky-01"]');
-        await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-mode="st-sky-01"]').selectOption('descriptor');
+        const baseModeAttr = await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-mode-group="st-sky-01"]').getAttribute('data-active-mode');
+        assert.equal(baseModeAttr, 'base');
+        await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-mode-btn="descriptor"]').click();
+        const descModeAttr = await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-mode-group="st-sky-01"]').getAttribute('data-active-mode');
+        assert.equal(descModeAttr, 'descriptor');
+        const descNoteText = await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-mode-note="st-sky-01"]').textContent();
+        assert.ok(descNoteText.includes('Descriptor image'), `Expected Descriptor banner, got: ${descNoteText}`);
         const descBtnText = await page.locator('[data-viewer-regen="st-sky-01"] button.studio-btn-primary').textContent();
         assert.equal(descBtnText, 'Generate Descriptor');
         await page.locator('[data-viewer-regen="st-sky-01"] [data-regen-model="st-sky-01"]').selectOption('google3');
