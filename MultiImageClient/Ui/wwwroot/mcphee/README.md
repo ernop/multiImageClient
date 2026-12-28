@@ -15,8 +15,8 @@ there.
 - `scripts/build-bigrams.py` — offline compiler regenerating
   `vendor/wordfreq/en-bigrams.txt` from Norvig's `count_2w.txt`
 - `scripts/build-etymology.py` — offline compiler regenerating
-  `vendor/etymology/en-origins.txt` from English Wiktionary Wiktextract and
-  Open English WordNet 2025
+  `vendor/etymology/en-origins.txt` and `vendor/etymology/en-thesaurus.txt`
+  from English Wiktionary Wiktextract and Open English WordNet 2026
 - `scripts/sync-hosts.sh` — copies `mcphee.js`, `mcphee.css`, and `vendor/`
   verbatim into host folders (supports `--check`)
 - `vendor/typo/typo.min.js` — [typo-js 1.2.1](https://github.com/cfinke/Typo.js) (Hunspell reader, Modified BSD)
@@ -31,9 +31,13 @@ there.
 - `vendor/wordfreq/en-bigrams.txt` — 100,000 case-folded English bigrams with
   half-bit quantized conditional costs (`bigramUrl`); powers the phrase-level
   Viterbi beam decoder and contextual single-word disambiguation
-- `vendor/etymology/en-origins.txt` — 60,100 English word origins across 13
-  language codes plus 1,017 living Germanic equivalents (`originsUrl`); powers
+- `vendor/etymology/en-origins.txt` — 60,252 English word origins across 13
+  language codes plus 2,009 living Germanic equivalents (`originsUrl`); powers
   the optional word-origin overlay and Anglo-Saxon panel section
+- `vendor/etymology/en-thesaurus.txt` — lazy-loaded offline etymology thesaurus
+  with 27,919 ancestry chains, inflection tables, and 34,071 sense-grouped
+  synonym sets (`thesaurusUrl`); powers the on-demand `Ctrl+Space` word chooser
+  and `lookupSynonyms()`
 - `demo.html` — feature exercise page (open via any static server)
 - `personalize-spelling-mcphee/` — unified Firefox add-on: McPhee on form
   inputs you allow (highlights, suggestions panel, and optional per-form hard
@@ -73,6 +77,8 @@ const sw = await McPhee.create({
   freqUrl: "mcphee/vendor/wordfreq/en-30k.txt", // optional; word-frequency rules
   bigramUrl: "mcphee/vendor/wordfreq/en-bigrams.txt", // optional; phrase Viterbi + contextual ranking
   originsUrl: "mcphee/vendor/etymology/en-origins.txt", // optional; word-origin view + Anglo-Saxon swaps
+  thesaurusUrl: "mcphee/vendor/etymology/en-thesaurus.txt", // optional; lazy-loaded Ctrl+Space word chooser
+  // contextualSynonyms: async ({ word, sentence, slotLabel }) => [...], // optional opt-in AI hook
   extraWords: ["recraft", "grok"],          // project jargon, never flagged
   customDictStorageKey: "myapp_mcphee",     // per-user dictionary (localStorage)
   profile: "standard",                      // default rule profile
@@ -292,15 +298,16 @@ treats it as not being there:
   - the same content word (case-insensitive, possessive-stripped,
     plural-folded) reappears within `echoWindowWords` words (default 50).
     Exempt: words under 4 letters, stopwords, words ranked more common than
-    `echoCommonRank` (default 2000), dictionary and extra words, session
-    dismissals; or
+    `echoCommonRank` (default 2000), explicit `repeatExempt` / `notRare`
+    words, and session `ignoreRepeat` dismissals. Adding a word to the
+    personal dictionary or `extraWords` validates its spelling without
+    silently exempting it from repetition; or
   - any exact sequence of 2+ dictionary-known words reappears within that
     window. Phrase matching is case/apostrophe-insensitive, includes
     function words, and uses no curated phrase list or frequency gate.
     Punctuation, exclusions, misspellings, and other active issues bound a
     phrase. Nested matches collapse to the candidate that explains the most
     repeated text; all full occurrences carry `phraseWords` and are marked.
-    A custom/extra word exempts a phrase containing it, and
     `ignoreRepeat(phrase)` dismisses that exact normalized phrase for the
     session.
 - **obscureRepeat** (green) — a word rarer than `obscureRank` (default
@@ -412,10 +419,12 @@ follows cSpell's model (word lists union; settings override).
   A region rewrite, when there is one, is offered first and applies to the
   local pair rather than replace-all of the fragment.
 - en_US.dic is ~680 KB, en_US_2026.dic ~497 KB, en-30k.txt ~250 KB,
-  en-bigrams.txt ~535 KB, and en-origins.txt ~558 KB; `McPhee.create` fetches
-  and parses configured assets once per page. Load lazily if startup matters.
-  If `freqUrl`, `bigramUrl`, or `originsUrl` is provided and fails to load,
-  `McPhee.create` rejects loudly rather than silently degrading.
+  en-bigrams.txt ~535 KB, and en-origins.txt ~578 KB; `McPhee.create` fetches
+  and parses configured assets once per page, while `en-thesaurus.txt` (~4.6 MB
+  raw, ~1.4 MB gzipped) loads lazily on the first `Ctrl+Space` chooser open or
+  `loadThesaurus()` call. If `freqUrl`, `bigramUrl`, or `originsUrl` is
+  provided and fails to load, `McPhee.create` rejects loudly rather than
+  silently degrading.
 
 ## Distribution
 

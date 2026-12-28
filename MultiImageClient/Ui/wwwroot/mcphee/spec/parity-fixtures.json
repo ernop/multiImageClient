@@ -1,0 +1,266 @@
+{
+  "schemaVersion": 1,
+  "description": "Shared cross-platform parity fixtures verified identically by Web McPhee (Node) and Android McPheeEngine (Kotlin JVM).",
+  "localFixCases": [
+    {
+      "id": "viterbi-multi-token-runon",
+      "text": "thequick brownfox jumped",
+      "profile": "standard",
+      "expected": "the quick brown fox jumped"
+    },
+    {
+      "id": "viterbi-three-word-runon",
+      "text": "caught inthemiddle of rain",
+      "profile": "standard",
+      "expected": "caught in the middle of rain"
+    },
+    {
+      "id": "viterbi-shifted-space-house",
+      "text": "in th ehouse now",
+      "profile": "standard",
+      "expected": "in the house now"
+    },
+    {
+      "id": "viterbi-shifted-space-going-to",
+      "text": "we are goin gto leave",
+      "profile": "standard",
+      "expected": "we are going to leave"
+    },
+    {
+      "id": "viterbi-split-word",
+      "text": "a beauti ful morning",
+      "profile": "standard",
+      "expected": "a beautiful morning"
+    },
+    {
+      "id": "viterbi-split-contraction",
+      "text": "we do nt know",
+      "profile": "standard",
+      "expected": "we don't know"
+    },
+    {
+      "id": "context-going-to-sleep",
+      "text": "going ot sleep early",
+      "profile": "standard",
+      "expected": "going to sleep early"
+    },
+    {
+      "id": "context-out-of-town",
+      "text": "out ot town today",
+      "profile": "standard",
+      "expected": "out of town today"
+    },
+    {
+      "id": "context-lives-in-london",
+      "text": "she lives ni London now",
+      "profile": "standard",
+      "expected": "she lives in London now"
+    },
+    {
+      "id": "common-typo-beats-viterbi",
+      "text": "go to teh store",
+      "profile": "standard",
+      "expected": "go to the store"
+    },
+    {
+      "id": "legacy-en-us-typos-fixed",
+      "text": "heres what hes said",
+      "profile": "standard",
+      "expected": "here's what he's said"
+    },
+    {
+      "id": "region-if-i",
+      "text": "tell me i fi can come",
+      "profile": "standard",
+      "expected": "tell me if I can come"
+    }
+  ],
+  "dictionaryAndClassificationCases": [
+    {
+      "id": "modern-lowercase-supplement-accepted",
+      "text": "We played pickleball during onboarding with subagents.",
+      "profile": "standard",
+      "mustNotContainKinds": ["word"]
+    },
+    {
+      "id": "modern-cased-supplement-accepted",
+      "text": "Check GitHub and OpenAI JSON over HTTPS on iPhone.",
+      "profile": "standard",
+      "mustNotContainKinds": ["word", "culture"]
+    },
+    {
+      "id": "modern-cased-lowercase-flags-culture-in-standard",
+      "text": "Push to github and test json.",
+      "profile": "standard",
+      "expectedIssueValues": [
+        { "kind": "culture", "value": "github", "expected": "GitHub" },
+        { "kind": "culture", "value": "json", "expected": "JSON" }
+      ]
+    },
+    {
+      "id": "modern-cased-lowercase-silent-in-casual",
+      "text": "push to github and test json",
+      "profile": "casual",
+      "mustNotContainKinds": ["word", "culture"]
+    },
+    {
+      "id": "unified-vocabulary-places-computing-and-everyday-accepted",
+      "text": "Cupertino Palo Alto Los Gatos dumpsys nav cron vibecoders ADB OEM SLO pho botlike checkboxes UK PC AI.",
+      "profile": "standard",
+      "mustNotContainKinds": ["word", "culture"]
+    },
+    {
+      "id": "unified-vocabulary-lowercase-place-flags-culture",
+      "text": "Visit cupertino and check adb.",
+      "profile": "standard",
+      "expectedIssueValues": [
+        { "kind": "culture", "value": "cupertino", "expected": "Cupertino" },
+        { "kind": "culture", "value": "adb", "expected": "ADB" }
+      ]
+    },
+    {
+      "id": "common-person-names-accepted-across-platforms",
+      "text": "Mila Kowalski and O'Reilly visited Alvarado.",
+      "profile": "standard",
+      "mustNotContainKinds": ["word", "culture"]
+    },
+    {
+      "id": "core-non-prose-exclusions",
+      "text": "Visit https://example.com/teh or email user@example.com or run `teh_var`.",
+      "profile": "standard",
+      "useCoreExclusions": true,
+      "mustNotContainKinds": ["word"]
+    }
+  ],
+  "sentenceBoundaryAndCapsCases": [
+    {
+      "id": "pronoun-I-ends-sentence",
+      "text": "So did I. next line starts lower.",
+      "profile": "strict",
+      "expectedIssueValues": [
+        { "kind": "capitalization", "value": "next" }
+      ]
+    },
+    {
+      "id": "dotted-abbreviation-does-not-end-sentence",
+      "text": "The U.S. policy works well.",
+      "profile": "strict",
+      "mustNotContainKinds": ["capitalization"]
+    },
+    {
+      "id": "title-abbreviation-does-not-end-sentence",
+      "text": "Ask Dr. smith about it.",
+      "profile": "strict",
+      "mustNotContainKinds": ["capitalization"]
+    },
+    {
+      "id": "two-space-sentence-gap-allowed-three-flagged",
+      "text": "First sentence.  Second sentence.   Third sentence.",
+      "profile": "standard",
+      "expectedDoubleSpaceCount": 1
+    }
+  ],
+  "morphologyAndRepetitionCases": [
+    {
+      "id": "inflected-everyday-word-not-obscure",
+      "text": "The light softened quickly after the rain. One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven twenty-eight twenty-nine thirty thirty-one thirty-two thirty-three thirty-four thirty-five thirty-six thirty-seven thirty-eight thirty-nine forty forty-one forty-two forty-three forty-four forty-five forty-six forty-seven forty-eight forty-nine fifty fifty-one. Later the music softened again in the quiet room.",
+      "profile": "standard",
+      "mustNotContainKinds": ["obscure"]
+    },
+    {
+      "id": "genuinely-rare-word-flagged-obscure",
+      "text": "He argued obstreperously in the hall. One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven twenty-eight twenty-nine thirty thirty-one thirty-two thirty-three thirty-four thirty-five thirty-six thirty-seven thirty-eight thirty-nine forty forty-one forty-two forty-three forty-four forty-five forty-six forty-seven forty-eight forty-nine fifty fifty-one. Later she spoke obstreperously outside the hall.",
+      "profile": "standard",
+      "expectedIssueValues": [
+        { "kind": "obscure", "value": "obstreperously" }
+      ]
+    }
+  ],
+  "wordOriginCases": [
+    { "word": "house", "expectedCode": "oe", "expectedGermanic": true },
+    { "word": "walked", "expectedCode": "oe", "expectedGermanic": true },
+    { "word": "softened", "expectedCode": "oe", "expectedGermanic": true },
+    { "word": "brightly", "expectedCode": "oe", "expectedGermanic": true },
+    { "word": "sky", "expectedCode": "on", "expectedGermanic": true },
+    { "word": "commence", "expectedCode": "fr", "expectedGermanic": false },
+    { "word": "conquer", "expectedCode": "fr", "expectedGermanic": false },
+    { "word": "narrative", "expectedCode": "fr", "expectedGermanic": false },
+    { "word": "subject", "expectedCode": "fr", "expectedGermanic": false },
+    { "word": "subjected", "expectedCode": "fr", "expectedGermanic": false },
+    { "word": "object", "expectedCode": "fr", "expectedGermanic": false },
+    { "word": "democracy", "expectedCode": "gr", "expectedGermanic": false },
+    { "word": "zero", "expectedCode": "ar", "expectedGermanic": false }
+  ],
+  "thesaurusCases": [
+    {
+      "id": "conquered-after-was-past-participle",
+      "word": "conquered",
+      "prevWord": "was",
+      "expectedLemma": "conquer",
+      "expectedSlot": "part",
+      "expectedOriginCode": "fr",
+      "expectedDeepCode": "la",
+      "expectInStratum": {
+        "germanic": ["overrun", "overcome", "overthrown"],
+        "romance": ["subdued", "captured"]
+      }
+    },
+    {
+      "id": "conquered-simple-past-tense",
+      "word": "conquered",
+      "prevWord": "rome",
+      "expectedLemma": "conquer",
+      "expectedSlot": "past",
+      "expectedOriginCode": "fr",
+      "expectedDeepCode": "la",
+      "expectInStratum": {
+        "germanic": ["overran", "overcame", "overthrew"],
+        "romance": ["subdued", "captured"]
+      }
+    },
+    {
+      "id": "beaten-bidirectional-germanic-to-romance",
+      "word": "beaten",
+      "prevWord": "was",
+      "expectedLemma": "beat",
+      "expectedSlot": "part",
+      "expectedOriginCode": "oe",
+      "expectInStratum": {
+        "romance": ["vanquished"]
+      }
+    },
+    {
+      "id": "democracy-greek-ancestry-and-alternatives",
+      "word": "democracy",
+      "prevWord": "",
+      "expectedLemma": "democracy",
+      "expectedSlot": "base",
+      "expectedOriginCode": "gr",
+      "expectedDeepCode": "gr",
+      "expectInStratum": {
+        "romance": ["republic"]
+      }
+    },
+    {
+      "id": "happy-title-case-preserves-style",
+      "word": "Happy",
+      "prevWord": "",
+      "expectedLemma": "happy",
+      "expectedSlot": "base",
+      "expectedOriginCode": "on",
+      "expectInStratum": {
+        "germanic": ["Glad"],
+        "romance": ["Cheerful"]
+      }
+    }
+  ],
+  "personalTypoCases": [
+    {
+      "id": "personal-cognitive-typo-fixes-everywhere",
+      "personalTypos": { "privelege": "privilege" },
+      "text": "That is a rare privelege to have.",
+      "profile": "standard",
+      "expected": "That is a rare privilege to have."
+    }
+  ]
+}

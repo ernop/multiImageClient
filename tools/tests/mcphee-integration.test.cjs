@@ -9,17 +9,24 @@ const schema = require(path.join(root, 'personal-config.js'));
 
 function context(failedAsset) {
   const values = new Map();
-  const ctx = vm.createContext({ console, localStorage: {
+  const ctx = vm.createContext({ console, TextEncoder, TextDecoder, WebAssembly, Uint8Array, localStorage: {
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, String(value)),
-  }, fetch: async url => ({
-    ok: url !== failedAsset, status: url === failedAsset ? 404 : 200,
-    text: async () => fs.readFileSync(path.join(root, url), 'utf8'),
-  }) });
+  }, fetch: async url => {
+    const cleanUrl = String(url).split('?')[0];
+    if (cleanUrl === failedAsset || url === failedAsset) {
+      return { ok: false, status: 404 };
+    }
+    const buf = fs.readFileSync(path.join(root, cleanUrl));
+    return {
+      ok: true,
+      status: 200,
+      text: async () => buf.toString('utf8'),
+      arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+    };
+  } });
   ctx.window = ctx;
-  for (const file of ['mcphee/vendor/typo/typo.min.js', 'mcphee/mcphee.js']) {
-    vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), ctx);
-  }
+  vm.runInContext(fs.readFileSync(path.join(root, 'mcphee/mcphee.js'), 'utf8'), ctx);
   vm.runInContext(source.slice(source.indexOf('function requireConfigObject('),
     source.indexOf('function parseConfigStorageJson(')), ctx);
   vm.runInContext(source.slice(source.indexOf('function normalizeImportedSpelling('),
@@ -38,46 +45,56 @@ async function create(ctx) {
   return vm.runInContext(`McPhee.create(${options})`, ctx);
 }
 
-test('composer loads version 3.14.1 and selects the 2026 dictionary, bigrams, and word origins', async () => {
+test('composer loads version 4.0.0 WASM and selects the 2026 dictionary, bigrams, and word origins', async () => {
   const ctx = context();
-  assert.equal(ctx.McPhee.version, '3.14.1');
+  assert.equal(ctx.McPhee.version, '4.0.0');
   const checker = await create(ctx);
-  const active = checker.resolveCheckers();
-  assert.equal(active.find(c => c.id === 'spell2026').enabled, true);
-  assert.equal(active.find(c => c.id === 'spell').enabled, false);
-  assert.equal(active.find(c => c.id === 'origin').enabled, false);
-  assert.ok(checker.freqRank.size > 10000);
-  assert.ok(checker.bigrams && checker.bigrams.size > 50000);
-  assert.ok(checker.origins && checker.origins.wordToOrigin.size > 50000);
-  assert.equal(checker.localFix('I am going ot sleep.').text, 'I am going to sleep.');
-  assert.equal(checker.wordOrigin('commence').code, 'fr');
-  assert.ok(checker.angloSuggestions('commence').includes('begin'));
-  assert.ok(!checker.analyze('online now.').some(i => i.classification === 'misspelled'));
-  assert.ok(checker.analyze('teh cat.').some(i => i.value === 'teh' && i.classification === 'misspelled'));
-  assert.ok(!checker.analyze('online amongst friends.', {
-    checkers: { spell: { enabled: true }, spell2026: { enabled: true } },
-  }).some(i => i.classification === 'misspelled'));
+  try {
+    const active = checker.resolveCheckers();
+    assert.equal(active.find(c => c.id === 'spell2026').enabled, true);
+    assert.equal(active.find(c => c.id === 'spell').enabled, false);
+    assert.equal(active.find(c => c.id === 'origin').enabled, false);
+    assert.ok(checker.stats && checker.stats.freqCount > 10000);
+    assert.ok(checker.bigrams && checker.bigrams.size > 50000);
+    assert.ok(checker.origins && checker.origins.wordToOrigin.size > 50000);
+    assert.equal(checker.localFix('I am going ot sleep.').text, 'I am going to sleep.');
+    assert.equal(checker.wordOrigin('commence').code, 'fr');
+    assert.ok(checker.angloSuggestions('commence').includes('begin'));
+    assert.ok(!checker.analyze('online now.').some(i => i.classification === 'misspelled'));
+    assert.ok(checker.analyze('teh cat.').some(i => i.value === 'teh' && i.classification === 'misspelled'));
+    assert.ok(!checker.analyze('online amongst friends.', {
+      checkers: { spell: { enabled: true }, spell2026: { enabled: true } },
+    }).some(i => i.classification === 'misspelled'));
+  } finally {
+    checker.destroy();
+  }
 });
 
-test('character-by-character typing via renderHtml performs zero Hunspell d.suggest calls', async () => {
+test('character-by-character typing via renderHtml passes includeFixes=false and completes cleanly', async () => {
   const ctx = context();
   const checker = await create(ctx);
-  let suggestCalls = 0;
-  for (const d of Object.values(checker.dicts)) {
-    const orig = d.suggest;
-    d.suggest = function () {
-      suggestCalls++;
-      return orig.apply(this, arguments);
+  try {
+    const dispatchCalls = [];
+    const origDispatch = checker._dispatch;
+    checker._dispatch = function (cmd, args) {
+      dispatchCalls.push({ cmd, includeFixes: args && args.opts ? args.opts.includeFixes : undefined });
+      return origDispatch.apply(this, arguments);
     };
+    const sample = 'A cinematic photograph of a cathedral illuminating cobblestones';
+    for (let i = 1; i <= sample.length; i++) {
+      checker.renderHtml(sample.slice(0, i), { caret: i, profile: 'standard' });
+    }
+    const analyzeCalls = dispatchCalls.filter(c => c.cmd === 'analyze');
+    assert.ok(analyzeCalls.length === sample.length);
+    assert.ok(analyzeCalls.every(c => c.includeFixes === false));
+    assert.ok(!dispatchCalls.some(c => c.cmd === 'suggest' || c.cmd === 'decodePhraseWindow'));
+  } finally {
+    checker.destroy();
   }
-  const sample = 'A cinematic photograph of a cathedral illuminating cobblestones';
-  for (let i = 1; i <= sample.length; i++) {
-    checker.renderHtml(sample.slice(0, i), { caret: i, profile: 'standard' });
-  }
-  assert.equal(suggestCalls, 0);
 });
 
-test('missing 2026 dictionary, bigram table, or origin table rejects initialization', async () => {
+test('missing WASM, 2026 dictionary, bigram table, or origin table rejects initialization', async () => {
+  await assert.rejects(create(context('mcphee/mcphee_core.wasm')), /HTTP 404/);
   await assert.rejects(create(context('mcphee/vendor/typo/en_US_2026.dic')), /HTTP 404/);
   await assert.rejects(create(context('mcphee/vendor/wordfreq/en-bigrams.txt')), /HTTP 404/);
   await assert.rejects(create(context('mcphee/vendor/etymology/en-origins.txt')), /HTTP 404/);

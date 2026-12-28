@@ -1,0 +1,127 @@
+{
+  "ranked": {
+    "cannot": 260,
+    "screenshot": 3400,
+    "swipe": 3600,
+    "backspace": 3800,
+    "screenshots": 3900,
+    "rearrange": 4200,
+    "workflow": 4200,
+    "autocorrect": 4400,
+    "swiped": 4500,
+    "sidebar": 4600,
+    "swiping": 4600,
+    "qwerty": 4800,
+    "rearranged": 4800,
+    "roadmap": 5000,
+    "unplug": 5000,
+    "chatbot": 5200,
+    "chatbots": 5400,
+    "rearranging": 5200,
+    "checkbox": 5400,
+    "checkboxes": 5500,
+    "dropdown": 5400,
+    "trackpad": 5600,
+    "hotkey": 5800,
+    "tooltip": 5800,
+    "wifi": 5900,
+    "config": 6000,
+    "haha": 6050,
+    "omg": 6100,
+    "tbh": 6150,
+    "keycap": 6200,
+    "keycaps": 6400,
+    "onboarding": 6450,
+    "pickleball": 6500,
+    "superkey": 6600,
+    "subagent": 6700,
+    "subagents": 6750,
+    "relayout": 6800,
+    "wishlist": 6900,
+    "rideshare": 7000,
+    "fintech": 7100,
+    "telehealth": 7200,
+    "unfollow": 7300
+  },
+  "shortWords": [
+    "of", "to", "in", "is", "on", "by", "it", "or", "be", "at", "as", "an",
+    "we", "us", "if", "my", "do", "no", "he", "up", "so", "am", "me", "go",
+    "oh", "ok", "hi", "ad", "ah", "eh", "ex", "ha", "id", "ox", "pi", "uh",
+    "um", "ya", "yo", "tv", "pm", "mr", "ms", "dr", "vs"
+  ],
+  "shortAcronyms": [
+    "AI", "BC", "CA", "CD", "DB", "DC", "DJ", "EU", "GB", "HR", "IP", "IQ",
+    "KB", "LA", "MB", "NY", "OS", "PC", "PR", "QA", "QR", "SF", "TB", "UI",
+    "UK", "UN", "UX", "VM", "VR"
+  ],
+  "words": {
+    "brands": [
+      "AirPods", "Android", "Anthropic", "Bluetooth", "ChatGPT", "Chromecast",
+      "Coldplay", "Docker", "Dropbox", "Firefox", "GitHub", "Gmail", "Gradle",
+      "IntelliJ", "iPhone", "Kotlin", "Kubernetes", "Linux", "NVIDIA",
+      "OpenAI", "PostgreSQL", "Python", "Reddit", "Spotify", "SQLite", "Tesla",
+      "Ubuntu", "WhatsApp", "Xbox", "YouTube"
+    ],
+    "places": [
+      "Alameda", "Alhambra", "Anaheim", "Aptos", "Arcata", "Berkeley", "Burbank", "Burlingame",
+      "Calabasas", "Campbell", "Capitola", "Carlsbad", "Chico", "Claremont", "Cupertino", "Daly",
+      "Encinitas", "Escondido", "Eureka", "Fremont", "Fresno", "Fullerton", "Gardena", "Gatos",
+      "Glendale", "Hayward", "Irvine", "Jose", "Laguna", "Livermore", "Malibu", "Mateo", "Menlo",
+      "Merced", "Milpitas", "Modesto", "Monterey", "Oakland", "Oceanside", "Palo", "Pasadena",
+      "Petaluma", "Pleasanton", "Pomona", "Redwood", "Reno", "Richmond", "Riverside", "Sacramento",
+      "Salinas", "Saratoga", "Sausalito", "SLC", "SLO", "Sonoma", "Stockton", "Sunnyvale",
+      "Torrance", "Ventura", "Walnut", "Yosemite"
+    ],
+    "computing": [
+      "ADB", "API", "APK", "autocomplete", "autocompleter", "autocompleters",
+      "autocompletion", "AWS", "backend", "backfill", "backport", "BIOS", "bitmask",
+      "boolean", "botlike", "buffer", "bytecode", "calc", "captcha", "CDN", "changelog", "chmod",
+      "CLI", "clipboard", "codebase", "cooldown", "CPU", "CRM", "cron", "crontab",
+      "CSS", "CSV", "CUDA", "cybersecurity", "dashboard", "datastore", "debugger", "decompile",
+      "deprecate", "desc", "dev", "devs", "DHCP", "dirname", "distro", "DNS", "DSL",
+      "dumpsys", "ecommerce", "emoji", "emojis", "Ethernet", "FAQ", "filename", "filesystem",
+      "frontend", "FTP", "fullscreen", "GCC", "gitignore", "GPU",
+      "grep", "GUI", "HDMI", "hostname", "hotfix", "HTML", "httpd", "HTTPS", "hyperlink", "IDE", "IME",
+      "installer", "IPC", "ISP", "joystick", "JSON", "JVM", "keypress", "keystroke",
+      "LAN", "laptop", "LCD", "LED", "LLM", "LMS", "localhost", "lockin",
+      "logcat", "login", "logout", "MCP", "middleware", "mkdir", "MLX", "multitouch", "NAS", "NAT",
+      "nav", "NFC", "NVMe", "OAuth", "OCR", "OEM", "offline", "OLED", "PDF", "permalink",
+      "plugin", "plugins", "PNG", "popup", "proj", "RAM", "reboot", "regex",
+      "repo", "repos", "retry", "RGB", "rollback", "RPC", "RSS", "rsync", "runtime",
+      "scrollable", "scrollbar", "SDK", "SEO", "signup", "smartphone", "SMS", "snippet", "SQL",
+      "SSD", "SSH", "SSL", "stderr", "stdout", "sudo", "superuser", "SVG", "sync", "synced",
+      "syncing", "TCP", "telemetry", "thumbnail", "TLS", "touchscreen", "trackball", "tty",
+      "UDP", "uninstall", "URI", "URL", "USB", "username", "vibe", "vibecoder", "vibecoders",
+      "vibecoding", "viewport", "VPN", "VPS", "webhook", "webpage", "whitelist", "widget",
+      "XML", "YAML", "zram", "zsh"
+    ],
+    "chat": [
+      "AFK", "ASAP", "BRB", "BTW", "convo", "convos", "dems", "DIY", "ETA", "FYI", "gotta", "IDK",
+      "IMHO", "IMO", "IRL", "kinda", "legit", "LMAO", "LOL", "nah", "NVM", "obv", "ofc", "okie",
+      "OTOH", "plz", "ppl", "probs", "ROFL", "RSVP", "sorta", "SOTA", "thx", "TIL", "TLDR", "TTYL",
+      "wanna", "WIP", "yep", "yup"
+    ],
+    "everyday": [
+      "afterschool", "combinability", "combinable", "cookware", "ebook", "ebooks",
+      "gifter", "gifters", "grok", "livestream", "livestreaming", "noodle", "pho",
+      "playstyle", "playstyles", "podcast", "podcasts", "reusable", "shareable",
+      "smoothie", "stackable", "takeout", "tofu", "transhumanism", "vegan",
+      "vegetarian", "vlog", "vlogger"
+    ]
+  },
+  "excluded": [
+    "http", "www", "gif", "href", "nbsp", "src", "mailto", "onclick", "bgcolor", "amphtml",
+    "htmlhead", "asdf", "asdfg", "qwer", "qwert", "hjkl", "zxcv"
+  ],
+  "editorial": [
+    "abbr", "advt", "avdp", "bdrm", "biog", "chge", "conj", "dded", "eccl", "ecol", "elev", "encl",
+    "ency", "foll", "furn", "geog", "geom", "hgwy", "incs", "ital", "masc", "mdse", "meas", "mtge",
+    "neut", "poss", "pron", "ques", "rcpt", "recd", "secy", "shpt", "supt", "terr", "tnpk", "wkly"
+  ],
+  "extraTypos": [
+    "abotu", "acutally", "ahve", "andthe", "aswell", "atthe", "bythe", "cna", "forthe", "fromthe",
+    "helpsearchmemberscalendar", "hvae", "infront", "inthe", "keybaord", "knwo", "lkie", "nad",
+    "ofthe", "onthe", "probaly", "realy", "shoudl", "thankyou", "tht", "tme", "tothe", "withthe",
+    "wnat", "yuo"
+  ]
+}

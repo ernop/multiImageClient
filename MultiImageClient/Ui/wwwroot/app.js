@@ -6753,6 +6753,7 @@ const mcpheeJargon = [
 async function initMcphee() {
   try {
     mcphee = await McPhee.create({
+      wasmUrl: "mcphee/mcphee_core.wasm?v=20261227-mcphee-4-0-0",
       affUrl: "mcphee/vendor/typo/en_US.aff",
       dicUrl: "mcphee/vendor/typo/en_US.dic",
       affUrl2026: "mcphee/vendor/typo/en_US_2026.aff",
@@ -6766,7 +6767,7 @@ async function initMcphee() {
       customDictStorageKey: "mic_spellwell_custom_dict",
       profile: "standard",
     });
-    if (!(mcphee.freqRank instanceof Map) || mcphee.freqRank.size < 10000) {
+    if (!mcphee.stats || typeof mcphee.stats.freqCount !== "number" || mcphee.stats.freqCount < 10000) {
       throw new Error("McPhee frequency data is missing or malformed");
     }
     for (const methodName of ["saveCustomDict", "saveIgnoredWords", "saveNotRareWords"]) {

@@ -1,6 +1,6 @@
 # Composer spelling library
 
-Updated 2026-12-08.
+Updated 2026-12-27.
 
 ## Release decision
 
@@ -8,10 +8,12 @@ Load the current McPhee library from the owner's checkout into every MultiImageC
 This release includes the local UI, the original production environment, and Vibecoders AI Generation.
 All three use the same committed application assets.
 
-The vendored copy is upstream McPhee 3.14.1 (commit `63cafde`), unchanged (2026-12-08).
-The library reports `McPhee.version === "3.14.1"`.
-`mcphee.js` and `mcphee.css` are the upstream files; `README.md` is upstream `docs/integration.md`.
+The vendored copy is upstream McPhee 4.0.0 (commit `57083d2`), unchanged (2026-12-27).
+The library reports `McPhee.version === "4.0.0"`.
+`mcphee.js`, `mcphee.css`, and `mcphee_core.wasm` are the upstream files; `README.md` is upstream `docs/integration.md`.
 Distribution remains a complete folder copy, with no runtime dependency on the source checkout.
+
+4.0.0 moves the spell, Hunspell, bigram Viterbi, capitalization, repetition, word-origin, thesaurus, and personal-style engines into the unified Rust/WASM core (`mcphee_core.wasm`), retiring `vendor/typo/typo.min.js`. `UiWorkflow.cs` maps `.wasm` to `application/wasm`, `app.js` passes `wasmUrl` to `McPhee.create()` and validates `mcphee.stats.freqCount >= 10000`, and custom/extra words are accepted for spelling without being silently exempt from repetition checks unless explicitly approved (2026-12-27).
 
 3.14.1 eliminates synchronous typing lag caused by running Viterbi phrase decoding (`attachViterbiFixes`) and Hunspell `d.suggest()` inside keystroke-time overlay renders (`renderHtml`) and background hidden-panel timers (2026-12-08).
 Highlight-only overlay renders pass `includeFixes: false`, fix generators skip the active in-progress word at the caret, Viterbi candidate lookup uses cached edit-distance-1 generation instead of `d.suggest()`, and hidden panels stay idle until opened (`refreshMcpheePanelIfOpen()` checks `!spellingPanelContainer.hidden`).

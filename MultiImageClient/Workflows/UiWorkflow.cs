@@ -451,6 +451,7 @@ namespace MultiImageClient
             var contentTypes = new FileExtensionContentTypeProvider();
             contentTypes.Mappings[".aff"] = "text/plain";
             contentTypes.Mappings[".dic"] = "text/plain";
+            contentTypes.Mappings[".wasm"] = "application/wasm";
             app.UseStaticFiles(new StaticFileOptions
             {
                 FileProvider = new PhysicalFileProvider(wwwroot),

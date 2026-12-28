@@ -1,0 +1,304 @@
+{
+  "schemaVersion": 1,
+  "description": "Cross-platform conformance suite for personal abbreviations, punctuated forms, profile-scoped style preferences, consistency checks, and save-time conflict validation.",
+  "validationCases": [
+    {
+      "id": "valid-bundle-accepted",
+      "bundle": {
+        "schemaVersion": 1,
+        "customWords": [{ "id": "cw1", "form": "to'" }, { "id": "cw2", "form": "w/o" }],
+        "shorthands": [
+          { "id": "sh1", "trigger": "addr", "expansion": "123 Main St", "activation": "chip", "profiles": ["casual", "standard", "strict"] }
+        ],
+        "preferredForms": [
+          { "id": "pf1", "from": "theater", "to": "theatre", "profiles": ["standard", "strict"], "mode": "enforce" },
+          { "id": "pf2", "from": "too", "to": "to'", "profiles": ["casual"], "mode": "suggest", "contextDependent": true }
+        ],
+        "consistencyRules": [
+          { "id": "cr1", "name": "grey-gray", "forms": ["grey", "gray"], "mode": "warn_mixed", "profiles": ["standard", "strict"] }
+        ]
+      },
+      "expectValid": true
+    },
+    {
+      "id": "reject-two-cycle-in-overlapping-profile",
+      "bundle": {
+        "schemaVersion": 1,
+        "preferredForms": [
+          { "id": "pf1", "from": "grey", "to": "gray", "profiles": ["standard"], "mode": "suggest" },
+          { "id": "pf2", "from": "gray", "to": "grey", "profiles": ["standard", "strict"], "mode": "suggest" }
+        ]
+      },
+      "expectValid": false,
+      "expectedErrorCode": "CYCLE"
+    },
+    {
+      "id": "reject-three-cycle",
+      "bundle": {
+        "schemaVersion": 1,
+        "preferredForms": [
+          { "id": "pf1", "from": "alpha", "to": "beta", "profiles": ["standard"], "mode": "suggest" },
+          { "id": "pf2", "from": "beta", "to": "gamma", "profiles": ["standard"], "mode": "suggest" },
+          { "id": "pf3", "from": "gamma", "to": "alpha", "profiles": ["standard"], "mode": "suggest" }
+        ]
+      },
+      "expectValid": false,
+      "expectedErrorCode": "CYCLE"
+    },
+    {
+      "id": "reject-competing-targets-same-profile",
+      "bundle": {
+        "schemaVersion": 1,
+        "preferredForms": [
+          { "id": "pf1", "from": "without", "to": "w/o", "profiles": ["casual", "standard"], "mode": "suggest" },
+          { "id": "pf2", "from": "without", "to": "wo", "profiles": ["casual"], "mode": "suggest" }
+        ]
+      },
+      "expectValid": false,
+      "expectedErrorCode": "DUPLICATE_FROM"
+    },
+    {
+      "id": "allow-different-targets-in-disjoint-profiles",
+      "bundle": {
+        "schemaVersion": 1,
+        "preferredForms": [
+          { "id": "pf1", "from": "without", "to": "w/o", "profiles": ["casual"], "mode": "suggest" },
+          { "id": "pf2", "from": "w/o", "to": "without", "profiles": ["strict"], "mode": "enforce" }
+        ]
+      },
+      "expectValid": true
+    },
+    {
+      "id": "reject-context-dependent-enforce",
+      "bundle": {
+        "schemaVersion": 1,
+        "preferredForms": [
+          { "id": "pf1", "from": "too", "to": "to'", "profiles": ["casual"], "mode": "enforce", "contextDependent": true }
+        ]
+      },
+      "expectValid": false,
+      "expectedErrorCode": "CONTEXT_DEPENDENT_ENFORCE"
+    },
+    {
+      "id": "reject-duplicate-shorthand-trigger-same-profile",
+      "bundle": {
+        "schemaVersion": 1,
+        "shorthands": [
+          { "id": "sh1", "trigger": "sig", "expansion": "Best, A", "activation": "chip", "profiles": ["standard"] },
+          { "id": "sh2", "trigger": "SIG", "expansion": "Regards, B", "activation": "chip", "profiles": ["standard", "strict"] }
+        ]
+      },
+      "expectValid": false,
+      "expectedErrorCode": "DUPLICATE_SHORTHAND"
+    },
+    {
+      "id": "reject-require-preferred-without-valid-preferred-form",
+      "bundle": {
+        "schemaVersion": 1,
+        "consistencyRules": [
+          { "id": "cr1", "name": "color", "forms": ["color", "colour"], "preferredForm": "colur", "mode": "require_preferred", "profiles": ["standard"] }
+        ]
+      },
+      "expectValid": false,
+      "expectedErrorCode": "INVALID_PREFERRED_FORM"
+    }
+  ],
+  "protectedFormCases": [
+    {
+      "id": "trailing-apostrophe-form-protected",
+      "bundle": {
+        "schemaVersion": 1,
+        "customWords": [{ "id": "cw1", "form": "to'" }]
+      },
+      "text": "We need to' fix this.",
+      "profile": "standard",
+      "expectedProtectedSpans": [{ "start": 8, "end": 11, "text": "to'" }],
+      "mustNotContainKinds": ["word", "unknown"]
+    },
+    {
+      "id": "curly-apostrophe-matches-straight-form",
+      "bundle": {
+        "schemaVersion": 1,
+        "customWords": [{ "id": "cw1", "form": "to'" }]
+      },
+      "text": "We need to\u2019 fix this.",
+      "profile": "standard",
+      "expectedProtectedSpans": [{ "start": 8, "end": 11, "text": "to\u2019" }],
+      "mustNotContainKinds": ["word", "unknown"]
+    },
+    {
+      "id": "slash-abbreviations-longest-first",
+      "bundle": {
+        "schemaVersion": 1,
+        "customWords": [
+          { "id": "cw1", "form": "w/" },
+          { "id": "cw2", "form": "w/o" }
+        ]
+      },
+      "text": "Coffee w/ milk and tea w/o sugar.",
+      "profile": "standard",
+      "expectedProtectedSpans": [
+        { "start": 7, "end": 9, "text": "w/" },
+        { "start": 23, "end": 26, "text": "w/o" }
+      ],
+      "mustNotContainKinds": ["word", "unknown"]
+    },
+    {
+      "id": "closing-single-quote-not-treated-as-trailing-apostrophe-form",
+      "bundle": {
+        "schemaVersion": 1,
+        "customWords": [{ "id": "cw1", "form": "to'" }]
+      },
+      "text": "She wrote 'to' on the card.",
+      "profile": "standard",
+      "expectedProtectedSpans": []
+    },
+    {
+      "id": "url-and-code-excluded-from-personal-form-matching",
+      "bundle": {
+        "schemaVersion": 1,
+        "customWords": [
+          { "id": "cw1", "form": "to'" },
+          { "id": "cw2", "form": "w/o" }
+        ]
+      },
+      "text": "See https://example.com/w/o and `to'` here.",
+      "profile": "standard",
+      "useCoreExclusions": true,
+      "expectedProtectedSpans": [],
+      "mustNotContainKinds": ["word"]
+    }
+  ],
+  "preferredFormCases": [
+    {
+      "id": "enforced-preference-active-in-standard",
+      "bundle": {
+        "schemaVersion": 1,
+        "preferredForms": [
+          { "id": "pf1", "from": "theater", "to": "theatre", "profiles": ["standard", "strict"], "mode": "enforce" }
+        ]
+      },
+      "text": "The theater opens soon.",
+      "profile": "standard",
+      "expectedIssues": [
+        { "kind": "style_preference", "value": "theater", "expected": "theatre", "automatic": true }
+      ],
+      "expectedLocalFix": "The theatre opens soon."
+    },
+    {
+      "id": "enforced-preference-silent-outside-profile",
+      "bundle": {
+        "schemaVersion": 1,
+        "preferredForms": [
+          { "id": "pf1", "from": "theater", "to": "theatre", "profiles": ["standard", "strict"], "mode": "enforce" }
+        ]
+      },
+      "text": "The theater opens soon.",
+      "profile": "casual",
+      "expectedIssues": [],
+      "expectedLocalFix": "The theater opens soon."
+    },
+    {
+      "id": "enforced-preference-preserves-title-and-upper-case",
+      "bundle": {
+        "schemaVersion": 1,
+        "preferredForms": [
+          { "id": "pf1", "from": "theater", "to": "theatre", "profiles": ["standard"], "mode": "enforce" }
+        ]
+      },
+      "text": "Theater tickets at THEATER today.",
+      "profile": "standard",
+      "expectedIssues": [
+        { "kind": "style_preference", "value": "Theater", "expected": "Theatre", "automatic": true },
+        { "kind": "style_preference", "value": "THEATER", "expected": "THEATRE", "automatic": true }
+      ],
+      "expectedLocalFix": "Theatre tickets at THEATRE today."
+    },
+    {
+      "id": "quoted-speech-protected-from-style-rewrite",
+      "bundle": {
+        "schemaVersion": 1,
+        "preferredForms": [
+          { "id": "pf1", "from": "theater", "to": "theatre", "profiles": ["standard", "strict"], "mode": "enforce" }
+        ]
+      },
+      "text": "He said \"the theater is closed\" today.",
+      "profile": "standard",
+      "expectedIssues": [],
+      "expectedLocalFix": "He said \"the theater is closed\" today."
+    },
+    {
+      "id": "suggest-only-context-dependent-never-auto-rewrites",
+      "bundle": {
+        "schemaVersion": 1,
+        "preferredForms": [
+          { "id": "pf1", "from": "too", "to": "to'", "profiles": ["casual"], "mode": "suggest", "contextDependent": true }
+        ]
+      },
+      "text": "That is too fast.",
+      "profile": "casual",
+      "expectedIssues": [
+        { "kind": "style_preference", "value": "too", "expected": "to'", "automatic": false }
+      ],
+      "expectedLocalFix": "That is too fast."
+    },
+    {
+      "id": "punctuated-preferred-form-strict-expands-w-slash-o",
+      "bundle": {
+        "schemaVersion": 1,
+        "customWords": [{ "id": "cw1", "form": "w/o" }],
+        "preferredForms": [
+          { "id": "pf1", "from": "w/o", "to": "without", "profiles": ["strict"], "mode": "enforce" }
+        ]
+      },
+      "text": "We shipped w/o delay.",
+      "profile": "strict",
+      "expectedIssues": [
+        { "kind": "style_preference", "value": "w/o", "expected": "without", "automatic": true }
+      ],
+      "expectedLocalFix": "We shipped without delay."
+    }
+  ],
+  "consistencyCases": [
+    {
+      "id": "warn-mixed-clean-when-consistent",
+      "bundle": {
+        "schemaVersion": 1,
+        "consistencyRules": [
+          { "id": "cr1", "name": "grey-gray", "forms": ["grey", "gray"], "mode": "warn_mixed", "profiles": ["standard", "strict"] }
+        ]
+      },
+      "text": "A grey sky and grey clouds.",
+      "profile": "standard",
+      "expectedIssues": []
+    },
+    {
+      "id": "warn-mixed-flags-minority-or-later-variant",
+      "bundle": {
+        "schemaVersion": 1,
+        "consistencyRules": [
+          { "id": "cr1", "name": "grey-gray", "forms": ["grey", "gray"], "mode": "warn_mixed", "profiles": ["standard", "strict"] }
+        ]
+      },
+      "text": "A grey sky and gray clouds.",
+      "profile": "standard",
+      "expectedIssues": [
+        { "kind": "style_consistency", "value": "gray", "expected": "grey", "automatic": false }
+      ]
+    },
+    {
+      "id": "require-preferred-flags-non-preferred-variant",
+      "bundle": {
+        "schemaVersion": 1,
+        "consistencyRules": [
+          { "id": "cr1", "name": "theatre", "forms": ["theatre", "theater"], "preferredForm": "theatre", "mode": "require_preferred", "profiles": ["standard"] }
+        ]
+      },
+      "text": "Both theater and theatre appear.",
+      "profile": "standard",
+      "expectedIssues": [
+        { "kind": "style_consistency", "value": "theater", "expected": "theatre", "automatic": false }
+      ]
+    }
+  ]
+}

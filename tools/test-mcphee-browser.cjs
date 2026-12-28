@@ -8,22 +8,31 @@ const assert = require('node:assert/strict');
   const requests=[]; page.on('request',r=>{if(r.url().includes('mcphee/'))requests.push(new URL(r.url()).pathname);});
   await page.goto(process.env.MIC_UI_BASE_URL || 'http://127.0.0.1:5960/');
   await page.waitForFunction(()=>typeof mcphee !== 'undefined' && mcphee && !document.querySelector('#mcphee-enabled-toggle').disabled);
-  assert.equal(await page.evaluate(()=>McPhee.version),'3.14.1');
+  assert.equal(await page.evaluate(()=>McPhee.version),'4.0.0');
+  assert.ok(requests.some(p=>p.endsWith('mcphee_core.wasm')));
+  assert.ok(!requests.some(p=>p.endsWith('typo.min.js')));
   assert.ok(requests.some(p=>p.endsWith('en_US_2026.aff')));
   assert.ok(requests.some(p=>p.endsWith('en_US_2026.dic')));
   assert.ok(requests.some(p=>p.endsWith('en-bigrams.txt')));
   assert.ok(requests.some(p=>p.endsWith('en-origins.txt')));
   const prompt=page.locator('#prompt');
   await page.evaluate(()=>{
-    window.__viterbiCalls=0;
-    const proto=Object.getPrototypeOf(mcphee);
-    const orig=proto.attachViterbiFixes;
-    proto.attachViterbiFixes=function(){window.__viterbiCalls++;return orig.apply(this,arguments);};
+    window.__fixesDuringClosedTyping=0;
+    const orig=mcphee._dispatch.bind(mcphee);
+    mcphee._dispatch=function(cmd,args){
+      if(cmd==='analyze'&&args&&args.opts&&args.opts.includeFixes!==false){
+        window.__fixesDuringClosedTyping++;
+      }
+      if(cmd==='suggest'||cmd==='decodePhraseWindow'){
+        window.__fixesDuringClosedTyping++;
+      }
+      return orig(cmd,args);
+    };
   });
   await prompt.click();
   await page.keyboard.type('A cinematic photograph of a cathedral illuminating cobblestones',{delay:0});
   await page.waitForTimeout(500);
-  assert.equal(await page.evaluate(()=>window.__viterbiCalls),0,'typing with closed spelling panel must not invoke attachViterbiFixes');
+  assert.equal(await page.evaluate(()=>window.__fixesDuringClosedTyping),0,'typing with closed spelling panel must keep includeFixes=false');
   await prompt.fill('teh online cat.');
   await prompt.press('End');
   await page.waitForFunction(()=>document.querySelector('.mcphee-backdrop .mcphee-mark-misspelled')?.textContent==='teh' && getComputedStyle(document.querySelector('.mcphee-backdrop')).visibility==='visible');
@@ -63,6 +72,6 @@ const assert = require('node:assert/strict');
   }),[true,'visible']);
   assert.equal(await page.locator('.mcphee-origins').count(), 1);
   assert.deepEqual(errors,[]);
-  console.log('PASS: real composer loads 3.14.1, fetches 2026 dictionary, bigrams, and origins, skips Viterbi while panel closed, highlights, corrects, undoes, and persists checker options across reload.');
+  console.log('PASS: real composer loads 4.0.0 WASM, fetches 2026 dictionary, bigrams, and origins, skips fixes while panel closed, highlights, corrects, undoes, and persists checker options across reload.');
  } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1);});

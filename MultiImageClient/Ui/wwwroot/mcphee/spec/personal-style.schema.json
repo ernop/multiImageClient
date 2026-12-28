@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fuseki.net/schemas/personalized-spelling/personal-style.schema.json",
+  "title": "Personalized Spelling Personal Style Bundle",
+  "description": "Portable private schema for custom vocabulary, personal typos, shorthands, profile-scoped preferred forms, and document consistency checks.",
+  "type": "object",
+  "required": ["schemaVersion"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "exportedAtMs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "customWords": {
+      "type": "array",
+      "description": "Legitimate spellings and punctuated abbreviations (e.g. SpaceX, to', w/, w/o). Protected from spelling and grammar flagging without implying replacement preference.",
+      "items": {
+        "type": "object",
+        "required": ["id", "form"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "form": { "type": "string", "minLength": 1 },
+          "updatedAtMs": { "type": "integer", "minimum": 0 },
+          "deletedAtMs": { "type": ["integer", "null"], "minimum": 0 }
+        }
+      }
+    },
+    "personalTypos": {
+      "type": "array",
+      "description": "Unintended recurring typos mapped to their correction.",
+      "items": {
+        "type": "object",
+        "required": ["id", "wrong", "right"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "wrong": { "type": "string", "minLength": 1 },
+          "right": { "type": "string", "minLength": 1 },
+          "updatedAtMs": { "type": "integer", "minimum": 0 },
+          "deletedAtMs": { "type": ["integer", "null"], "minimum": 0 }
+        }
+      }
+    },
+    "shorthands": {
+      "type": "array",
+      "description": "Short input codes that expand to longer text via chip or opt-in auto expansion.",
+      "items": {
+        "type": "object",
+        "required": ["id", "trigger", "expansion", "activation", "profiles"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "trigger": { "type": "string", "minLength": 2 },
+          "expansion": { "type": "string", "minLength": 1 },
+          "activation": { "type": "string", "enum": ["chip", "auto"] },
+          "profiles": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "enum": ["casual", "standard", "strict"] }
+          },
+          "label": { "type": "string" },
+          "isPrivate": { "type": "boolean" },
+          "pinned": { "type": "boolean" },
+          "updatedAtMs": { "type": "integer", "minimum": 0 },
+          "deletedAtMs": { "type": ["integer", "null"], "minimum": 0 }
+        }
+      }
+    },
+    "preferredForms": {
+      "type": "array",
+      "description": "Intentional author style preference for `to` over `from` inside scoped profiles. Context-dependent preferences must use mode='suggest'.",
+      "items": {
+        "type": "object",
+        "required": ["id", "from", "to", "profiles", "mode"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "from": { "type": "string", "minLength": 1 },
+          "to": { "type": "string", "minLength": 1 },
+          "profiles": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "enum": ["casual", "standard", "strict"] }
+          },
+          "mode": { "type": "string", "enum": ["suggest", "enforce"] },
+          "contextDependent": { "type": "boolean" },
+          "updatedAtMs": { "type": "integer", "minimum": 0 },
+          "deletedAtMs": { "type": ["integer", "null"], "minimum": 0 }
+        }
+      }
+    },
+    "consistencyRules": {
+      "type": "array",
+      "description": "Document-level consistency checks across variant forms within scoped profiles.",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "forms", "mode", "profiles"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "forms": {
+            "type": "array",
+            "minItems": 2,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "preferredForm": { "type": ["string", "null"] },
+          "mode": { "type": "string", "enum": ["off", "warn_mixed", "require_preferred"] },
+          "profiles": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "enum": ["casual", "standard", "strict"] }
+          },
+          "updatedAtMs": { "type": "integer", "minimum": 0 },
+          "deletedAtMs": { "type": ["integer", "null"], "minimum": 0 }
+        }
+      }
+    }
+  },
+  "x-semantics": {
+    "precedence": [
+      "explicit_user_choice_or_revert",
+      "protected_personal_form",
+      "shorthand_trigger",
+      "preferred_style_form",
+      "consistency_rule",
+      "personal_typo",
+      "generic_spelling_and_grammar"
+    ],
+    "tokenization": {
+      "apostropheEquivalence": "U+2019 normalizes to U+0027 for lookup while preserving original surface text.",
+      "longestFirst": true,
+      "trailingApostropheQuoteGuard": "A form ending with apostrophe does not match when immediately preceded by an opening single quote.",
+      "excludedZones": ["urls", "emails", "code_spans"],
+      "quotedSpeechStyleGuard": "Style preference and consistency rules skip spans inside double-quoted speech."
+    },
+    "validation": [
+      "Reject self-mappings where norm(from) == norm(to).",
+      "Reject directed cycles across preferredForms sharing any profile.",
+      "Reject duplicate from-forms mapped to conflicting targets within overlapping profiles.",
+      "Reject duplicate shorthand triggers within overlapping profiles.",
+      "Reject mode='enforce' when contextDependent=true.",
+      "Reject mode='require_preferred' when preferredForm is missing or not in forms."
+    ]
+  }
+}
