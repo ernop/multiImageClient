@@ -958,6 +958,190 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+  .studio-thesis-callout {
+    padding: 7px 9px;
+    border-radius: 6px;
+    background: #f0fdfa;
+    border: 1px solid #99f6e4;
+    border-left: 3px solid #0f766e;
+    font-size: 12.5px;
+    line-height: 1.45;
+    margin-bottom: 6px;
+  }
+  [data-theme="dark"] .studio-thesis-callout {
+    background: #0d2b2a;
+    border-color: #115e59;
+    border-left-color: #2dd4bf;
+  }
+  .studio-thesis-callout-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 2px;
+  }
+  .studio-thesis-callout-label {
+    font-size: 11px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: #0f766e;
+  }
+  [data-theme="dark"] .studio-thesis-callout-label {
+    color: #5eead4;
+  }
+  .studio-salon-wrap {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--paper);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .studio-salon-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 8px;
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--ink);
+  }
+  .studio-salon-sub {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink);
+    opacity: 0.8;
+  }
+  .studio-salon-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+  }
+  .miv-status .studio-salon-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .studio-salon-card {
+    appearance: none;
+    font: inherit;
+    text-align: left;
+    border: 1.5px solid var(--line);
+    border-radius: 6px;
+    background: var(--card);
+    color: var(--ink);
+    padding: 6px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .studio-salon-card:hover {
+    border-color: var(--accent);
+    background: var(--surface-hover);
+  }
+  .studio-salon-card.is-winner {
+    border-color: #166534;
+  }
+  [data-theme="dark"] .studio-salon-card.is-winner {
+    border-color: #4ade80;
+  }
+  .studio-salon-card.is-selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft, rgba(37, 99, 235, 0.22));
+    background: var(--surface-selected);
+  }
+  .studio-salon-card-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 800;
+  }
+  .studio-salon-thumb {
+    display: block;
+    width: 100%;
+    height: 124px;
+    object-fit: contain;
+    border-radius: 4px;
+    border: 1px solid var(--line-subtle);
+    background: var(--surface-alt);
+  }
+  .miv-status .studio-salon-thumb {
+    height: 102px;
+  }
+  .studio-salon-card-title {
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .studio-salon-card-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+    font-size: 10.5px;
+    min-width: 0;
+  }
+  .studio-salon-card-meta .studio-pill {
+    white-space: normal;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    font-size: 10.5px;
+    padding: 1px 5px;
+  }
+  .studio-salon-detail {
+    border: 1.5px solid var(--accent);
+    border-radius: 6px;
+    background: var(--surface-alt);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    font-size: 12px;
+  }
+  .studio-salon-detail-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .studio-salon-detail-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .studio-salon-match-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .studio-salon-match-row {
+    border: 1px solid var(--line-subtle);
+    border-radius: 5px;
+    background: var(--paper);
+    padding: 5px 7px;
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+  .studio-salon-match-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 2px;
+    font-weight: 700;
+  }
   .studio-stage-step {
     padding: 6px 8px;
     border-radius: 6px;
@@ -1303,6 +1487,6 @@
 
 <script src="telemetry.js?v=20261126"></script>
 <script src="viewer.js?v=20261217-clean-stage"></script>
-<script src="studio.js?v=20261225-v12"></script>
+<script src="studio.js?v=20261229-v13"></script>
 </body>
 </html>

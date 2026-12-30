@@ -708,6 +708,32 @@
     return noteBox;
   }
 
+  function extractThesisInfo(creation) {
+    const details = getDetails(creation);
+    const summary = details.summary && typeof details.summary === "object" ? details.summary : null;
+    const explicitThesis = String(summary?.thesis || "").trim();
+    const fallbackGoal = String(summary?.creativeIntent?.goal || "").trim();
+    const text = explicitThesis || fallbackGoal;
+    if (!text) return null;
+    return {
+      text,
+      origin: String(summary?.thesisOrigin || (explicitThesis ? "thesis_driven" : "")).trim(),
+    };
+  }
+
+  function renderThesisCallout(creation) {
+    const info = extractThesisInfo(creation);
+    if (!info) return null;
+    const box = el("div", "studio-thesis-callout");
+    const head = el("div", "studio-thesis-callout-head");
+    head.append(el("span", "studio-thesis-callout-label", "Thesis"));
+    if (info.origin === "visual_first") {
+      head.append(el("span", "studio-pill", "Visual-first discovery"));
+    }
+    box.append(head, el("div", "studio-note-callout-text", info.text));
+    return box;
+  }
+
   function resolveStudioAssetUrl(raw) {
     const clean = String(raw || "").trim();
     if (!clean) return "";
@@ -872,6 +898,16 @@
     if (typeof summary.usedCount === "number" && typeof summary.sampledCount === "number" && summary.sampledCount > 0) {
       head.append(el("span", "studio-pill", `${summary.usedCount} / ${summary.sampledCount} inputs used`));
     }
+    const salonSumm = summary.salon && typeof summary.salon === "object" ? summary.salon : null;
+    if (salonSumm && salonSumm.candidateCount > 1) {
+      head.append(el("span", "studio-pill is-ok", `Salon: #${salonSumm.winnerIndex} won ${salonSumm.winnerWins}–${salonSumm.winnerLosses} (${salonSumm.candidateCount} candidates)`));
+    }
+    if (Array.isArray(summary.imageNative)) {
+      for (const tag of summary.imageNative) {
+        const cleanTag = String(tag || "").trim();
+        if (cleanTag) head.append(el("span", "studio-pill", cleanTag));
+      }
+    }
     if (head.childNodes.length > 0) card.append(head);
 
     const roles = summary.roles && typeof summary.roles === "object" ? summary.roles : null;
@@ -979,6 +1015,163 @@
       container.append(box);
       return;
     }
+    if (kind === "salon" && Array.isArray(block.candidates) && block.candidates.length > 0) {
+      const wrap = el("div", "studio-salon-wrap");
+      const head = el("div", "studio-salon-head");
+      head.append(
+        el("span", null, `Salon Tournament (${block.candidates.length} candidates)`),
+        el("span", "studio-salon-sub", String(block.summary || "Click any candidate to inspect details, thesis, and match scores"))
+      );
+      wrap.append(head);
+
+      const grid = el("div", "studio-salon-grid");
+      const detailSlot = el("div");
+      detailSlot.hidden = true;
+      let selectedIndex = null;
+      const cardButtons = new Map();
+
+      const renderDetail = (cand) => {
+        if (!cand) {
+          detailSlot.hidden = true;
+          detailSlot.replaceChildren();
+          return;
+        }
+        const box = el("div", "studio-salon-detail");
+        const dHead = el("div", "studio-salon-detail-head");
+        const leftTitle = el("div", "studio-round-head");
+        leftTitle.append(el("span", null, `#${cand.index} · ${cand.title || "Candidate"}`));
+        if (cand.winner) {
+          leftTitle.append(el("span", "studio-pill is-ok", `★ Winner · ${cand.wins ?? 0}–${cand.losses ?? 0}`));
+        } else {
+          leftTitle.append(el("span", "studio-pill", `Rank #${cand.rank || "?"} · ${cand.wins ?? 0}–${cand.losses ?? 0}`));
+        }
+        leftTitle.append(el("span", "studio-pill", cand.mode === "visual_first" ? "Visual-first" : "Thesis-driven"));
+
+        const dActions = el("div", "studio-salon-detail-actions");
+        const fullUrl = resolveStudioAssetUrl(cand.imageUrl || cand.url);
+        if (fullUrl) {
+          const fullBtn = el("button", "studio-btn", "View full image");
+          fullBtn.type = "button";
+          fullBtn.addEventListener("click", () => openDraftLightbox(fullUrl, `Salon #${cand.index}: ${cand.title || "Candidate"}`));
+          dActions.append(fullBtn);
+        }
+        const closeBtn = el("button", "studio-btn", "Close");
+        closeBtn.type = "button";
+        closeBtn.addEventListener("click", () => selectCandidate(null));
+        dActions.append(closeBtn);
+        dHead.append(leftTitle, dActions);
+        box.append(dHead);
+
+        const kv = el("div", "studio-round-kv");
+        const addKv = (k, val) => {
+          const s = String(val || "").trim();
+          if (!s) return;
+          const row = el("div", "studio-round-kv-line");
+          row.append(el("strong", null, `${k}: `), document.createTextNode(s));
+          kv.append(row);
+        };
+        const authorTxt = cand.stage1AuthorLabel && cand.stage1AuthorLabel !== cand.authorLabel
+          ? `${cand.stage1AuthorLabel} → ${cand.authorLabel}`
+          : (cand.authorLabel || "");
+        addKv("Author", authorTxt);
+        addKv("Medium family", cand.mediumFamily);
+        addKv("Style", cand.styleLabel);
+        addKv("Format", cand.kind === "comic" ? `comic (${cand.pageCount || 2}p)` : "single");
+        if (cand.sparkImageUsed) addKv("Image-native", "Direct spark photo/image remix");
+        if (cand.layoutScaffold && cand.layoutScaffold !== "none") addKv("Layout scaffold", cand.layoutScaffold);
+        if (typeof cand.costUsd === "number") addKv("Candidate est. cost", `$${cand.costUsd.toFixed(4)}`);
+        if (cand.teaser) addKv("Teaser", cand.teaser);
+        if (cand.thesis) addKv(cand.mode === "visual_first" ? "Discovered thesis" : "Thesis", cand.thesis);
+        if (cand.emergentDiscovery) addKv("Emergent visual discovery", cand.emergentDiscovery);
+        if (cand.conceptPitch) addKv("Concept pitch", cand.conceptPitch);
+        if (kv.childNodes.length > 0) box.append(kv);
+
+        const matches = Array.isArray(cand.matchups) ? cand.matchups : [];
+        if (matches.length > 0) {
+          const mWrap = el("div", "studio-salon-match-list");
+          mWrap.append(el("strong", null, `Tournament matchups (${cand.wins ?? 0}–${cand.losses ?? 0}):`));
+          for (const m of matches) {
+            const mRow = el("div", "studio-salon-match-row");
+            const mHead = el("div", "studio-salon-match-head");
+            const isWin = String(m.result || "").toLowerCase() === "win";
+            mHead.append(
+              el("span", `studio-pill${isWin ? " is-ok" : ""}`, isWin ? "WIN" : "LOSS"),
+              el("span", null, `vs #${m.opponentIndex} ${m.opponentTitle || ""}`.trim()),
+              el("span", "studio-pill", m.judgeModel || "Judge")
+            );
+            mRow.append(mHead);
+            if (m.reason) mRow.append(el("div", "studio-round-kv-line", String(m.reason)));
+            mWrap.append(mRow);
+          }
+          box.append(mWrap);
+        }
+
+        if (cand.prompt) {
+          const pDet = el("details", "studio-nested-group");
+          pDet.append(el("summary", null, "Candidate prompt"));
+          const pBody = el("div", "studio-nested-body");
+          pBody.append(el("pre", "studio-prompt-pre", String(cand.prompt)));
+          pDet.append(pBody);
+          box.append(pDet);
+        }
+
+        detailSlot.replaceChildren(box);
+        detailSlot.hidden = false;
+      };
+
+      const selectCandidate = (idx) => {
+        selectedIndex = selectedIndex === idx ? null : idx;
+        for (const [cIdx, btn] of cardButtons.entries()) {
+          const active = cIdx === selectedIndex;
+          btn.classList.toggle("is-selected", active);
+          btn.setAttribute("aria-pressed", String(active));
+        }
+        const found = selectedIndex === null
+          ? null
+          : block.candidates.find((c) => c && c.index === selectedIndex) || null;
+        renderDetail(found);
+      };
+
+      for (const cand of block.candidates) {
+        if (!cand || typeof cand !== "object") continue;
+        const btn = el("button", `studio-salon-card${cand.winner ? " is-winner" : ""}`);
+        btn.type = "button";
+        btn.setAttribute("aria-pressed", "false");
+        btn.title = "Click to inspect candidate details, thesis, prompt, and tournament scores";
+
+        const top = el("div", "studio-salon-card-top");
+        top.append(
+          el("span", `studio-pill${cand.winner ? " is-ok" : ""}`, cand.winner ? `★ #${cand.index} Winner` : `#${cand.index} · Rank ${cand.rank || "?"}`),
+          el("span", "studio-pill", `${cand.wins ?? 0}–${cand.losses ?? 0}`)
+        );
+        btn.append(top);
+
+        const fullSrc = resolveStudioAssetUrl(cand.imageUrl || cand.url);
+        if (fullSrc) {
+          const img = el("img", "studio-salon-thumb");
+          img.src = resolveStudioAssetUrl(cand.thumbUrl) || studioThumbUrl(fullSrc) || fullSrc;
+          img.alt = `Salon #${cand.index}: ${cand.title || "Candidate"}`;
+          img.loading = "lazy";
+          img.referrerPolicy = "no-referrer";
+          btn.append(img);
+        }
+
+        btn.append(el("div", "studio-salon-card-title", String(cand.title || `Candidate #${cand.index}`)));
+        const metaRow = el("div", "studio-salon-card-meta");
+        metaRow.append(el("span", "studio-pill", cand.mode === "visual_first" ? "Visual-first" : "Thesis"));
+        if (cand.styleLabel) metaRow.append(el("span", "studio-pill", String(cand.styleLabel)));
+        if (cand.authorLabel) metaRow.append(el("span", "studio-pill", String(cand.authorLabel)));
+        btn.append(metaRow);
+
+        btn.addEventListener("click", () => selectCandidate(cand.index));
+        cardButtons.set(cand.index, btn);
+        grid.append(btn);
+      }
+
+      wrap.append(grid, detailSlot);
+      container.append(wrap);
+      return;
+    }
     if (kind === "round") {
       const card = el("div", "studio-round-card");
       const head = el("div", "studio-round-head");
@@ -997,6 +1190,9 @@
       }
       if (block.revisionType && block.revisionApplied) {
         head.append(el("span", "studio-pill", block.revisionType.replace(/_/g, " ")));
+      }
+      if (block.usedCanvasEditRender) {
+        head.append(el("span", "studio-pill", "canvas img2img"));
       }
       card.append(head);
 
@@ -1048,6 +1244,12 @@
       };
       addKv("What was wrong", block.problemDiagnosed);
       addKv(block.revisionApplied ? "Changed it TO" : "Decision", block.intendedChange || block.revisionSummary);
+      if (block.editCanvasInstruction) {
+        const pgBit = Array.isArray(block.editCanvasPages) && block.editCanvasPages.length
+          ? ` (pages ${block.editCanvasPages.join(", ")})`
+          : "";
+        addKv(`Canvas img2img edit${pgBit}`, block.editCanvasInstruction);
+      }
       if (Array.isArray(block.preserveElements) && block.preserveElements.length) {
         addKv("Preserved", block.preserveElements.join(" · "));
       }
@@ -2424,6 +2626,10 @@
             if (teaser) {
               slotEl.append(el("div", "studio-teaser", teaser));
             }
+            const thesisCallout = renderThesisCallout(creation);
+            if (thesisCallout) {
+              slotEl.append(thesisCallout);
+            }
             if (creation.studioNote) {
               slotEl.append(renderNoteCallout(creation.studioNote));
             }
@@ -2602,6 +2808,8 @@
     head.append(titleRow);
     const teaser = String(details.teaser || "").trim();
     if (teaser) head.append(el("div", "studio-teaser", teaser));
+    const feedThesisCallout = renderThesisCallout(creation);
+    if (feedThesisCallout) head.append(feedThesisCallout);
     head.append(meta);
     card.append(head);
 
@@ -3464,6 +3672,8 @@
     ].filter(Boolean);
     if (metaBits.length) parts.push(metaBits.join(" | "));
     if (details.teaser) parts.push(`Teaser: ${details.teaser}`);
+    const thesisInfo = extractThesisInfo(creation);
+    if (thesisInfo) parts.push(`Thesis${thesisInfo.origin === "visual_first" ? " (Visual-first discovery)" : ""}: ${thesisInfo.text}`);
     if (creation.studioNote) parts.push(`Artist note:\n${creation.studioNote}`);
     const structuredSources = extractStructuredSources(creation);
     if (structuredSources.length) {
@@ -3485,6 +3695,15 @@
           for (const ln of diffLines) {
             const pfx = ln.kind === "add" ? "+ " : (ln.kind === "del" ? "- " : "  ");
             lines.push(pfx + String(ln.text ?? ""));
+          }
+        } else if (blk.type === "salon") {
+          lines.push(`Salon Tournament: ${blk.summary || ""}`);
+          for (const c of blk.candidates || []) {
+            lines.push(`- #${c.index} ${c.title || "Candidate"} [${c.winner ? "WINNER" : `Rank ${c.rank || "?"}`}, ${c.wins ?? 0}-${c.losses ?? 0}, ${c.mode || "thesis_driven"}, ${c.styleLabel || ""}]`);
+            if (c.thesis) lines.push(`  Thesis: ${c.thesis}`);
+            for (const m of c.matchups || []) {
+              lines.push(`  ${String(m.result || "").toUpperCase()} vs #${m.opponentIndex} (${m.judgeModel || "Judge"}): ${m.reason || ""}`);
+            }
           }
         } else if (blk.type === "round") {
           lines.push(`Round ${blk.visualRound || blk.round || 1}${blk.specTag ? ` (${blk.specTag})` : ""}: ${blk.understoodWell ? "Understood" : "Needs revision"}${blk.selectedForFinal ? " [Selected for final]" : ""}`);
