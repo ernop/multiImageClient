@@ -1,0 +1,11 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+# The signing key and its password: never published (new-signing-key.sh).
+signing/
+# Built APKs: build.sh makes them again from the code.
+out/

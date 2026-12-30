@@ -47,7 +47,7 @@ Owner: Ernest (`2026-10-11`, `2026-10-12`, `2026-11-08`, `2026-12-08`). Full pro
   - On hostname **`PC`**: `multi-image-client.service` (systemd `--user` unit) owns `:5960`. Run `systemctl --user restart multi-image-client.service` — **never** `tools/restart-local-ui.sh` on `PC` (it spawns a second copy beside the unit).
   - On other Linux hosts without that systemd unit: run `tools/restart-local-ui.sh`.
   - Never use `tools/start-ui.sh` on Linux (Surface/WSL launcher).
-- **Default commit-and-push sequence** (Owner: Ernest, `2026-11-08`, updated `2026-12-20`): commit task files → if the commit only changes Markdown docs (`*.md`), push without restarting local `:5960` or redeploying AVE/Vibecoders (`ci.yml` skips the `release` job automatically on doc-only pushes). Otherwise: run `bash tools/release-gate.sh` → push branch → restart local UI → if `origin/master` updated, deploy both AVE and Vibecoders via `.github/workflows/ci.yml` (`release` job) or `bash deploy/agent-redeploy.sh` → verify local `/healthz` and production build hashes/services.
+- **Default commit-and-push sequence** (Owner: Ernest, `2026-11-08`, updated `2026-12-30`): commit task files → if the commit only changes Markdown docs (`*.md`) and/or `android/`, push without restarting local `:5960` or redeploying AVE/Vibecoders (`ci.yml` skips the `release` job automatically on doc-only / `android/`-only pushes). Otherwise: run `bash tools/release-gate.sh` → push branch → restart local UI → if `origin/master` updated, deploy both AVE and Vibecoders via `.github/workflows/ci.yml` (`release` job) or `bash deploy/agent-redeploy.sh` → verify local `/healthz` and production build hashes/services.
 - **Global admin account:** `ernie` (`UiLoginLinks.OwnerLogin`).
 
 ## Shared-Site Resident Memory
@@ -111,7 +111,7 @@ Inherits `global-rules.md` (*Primary path only* and *Observable errors & recover
 
 ## Project Layout, Build & Tests
 
-- **Layout:** `MultiImageClient/` (`Program.cs`, `Workflows/`, `Implementation/`, `ImageGenerators/`, `Describers/`, `TextLLMs/`, `Utils/`, `Ui/wwwroot/`), `ImageGenerationClasses/` (`Settings.cs`, shared contracts), provider clients (`BFLApi/`, `IdeogramAPI/`, `RecraftAPI/`, `XAIGrokAPI/`), `FableBot/`, `MultiImageClient.Tests/`, `deploy/`, `tools/`.
+- **Layout:** `MultiImageClient/` (`Program.cs`, `Workflows/`, `Implementation/`, `ImageGenerators/`, `Describers/`, `TextLLMs/`, `Utils/`, `Ui/wwwroot/`), `ImageGenerationClasses/` (`Settings.cs`, shared contracts), provider clients (`BFLApi/`, `IdeogramAPI/`, `RecraftAPI/`, `XAIGrokAPI/`), `FableBot/`, `MultiImageClient.Tests/`, `android/` (native Kotlin/Compose Android app `com.fuseki.miic`), `deploy/`, `tools/`.
 - **Related repos:** Overseer AI Art Studio (`~/proj/mybrowser/utilities/overseer/`), `~/proj/llm-kit/` (canonical model catalog synced into `miic`), `~/proj/mcphee/` (upstream spelling library — fix defects upstream, never patch vendored copy).
 - **Toolchain (Physics: Ubuntu `dotnet-sdk-10.0` crashed MSBuild 6/25 runs):** Build with Microsoft's .NET 10 SDK in `~/.dotnet`. `Directory.Build.rsp` turns off worker reuse/compiler server; `tools/install-build-helper-reaper.sh` reaps orphaned helpers. Monthly patches: `deploy/update-dotnet.sh` locally and `--runtime-only --prune` as `tparkour` on `tpbeta`.
 - **CLI run modes:** See `MultiImageClient/RunOptions.cs` (`--ui`, `--showcase`, `--repl`, `--b2-smoke`, `--b2-backfill`, `--ui-storage-cleanup`, `--open-images`, `--meta-web`, etc.).
@@ -130,6 +130,7 @@ Inherits `global-rules.md` (*Primary path only* and *Observable errors & recover
 
 ### Core Web UI, Composer & Viewers
 - [docs/ui-composer-layout.md](docs/ui-composer-layout.md) — Composer layout, phone layout, mobile fullscreen viewer, dark mode, pipe fanout, shared `text-entry.js`, drafts, sketch window sizing.
+- [docs/android-app.md](docs/android-app.md) — Native Kotlin/Compose Android client (`android/`, `com.fuseki.miic`) for AVE, Vibecoders, and AI Art Studio.
 - [docs/ui-viewer-composer-activation.md](docs/ui-viewer-composer-activation.md) — Viewer status-column composer activation and copy-prompt controls.
 - [docs/image-download-pipeline.md](docs/image-download-pipeline.md) — Thumbnail-first range preload over 6 slots and viewer cache behavior.
 - [docs/ui-polling-prd.md](docs/ui-polling-prd.md) — Idle-tab poll pause, same-build restart token adoption, zero persistent connections.
