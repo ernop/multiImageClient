@@ -6,8 +6,16 @@
 // reach the server.
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const base = process.env.MIC_UI_BASE_URL || 'http://127.0.0.1:5960/';
 assert.ok(['127.0.0.1', 'localhost'].includes(new URL(base).hostname), 'Use a local test server.');
+
+const environmentStorageSource = fs.readFileSync(
+  path.join(__dirname, '..', 'MultiImageClient', 'Ui', 'wwwroot', 'environment-storage.js'),
+  'utf8'
+);
+const SharedEnvIdentity = '0123456789abcdef0123456789abcdef';
 
 const StaleInstance = 'f'.repeat(32);
 // The page compares build identities only, so a fixed committed-looking value
@@ -39,10 +47,35 @@ function feedSignature() {
 }
 
 // editConfig(json) edits each /api/config reply or returns an HTTP status to send instead.
-async function openComposer(browser, editConfig) {
+async function openComposer(browser, editConfig, options = {}) {
+  const { sharedEnvironment = false } = options;
   const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
   // Never submit jobs, change server preferences, or contact paid providers.
   await context.route('**/*', route => route.request().method() === 'GET' ? route.continue() : route.abort());
+  if (sharedEnvironment) {
+    await context.route('**/environment.js', route => {
+      const envConfig = JSON.stringify({
+        id: 'original',
+        name: 'Shared Env Test',
+        environments: [],
+        role: 'admin',
+        legacyStorage: true,
+        adminUrl: null,
+        goalLoops: true,
+        video: true,
+        promptRewrite: true,
+        vibecodersSharing: true,
+        nightFilter: true,
+        user: 'ernie',
+        identity: SharedEnvIdentity,
+      });
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/javascript; charset=utf-8',
+        body: `window.MicEnvironment=${envConfig};\n${environmentStorageSource}`,
+      });
+    });
+  }
   await context.route('**/api/config', async route => {
     const response = await route.fetch();
     const json = await response.json();
@@ -53,11 +86,19 @@ async function openComposer(browser, editConfig) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  const stats = { rejectedPolls: 0, configReads: 0 };
+  const stats = { rejectedPolls: 0, staleHeaderPolls: 0, identityHeaders: 0, configReads: 0 };
   page.on('response', response => {
-    const path = new URL(response.url()).pathname;
-    if (path.endsWith('/api/events/poll') && response.status() === 401) stats.rejectedPolls++;
-    if (path.endsWith('/api/config')) stats.configReads++;
+    const reqPath = new URL(response.url()).pathname;
+    if (reqPath.endsWith('/api/events/poll') && response.status() === 401) {
+      stats.rejectedPolls++;
+      if (response.headers()['x-mic-client-instance-stale'] === '1') {
+        stats.staleHeaderPolls++;
+      }
+      if (response.request().headers()['x-mic-identity'] === SharedEnvIdentity) {
+        stats.identityHeaders++;
+      }
+    }
+    if (reqPath.endsWith('/api/config')) stats.configReads++;
   });
   await page.goto(base);
   await waitUntil(page,
@@ -166,14 +207,50 @@ async function endedLogin(browser) {
   console.log('ended login: reloads');
 }
 
+async function sameBuildSharedEnvironment(browser) {
+  const { context, page, errors, stats } = await openComposer(browser, committed, { sharedEnvironment: true });
+  const before = await page.evaluate(feedSignature);
+  const configReads = stats.configReads;
+
+  await expectReplayInPlace(page, stats);
+  assert.ok(stats.staleHeaderPolls > 0, 'the stale-instance 401 carried X-Mic-Client-Instance-Stale: 1');
+  assert.ok(stats.identityHeaders > 0, 'environment-storage.js attached X-Mic-Identity to the poll');
+  assert.equal(stats.configReads, configReads + 1, 'one config read decides the replay');
+  assert.deepEqual(await page.evaluate(feedSignature), before, 'the replay leaves every card unchanged');
+  assert.deepEqual(errors, []);
+  await context.close();
+  console.log('same committed build (shared environment-storage.js active): replays in place without reloading');
+}
+
+async function endedLoginSharedEnvironment(browser) {
+  const { context, page } = await openComposer(browser, committed, { sharedEnvironment: true });
+  let rejectNext = true;
+  await context.route('**/api/events/poll*', route => {
+    if (!rejectNext) return route.continue();
+    rejectNext = false;
+    return route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'not logged in' }),
+    });
+  });
+  const loaded = page.waitForEvent('domcontentloaded', { timeout: 20_000 });
+  await loaded;
+  assert.equal(await page.evaluate(() => window.sameDocument), undefined, 'a real auth 401 in a shared environment reloads the page');
+  await context.close();
+  console.log('ended login (shared environment-storage.js active): reloads');
+}
+
 (async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     await sameBuild(browser);
+    await sameBuildSharedEnvironment(browser);
     await failedConfigRead(browser);
     await changedBuild(browser);
     await uncommittedBuild(browser);
     await endedLogin(browser);
+    await endedLoginSharedEnvironment(browser);
   } finally {
     await browser.close();
   }

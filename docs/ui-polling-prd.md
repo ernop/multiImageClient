@@ -84,8 +84,8 @@ Process starts in the systemd journals, 2026-10-24 to 2026-11-07:
 - The page also reloads when `/api/config` answers 401. That answer means the login ended.
 - A failed `/api/config` read counts as a failed poll.
   The page shows **server disconnected — retrying** and polls again.
-- The server is unchanged. It still answers a stale token with 401.
-  Pages from older releases therefore reload once.
+- The server still answers a stale token on `/api/events/poll` with HTTP 401 so pages from older releases reload once, and adds `X-Mic-Client-Instance-Stale: 1` (2026-12-30).
+- On shared deployments (`environment-storage.js`), the `window.fetch` wrapper reloads on real auth/identity 401s (expired session or `X-Mic-Identity` account switch) but passes through 401s marked `X-Mic-Client-Instance-Stale: 1` so `adoptRestartedServerProcess()` actually runs instead of reloading on every AVE idle-sleep wakeup.
 
 ### Rationale
 
@@ -138,7 +138,8 @@ It must register an `onResume` handler that restarts it.
 
 - `MultiImageClient/Ui/wwwroot/tab-activity.js`: input tracking, idle decision, resume handlers.
 - `MultiImageClient/Ui/wwwroot/app.js`: composer loops, own-work exception, `refreshEvery` guard, server-restart replay (`adoptRestartedServerProcess`).
-- `MultiImageClient/Workflows/UiWorkflow.cs`: the process token in `/api/config` and the 401 on `/api/events/poll`.
+- `MultiImageClient/Workflows/UiWorkflow.cs`: the process token in `/api/config` and the 401 (`X-Mic-Client-Instance-Stale: 1`) on `/api/events/poll`.
+- `MultiImageClient/Ui/wwwroot/environment-storage.js`: attaches `X-Mic-Identity` and reloads on real auth/identity 401s while passing `X-Mic-Client-Instance-Stale: 1` through to `adoptRestartedServerProcess`.
 - `MultiImageClient/Ui/wwwroot/goal.js`: goal-loop list and loop polls.
 - `MultiImageClient/Ui/wwwroot/index.html`, `goal.html`: load `tab-activity.js` before the page script.
 - `MultiImageClient/Ui/wwwroot/style.css`: `.job-connection.paused`.
@@ -146,12 +147,13 @@ It must register an `onResume` handler that restarts it.
 ## Tests
 
 - `node --test MultiImageClient/Ui/tests/tab-activity.test.js` covers the idle limit, every input kind, tab reveal, resume handlers, and the own-work limit.
+- `node --test MultiImageClient/Ui/tests/environment-storage.test.js` covers `X-Mic-Identity` injection, passing through `X-Mic-Client-Instance-Stale: 1` without reloading, and reloading on real auth/identity 401s.
 - `node tools/test-idle-polling-browser.cjs` drives the local UI with a fake page clock.
   It checks that both pages poll while active, send no polls while idle, and resume on input.
   It also checks the own-work exception. It sends only GET requests.
 - `node tools/test-server-restart-browser.cjs` gives a local composer a stale process token.
   The server then answers as after a restart.
-  The test checks that the same committed build replays in place and leaves every card unchanged.
+  The test checks that the same committed build replays in place (both standalone and with shared `environment-storage.js` active) and leaves every card unchanged.
   It checks that a replayed failure keeps one provider hint, and that a failed config read retries.
-  It checks that a changed build, an uncommitted build, and an ended login reload. It sends only GET requests.
+  It checks that a changed build, an uncommitted build, and an ended login (both standalone and with `environment-storage.js` active) reload. It sends only GET requests.
 - Both browser tests need the `playwright` package. Set `NODE_PATH` to an install that matches the cached Chromium.

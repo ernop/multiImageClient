@@ -40,7 +40,9 @@
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       headers.set("X-Mic-Identity", env.identity);
       const response = await originalFetch(input, { ...init, headers });
-      if (response.status === 401) location.reload();
+      if (response.status === 401 && response.headers.get("X-Mic-Client-Instance-Stale") !== "1") {
+        location.reload();
+      }
       return response;
     }
     return originalFetch(input, init);

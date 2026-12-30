@@ -2054,6 +2054,10 @@ namespace MultiImageClient
                 if (!string.Equals(clientInstance, clientInstanceId, StringComparison.Ordinal))
                 {
                     ctx.Response.Headers.CacheControl = "no-store";
+                    // Distinguish a restarted server process from an auth/identity 401 so
+                    // environment-storage.js lets app.js's adoptRestartedServerProcess()
+                    // replay same-build wakeups in place without reloading.
+                    ctx.Response.Headers["X-Mic-Client-Instance-Stale"] = "1";
                     return Results.Json(
                         new { error = "client reload required" },
                         statusCode: StatusCodes.Status401Unauthorized);
