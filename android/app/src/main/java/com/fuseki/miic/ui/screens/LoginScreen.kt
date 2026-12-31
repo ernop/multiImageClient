@@ -27,6 +27,7 @@ fun LoginScreen(
     defaultUrl: String,
     busy: Boolean,
     error: String,
+    onDismissError: () -> Unit,
     onSignInWithLink: (String) -> Unit,
     onSignInWithPassword: (url: String, username: String, password: String) -> Unit,
 ) {
@@ -79,7 +80,7 @@ fun LoginScreen(
         }
 
         if (error.isNotBlank()) {
-            ErrorBanner(message = error, onDismiss = {})
+            ErrorBanner(message = error, onDismiss = onDismissError)
         }
 
         Surface(

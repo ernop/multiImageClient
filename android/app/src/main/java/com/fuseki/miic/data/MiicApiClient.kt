@@ -44,6 +44,7 @@ class MiicApiClient(
         ignoreUnknownKeys = true
         isLenient = true
         explicitNulls = false
+        coerceInputValues = true
     }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -674,13 +675,18 @@ class MiicApiClient(
     }
 
     private inline fun <reified T> decodeJson(text: String): T {
-        if (text.isBlank()) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) {
             throw ApiException(502, "empty_response", "Server returned an empty response.")
         }
         return try {
-            json.decodeFromString<T>(text)
+            json.decodeFromString<T>(trimmed)
         } catch (ex: Exception) {
-            val preview = text.trim().take(120).replace('\n', ' ')
+            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                val detail = ex.message?.take(260) ?: "unknown decode failure"
+                throw ApiException(502, "json_decode_error", "JSON decode error: $detail")
+            }
+            val preview = trimmed.take(120).replace('\n', ' ')
             throw ApiException(502, "non_json_response", "Unexpected non-JSON server response: $preview")
         }
     }

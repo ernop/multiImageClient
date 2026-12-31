@@ -207,7 +207,7 @@ data class GeneratorPresetDto(
 
 @Serializable
 data class EndpointConfigurationDto(
-    val key: String,
+    val key: String = "",
     val extraText: String = "",
     val notes: String = "",
 )
@@ -248,7 +248,7 @@ data class BuildInfoConfig(
     val commit: String = "",
     val commitDate: String = "",
     val builtAtUtc: String = "",
-    val commitUrl: String = "",
+    val commitUrl: String? = null,
 )
 
 @Serializable

@@ -166,4 +166,96 @@ class ApiClientContractTest {
         )
         assertTrue(hiddenPromptMap.isEmpty())
     }
+
+    @Test
+    fun decodesProductionAveConfigWithNullOptionalFields() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val aveConfigJson = """
+                {
+                  "socketActivationSupported": true,
+                  "generators": [
+                    {
+                      "key": "gpt26-sunburst",
+                      "label": "gpt-image-2.6 sunburst (max quality)",
+                      "detail": "flagship",
+                      "standardGroupIds": ["only-sota"],
+                      "available": true,
+                      "availabilityProblem": null,
+                      "imageCapable": true,
+                      "imageAspectOverride": true,
+                      "sketchCapable": true,
+                      "kind": "image",
+                      "requiresImage": false,
+                      "maxPromptChars": 32000,
+                      "maxImagePromptChars": 32000,
+                      "maxPromptUtf8Bytes": null,
+                      "maxInputImages": 16,
+                      "defaultOn": true
+                    }
+                  ],
+                  "standardGeneratorGroups": [{"id": "only-sota", "name": "only SOTA"}],
+                  "shapes": [{"key": "auto", "label": "auto (no input)", "inputLabel": "match input image", "text": "", "ratio": ""}],
+                  "details": [{"key": "high", "label": "high ≈ 2K"}],
+                  "generatorPreferences": {
+                    "showImageSection": true,
+                    "showDescribeSection": true,
+                    "defaultView": "all",
+                    "hiddenGeneratorKeys": ["old-gen"],
+                    "defaultSelectedKeys": ["gpt26-sunburst"],
+                    "presets": [{"id": "p1", "name": "My preset", "generatorKeys": ["gpt26-sunburst"]}],
+                    "endpointConfigurations": [{"key": "gpt26-sunburst", "extraText": "sharp", "notes": null}],
+                    "updatedAtUnixMs": 1797354756938
+                  },
+                  "promptSplit": {
+                    "available": true,
+                    "availabilityProblem": null,
+                    "key": "claude-opus-5-6",
+                    "model": "claude-opus-5-6",
+                    "label": "Opus 5.6",
+                    "defaultInstruction": "Split into pages.",
+                    "presets": [{"id": "comic", "name": "Comic", "text": "Split into comic pages."}]
+                  },
+                  "build": {
+                    "commit": "2dc2b99749c8",
+                    "commitDate": "2026-12-30T09:55:05-08:00",
+                    "builtAtUtc": "2026-12-30T17:59:58Z",
+                    "commitUrl": null
+                  },
+                  "auth": {
+                    "enabled": true,
+                    "localVisibilityManagement": false,
+                    "user": "ernie",
+                    "canManagePeople": true,
+                    "role": "admin",
+                    "profile": {"publicId": "pub1", "displayName": "Ernie"}
+                  },
+                  "studio": {"available": true, "pageUrl": "studio.html", "unreadCount": 42},
+                  "clientInstanceId": "inst-1"
+                }
+            """.trimIndent()
+            server.enqueue(MockResponse().setResponseCode(200).setBody(aveConfigJson))
+            val cfg = api.fetchConfig(server.url("/ave/").toString(), "id123")
+            assertEquals("inst-1", cfg.clientInstanceId)
+            assertEquals(1, cfg.generators.size)
+            assertEquals("", cfg.generatorPreferences?.endpointConfigurations?.firstOrNull()?.notes)
+            assertEquals("claude-opus-5-6", cfg.promptSplit?.key)
+            assertEquals(42, cfg.studio?.unreadCount)
+
+            // Verify malformed JSON surfaces json_decode_error instead of non_json_response
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"generators":"not-a-list"}"""))
+            var schemaErr: ApiException? = null
+            try {
+                api.fetchConfig(server.url("/ave/").toString(), "id123")
+            } catch (ex: ApiException) {
+                schemaErr = ex
+            }
+            assertNotNull(schemaErr)
+            assertEquals("json_decode_error", schemaErr!!.code)
+            assertTrue(schemaErr.message.startsWith("JSON decode error:"))
+        } finally {
+            server.shutdown()
+        }
+    }
 }

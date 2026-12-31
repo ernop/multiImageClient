@@ -108,6 +108,7 @@ private fun MiicRoot(
                     defaultUrl = state.loginUrlInput,
                     busy = state.loginBusy,
                     error = state.loginError,
+                    onDismissError = viewModel::clearLoginError,
                     onSignInWithLink = viewModel::signInWithLink,
                     onSignInWithPassword = viewModel::signInWithPassword,
                 )

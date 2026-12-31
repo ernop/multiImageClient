@@ -260,6 +260,7 @@ class MiicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSnack() = _state.update { it.copy(snackMessage = "") }
     fun clearBannerError() = _state.update { it.copy(bannerError = "") }
+    fun clearLoginError() = _state.update { it.copy(loginError = "") }
     fun clearSubmitError() = _state.update { it.copy(submitError = "", incompatibleGenerators = emptyList()) }
 
     private fun showSnack(msg: String) = _state.update { it.copy(snackMessage = msg) }
